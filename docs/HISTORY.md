@@ -7,6 +7,26 @@ Section dates are the days the work was done, taken from those notes. Work was
 often committed later; the [commit table](#commits) shows where each part
 landed.
 
+## 2026-12-21: Release `v0.15.3`
+
+- The owner said to merge, release and install the release on both
+  routers of the pair. The pull request was merged with a merge commit and
+  the tag put on it. The release workflow passed, with 188 backend tests
+  and eight browser tests; the attached file holds the same files as the
+  package built by hand from the same content (compared with
+  `apk adbdump`), and its checksum, in the release text, matched the
+  public download. Published as a pre-release.
+- Installed from the release file with `apk add` on the standby, then on
+  the primary, after checking the checksum on each. Kea was not restarted
+  by the upgrade and the pair stayed in hot standby. The log call took
+  0.27 to 0.35 seconds afterwards, against 3.5 seconds on the standby and
+  29.3 on the primary just before, while the old lines of Kea's commands
+  were still in the system log.
+- The same day, for the owner's check of OpenWrt 25.12.7: nothing this
+  package uses changed between the base of the images and the tag (logd,
+  rpcd, the LuCI base, the Kea package), and it uses no hotplug script,
+  so the new filter of procd for hotplug calls does not concern it.
+
 ## 2026-12-21: A slow Overview page (`0.15.3-r1`)
 
 - The owner asked why the Overview page opened so slowly on the primary

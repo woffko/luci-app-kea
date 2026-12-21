@@ -263,6 +263,17 @@ the router and six browser tests. By hand on that machine:
   and not after "enable". The call of the application returned in 0.01
   seconds each time.
 
+The package file of `v0.15.3` was built by the release workflow from the
+tagged commit and passed the 188 backend tests and eight browser tests in
+that run, on OpenWrt 25.12.6 under QEMU with Kea 3.0.4. It holds the same
+files as a package built from the same commit by hand. With the owner's
+go it was installed on both routers of the owner's high availability pair
+(OpenWrt 25.12.6, Kea 3.0.4 in hot standby), the standby first: Kea kept
+running through the upgrade, the pair stayed in hot standby, and the call
+for the log took 0.27 to 0.35 seconds there instead of 3.5 and 29.3; every
+other call of the Overview page took less than half a second. It was not
+installed on the second machine.
+
 `0.15.3-r1`, before its pull request, passed the 188 backend tests and
 eight browser tests on OpenWrt 25.12.6 under QEMU with Kea 3.0.4. With a
 system log of 340,000 Kea lines (50 MB, as on the owner's routers) the
