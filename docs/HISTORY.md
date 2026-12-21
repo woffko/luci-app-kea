@@ -7,6 +7,34 @@ Section dates are the days the work was done, taken from those notes. Work was
 often committed later; the [commit table](#commits) shows where each part
 landed.
 
+## 2026-12-21: A slow Overview page (`0.15.3-r1`)
+
+- The owner asked why the Overview page opened so slowly on the primary
+  router of the pair. Measured there, call by call: the status, the check
+  of the files, the daemon state and the leases took 0.04 to 0.4 seconds
+  each, the log 5.5 to 28.7 seconds.
+- The system log of the router was set to 50 MB and held 355,000 lines
+  of Kea in a week, 340,000 of them `COMMAND_RECEIVED`: a heartbeat of the
+  partner every three seconds (`heartbeat-delay` of the generator) and a
+  `status-get` of `ha-cluster` every few seconds. `logread -e kea-` took
+  five to seven seconds to pass them on, and the backend then built its
+  pattern anew for each of the 355,000 lines, another nineteen.
+- A first guess, that the parsing of the configuration files in ucode was
+  the cost, held on the QEMU machine (about a second for all calls with
+  the commented example files of Kea) but not on the router, which is an
+  x86 virtual machine on an Intel N100. A cache of the parsed files was
+  left out for that reason.
+- Fixed in the backend (the pattern built once, the log read from its
+  end) and on the page (shown before the log and the check arrive). The
+  generator adds the logger `kea-dhcp4.commands` at WARN; checked with
+  Kea 3.0.4 on the QEMU machine in three variants (without it, with it,
+  with it and no output of its own): its INFO messages are gone, its
+  errors still reach syslog.
+- With the owner's go the same logger was added to the files on both
+  routers through the page's own save (check, backup) and a reload, the
+  standby first. Both were back in hot standby within 13 seconds; the
+  `ha-cluster` project checked the pair afterwards.
+
 ## 2026-11-27: Release `v0.15.2`
 
 - The owner said to merge and release. The pull request was merged with a

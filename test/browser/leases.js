@@ -66,7 +66,8 @@ main(async (page) => {
 	const version = page.locator("#view tr", { has: page.locator("td", { hasText: /^Kea version$/ }) }).locator("td").nth(1);
 
 	assert.match(await version.innerText(), /^\d+\.\d+\.\d+/);
-	await page.locator("#view h3", { hasText: "Recent Log Messages" }).waitFor();
+	/* The check of the files and the log fill in after the page is shown. */
+	await page.locator("#view .kea-loading").first().waitFor({ state: "detached" });
 	await page.locator("#view button", { hasText: /^Refresh$/ }).click();
 	await page.locator("#view h3", { hasText: "Recent Log Messages" }).waitFor();
 	ok("Overview: the Kea version is shown and the log can be refreshed");

@@ -271,6 +271,7 @@ async function runtime(page) {
 	state.replies = { getDaemonState: { daemons: DAEMONS } };
 	await openPage(page, "overview", "Kea DHCP");
 	await page.locator("#view .kea-not-listening").waitFor();
+	await page.locator("#view .kea-loading").first().waitFor({ state: "detached" });
 	await capture(page, "runtime", true);
 	state.running = false;
 	state.replies = {};
@@ -316,6 +317,7 @@ main(async (page) => {
 
 		if (wanted("overview")) {
 			await openPage(page, "overview", "Kea DHCP");
+			await page.locator("#view .kea-loading").first().waitFor({ state: "detached" });
 			await capture(page, "overview");
 		}
 

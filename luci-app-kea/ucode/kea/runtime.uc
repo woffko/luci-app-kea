@@ -33,7 +33,14 @@ const MAX_FILE_SIZE = 8 * 1024 * 1024;
 // At most this many leases are returned per protocol.
 const MAX_LEASES = 2000;
 
-const LOG_PATTERN = 'kea-(dhcp4|dhcp6|dhcp-ddns|ctrl-agent|lfc)';
+// A line of the system log written by one of the Kea daemons.
+const LOG_LINE = /kea-(dhcp4|dhcp6|dhcp-ddns|ctrl-agent|lfc)/;
+
+// How many of the last messages of the system log are searched for those
+// of Kea, one after the other until enough are found; null is the whole
+// log. A router may keep tens of megabytes of log, which logread takes
+// seconds to pass on: 5000 messages take a tenth of that.
+const LOG_WINDOWS = [ 5000, 50000, null ];
 
 // The ucode module for sockets is a package of its own. Without it the
 // daemons cannot be asked, and their state is reported as unknown.
@@ -129,6 +136,28 @@ function log_outputs(ctx) {
 	return outputs;
 }
 
+// The messages that hold "kea-" among the last "last" messages of the
+// system log, or among all of them when "last" is null. Null when logread
+// cannot be run.
+function read_log(ctx, last) {
+	if (ctx.log_reader)
+		return ctx.log_reader(last);
+
+	// "logread -l" counts before it filters: of the last messages of every
+	// program, those of Kea are kept. Its "-e" takes a basic regular
+	// expression, without alternatives; the exact pattern is applied after.
+	let pipe = fs.popen('logread' + (last ? ' -l ' + last : '') + ' -e kea- 2>/dev/null', 'r');
+
+	if (!pipe)
+		return null;
+
+	let text = pipe.read('all') ?? '';
+
+	pipe.close();
+
+	return text;
+}
+
 // The last Kea messages in the system log, oldest first, and where the
 // daemons are configured to write their log: not everything goes to the
 // system log.
@@ -141,28 +170,21 @@ export function log(ctx, count) {
 	if (count > 200)
 		count = 200;
 
-	let text;
+	let lines = [];
 
-	if (ctx.log_reader) {
-		text = ctx.log_reader();
-	}
-	else {
-		// "logread -l" counts before it filters, so the tail is taken here.
-		// Its "-e" takes a basic regular expression, without alternatives;
-		// the exact pattern is applied below.
-		let pipe = fs.popen('logread -e kea- 2>/dev/null', 'r');
+	for (let last in LOG_WINDOWS) {
+		let text = read_log(ctx, last);
 
-		if (!pipe)
+		if (text == null)
 			return { result: false, error: 'failed to read the system log', lines: [], outputs: {} };
 
-		text = pipe.read('all') ?? '';
-		pipe.close();
+		// Kea logs what it could not read in its configuration, also a password.
+		text = config.mask_known(ctx, text);
+		lines = filter(split(text, '\n'), line => line != '' && match(line, LOG_LINE));
+
+		if (length(lines) >= count)
+			break;
 	}
-
-	// Kea logs what it could not read in its configuration, also a password.
-	text = config.mask_known(ctx, text);
-
-	let lines = filter(split(text, '\n'), line => line != '' && match(line, regexp(LOG_PATTERN)));
 
 	return {
 		result: true,

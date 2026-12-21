@@ -263,6 +263,16 @@ the router and six browser tests. By hand on that machine:
   and not after "enable". The call of the application returned in 0.01
   seconds each time.
 
+`0.15.3-r1`, before its pull request, passed the 188 backend tests and
+eight browser tests on OpenWrt 25.12.6 under QEMU with Kea 3.0.4. With a
+system log of 340,000 Kea lines (50 MB, as on the owner's routers) the
+call for the log took 0.31 seconds, against 18.2 for `0.15.2`, and in a
+headless browser the Overview page was shown after 0.4 to 0.9 seconds,
+with its log and check filled in after 1.7 at most; with the released
+`0.15.2` it took 15 to 21 seconds. When the last 50,000 messages hold
+fewer Kea lines than asked for, the whole log is read: 7 seconds there,
+which only the log section waits for.
+
 The package file of `v0.15.2` was built by the release workflow from the
 tagged commit and passed the 187 backend tests and eight browser tests in
 that run, on OpenWrt 25.12.6 under QEMU with Kea 3.0.4. It holds the same
@@ -391,7 +401,8 @@ that a hook failed to load.
 
 - **Overview** (`overview.js`): Kea version, runtime state, installed
   components and hooks, config file presence, the result of checking each
-  file, and the last thirty messages of the Kea daemons in the system log.
+  file, and the last thirty messages of the Kea daemons in the system log
+  (these two fill in after the page is shown).
   For each running DHCP daemon: whether its sockets are open, and the mode,
   roles and states of high availability. A daemon that could not open a
   socket is named at the top of the page with Kea's reason, which names the
@@ -717,6 +728,10 @@ Kea, on OpenWrt.
   something that creates the directory after every boot.
 - Messages are gone from the page after the ring buffer of the system log
   has moved on.
+- The log is searched from its end: the last 5000 messages, then the last
+  50,000, then all of it, until enough Kea lines are found. Only in the
+  last case is a log of tens of megabytes read whole, which takes seconds;
+  the page is shown before the log arrives.
 - At most 2000 leases per protocol are sent to the browser, and a lease
   file above 8 MB is not read.
 
