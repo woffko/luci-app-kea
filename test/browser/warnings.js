@@ -123,6 +123,7 @@ main(async (page) => {
 
 		await openPage(page, "overview", "Kea DHCP");
 		await page.locator("#view h3", { hasText: "Recent Log Messages" }).waitFor();
+		await page.locator("#view .kea-loading").first().waitFor({ state: "detached" });
 		assert.equal(await page.locator("#view .kea-log-outputs li", { hasText: "kea-dhcp4 writes" }).count(), 0);
 		ok("Overview no longer lists a log file for kea-dhcp4");
 

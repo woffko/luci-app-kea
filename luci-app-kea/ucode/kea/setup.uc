@@ -374,7 +374,14 @@ export function plan(input) {
 	if (length(libraries))
 		root['hooks-libraries'] = libraries;
 
-	root.loggers = [ { name: 'kea-dhcp4', 'output-options': [ { output: 'syslog' } ], severity: 'INFO' } ];
+	// Kea logs every command it receives at INFO: with high availability
+	// that is a heartbeat of the partner every few seconds, and the
+	// questions of ha-cluster, which would fill the system log and hide
+	// everything else. Warnings and errors about commands still go there.
+	root.loggers = [
+		{ name: 'kea-dhcp4', 'output-options': [ { output: 'syslog' } ], severity: 'INFO' },
+		{ name: 'kea-dhcp4.commands', 'output-options': [ { output: 'syslog' } ], severity: 'WARN' }
+	];
 
 	return { config: { Dhcp4: root }, ...summary };
 };

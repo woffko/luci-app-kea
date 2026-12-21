@@ -9,6 +9,33 @@ Released versions are tagged `vX.Y.Z` and have their package on the
 [Releases page](https://github.com/woffko/luci-app-kea/releases). All
 versions are alpha.
 
+## 0.15.3-r1 (2026-12-21)
+
+The Overview page took 6 to 30 seconds to open on the owner's routers, a
+high availability pair whose system log held 50 MB.
+
+### Fixed
+
+- The Overview page read the whole system log for its thirty Kea
+  messages, and tested each of its lines against a pattern it built anew
+  for every line: 26 seconds for 355,000 lines. The pattern is built
+  once, and only the last 5000 messages of the log are read, more only
+  when they hold too few of Kea's.
+- The page waited for the log and for the check of the files before it
+  showed anything, and all its calls went to the router as one request,
+  which LuCI gives up after 20 seconds. It is now shown at once; the
+  check and the log fill in their sections when they arrive.
+
+### Changed
+
+- The DHCPv4 configuration that Setup and `setup-from-dnsmasq` make logs
+  the commands Kea receives at WARN instead of INFO (logger
+  `kea-dhcp4.commands`). With high availability Kea logged a line for
+  every heartbeat of its partner and every question of `ha-cluster`,
+  about 340,000 lines a week, which pushed everything else out of the
+  system log. A configuration already written is not changed; the same
+  logger can be added to it on the Configuration page.
+
 ## 0.15.2-r1 (2026-11-26)
 
 After an external audit of `0.15.1` (findings F-LUCIKEA-01 to 04), each

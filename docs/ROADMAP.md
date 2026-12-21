@@ -390,6 +390,19 @@ by the `ha-cluster` project on 2026-11-26 with the owner's go. All in
       check output and the log; only a lease file of root's own; every
       entry of a device kept by the editor.
 
+## M14: A large system log
+
+The Overview page took 6 to 30 seconds on the owner's routers, whose
+system log held 50 MB, mostly Kea's lines for the commands it received.
+In `0.15.3`.
+
+- [x] Build the pattern for the Kea lines once, not for each line.
+- [x] Read the log from its end: the last 5000 messages, more only when
+      they hold too few of Kea's.
+- [x] Show the Overview page before the log and the check of the files.
+- [x] Log the commands Kea receives at WARN in the generated DHCPv4
+      configuration.
+
 ## Decisions
 
 Made by the project owner.

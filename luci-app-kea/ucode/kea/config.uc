@@ -68,7 +68,8 @@ export const CONFIG_ORDER = [ 'dhcp4', 'dhcp6', 'dhcp_ddns', 'ctrl_agent' ];
 // options.validator  function(name, path) -> { valid, output } replacing the
 //                    Kea binary (tests)
 // options.clock      function() -> epoch seconds (tests)
-// options.log_reader function() -> text of the system log (tests)
+// options.log_reader function(last) -> text of the system log: its last
+//                    "last" messages, all for null (tests)
 // options.control    function(name, command) -> reply of the daemon on its
 //                    control socket (tests)
 export function context(options) {

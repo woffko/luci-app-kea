@@ -251,7 +251,13 @@ What Kea is doing, without changing anything.
 - **Log**: the Kea messages of the system log (`logread`), the last thirty,
   split into time, daemon, severity and text. `logread` counts before it
   filters and takes no alternatives in its pattern, so the backend filters
-  and cuts the tail itself. What is there depends on the loggers of the
+  and cuts the tail itself. It asks only for the last 5000 messages first,
+  then for the last 50000, and for the whole log only when those hold too
+  few of Kea's: a router of the owner kept 50 MB of log, which `logread`
+  took five to seven seconds to pass on, against 0.13 seconds for 5000
+  messages. The Overview page is shown without waiting for the log and the
+  check of the files; their sections fill in when they arrive. What is
+  there depends on the loggers of the
   configuration: everything with `"output": "syslog"`, little with the log
   file that the configuration files shipped with Kea name. The page
   therefore also says where each installed daemon writes its log when that
@@ -507,7 +513,14 @@ options and other numbers are listed as not carried over. With a cluster
 whose nodes have their Kea roles, a pair in hot standby is added, with
 the timers of the bench of the `ha-cluster` project; with
 `kea-hook-run-script` and `kea-dnsmasq-hosts` the hook for client names
-in DNS.
+in DNS. The daemon logs to syslog at INFO, except for the logger
+`kea-dhcp4.commands`, which logs at WARN: Kea logs every command it
+receives at INFO, and in a pair that is a heartbeat of the partner every
+three seconds plus each `status-get` of `ha-cluster`, which filled the
+system log of the owner's routers with 340,000 lines a week. Checked with
+Kea 3.0.4: the commands' INFO messages are gone, their errors still reach
+the system log, and the form's field for the log output moves both
+loggers.
 
 It writes a file that is missing or still the example the Kea package
 installed: owned by the package in the database of apk, and not marked as

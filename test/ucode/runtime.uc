@@ -299,6 +299,26 @@ test('the last Kea messages are returned, oldest first, and nothing else', () =>
 		{ result: true, lines: [], outputs: {} });
 });
 
+test('the log is read from its end, and further back only for too few Kea messages', () => {
+	let asked = [];
+	let logctx = config.context({ root, sbin_dir: root + '/no-sbin', log_reader: (last) => {
+		push(asked, last);
+
+		return join('\n', LOG);
+	} });
+
+	equal(length(runtime.log(logctx, 2).lines), 2);
+	equal(asked, [ 5000 ], 'the last messages hold enough');
+
+	splice(asked, 0);
+	equal(length(runtime.log(logctx, 30).lines), 3);
+	equal(asked, [ 5000, 50000, null ], 'too few: more of the log, at last all of it');
+
+	splice(asked, 0);
+	equal(runtime.log(config.context({ root, log_reader: (last) => (push(asked, last), last ? '' : null) }), 30).result, false);
+	equal(asked, [ 5000, 50000, null ], 'the whole log could not be read');
+});
+
 test('the log reply says where each installed daemon writes its log', () => {
 	let sbin = root + '/log-sbin';
 	let logctx = config.context({ root, sbin_dir: sbin, log_reader: () => '' });

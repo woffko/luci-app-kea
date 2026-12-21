@@ -66,16 +66,25 @@ function logFileNotes(outputs) {
 	return notes;
 }
 
+function objectTable(rows) {
+	return E("table", { "class": "table" }, rows.map(function(row) {
+		return E("tr", { "class": "tr" }, [
+			E("td", { "class": "td left", "style": "width: 35%" }, [ row[0] ]),
+			E("td", { "class": "td left" }, [ row[1] ])
+		]);
+	}));
+}
+
 function renderObjectTable(title, rows) {
 	return E("div", { "class": "cbi-section" }, [
 		E("h3", title),
-		E("table", { "class": "table" }, rows.map(function(row) {
-			return E("tr", { "class": "tr" }, [
-				E("td", { "class": "td left", "style": "width: 35%" }, [ row[0] ]),
-				E("td", { "class": "td left" }, [ row[1] ])
-			]);
-		}))
+		objectTable(rows)
 	]);
+}
+
+/* What a part of the page shows until its data has arrived. */
+function loading() {
+	return E("p", { "class": "kea-loading" }, E("em", { "class": "spinning" }, _("Loading…")));
 }
 
 return view.extend({
@@ -84,11 +93,13 @@ return view.extend({
 	handleSaveApply: null,
 	handleReset: null,
 
+	/*
+	 * The check of the files and the system log are not waited for: they
+	 * take the longest, and fill in their sections once the page is shown.
+	 */
 	load: function() {
 		return Promise.all([
 			L.resolveDefault(callStatus(), {}),
-			L.resolveDefault(callValidate(), {}),
-			backend.getLog(LOG_LINES),
 			backend.getDaemonState(),
 			backend.getLeases(),
 			L.resolveDefault(network.getHostHints(), null)
@@ -160,15 +171,36 @@ return view.extend({
 		this.logNode.replaceChildren.apply(this.logNode, nodes);
 	},
 
+	renderValidation: function(validation) {
+		var rows = [];
+
+		Object.keys(validation).forEach(function(name) {
+			var item = validation[name] || {};
+			rows.push([
+				name,
+				E("span", {}, [
+					item.valid ? _("Valid") : _("Invalid"),
+					item.valid ? (backend.renderWarnings(item.warnings) || "") : "",
+					/* What Kea prints for a file it accepts is of interest only on demand. */
+					item.output ? E("details", { "open": item.valid ? null : "open" }, [
+						E("summary", { "style": "cursor: pointer" }, _("Output of the check")),
+						E("pre", { "style": "white-space: pre-wrap" }, [ item.output ])
+					]) : ""
+				])
+			]);
+		});
+
+		this.validationNode.replaceChildren(rows.length ? objectTable(rows) :
+			E("p", _("No validation results are available.")));
+	},
+
 	render: function(data) {
 		var self = this;
 		var status = data[0] || {};
-		var validation = data[1] || {};
 		var binaries = status.binaries || {};
 		var hooks = status.hooks || {};
 		var configs = status.configs || {};
-		var validationRows = [];
-		var daemons = data[3] || {};
+		var daemons = data[1] || {};
 		var daemonRows = [];
 		var deaf = [];
 
@@ -197,25 +229,17 @@ return view.extend({
 			]);
 		});
 
-		this.logNode = E("div", {});
-		this.renderLog(data[2] || {});
+		this.logNode = E("div", {}, loading());
+		this.validationNode = E("div", {}, loading());
 		this.leaseNode = E("div", { "class": "kea-overview-leases" });
-		this.renderLeases(data[4] || {}, data[5]);
+		this.renderLeases(data[2] || {}, data[3]);
 
-		Object.keys(validation).forEach(function(name) {
-			var item = validation[name] || {};
-			validationRows.push([
-				name,
-				E("span", {}, [
-					item.valid ? _("Valid") : _("Invalid"),
-					item.valid ? (backend.renderWarnings(item.warnings) || "") : "",
-					/* What Kea prints for a file it accepts is of interest only on demand. */
-					item.output ? E("details", { "open": item.valid ? null : "open" }, [
-						E("summary", { "style": "cursor: pointer" }, _("Output of the check")),
-						E("pre", { "style": "white-space: pre-wrap" }, [ item.output ])
-					]) : ""
-				])
-			]);
+		L.resolveDefault(callValidate(), {}).then(function(validation) {
+			self.renderValidation(validation || {});
+		});
+
+		backend.getLog(LOG_LINES).then(function(log) {
+			self.renderLog(log);
 		});
 
 		return E("div", {}, [
@@ -260,11 +284,10 @@ return view.extend({
 				[ "kea-ctrl-agent.conf", boolLabel(configs.ctrl_agent && configs.ctrl_agent.exists) ]
 			]),
 
-			validationRows.length ? renderObjectTable(_("Validation"), validationRows) :
-				E("div", { "class": "cbi-section" }, [
-					E("h3", _("Validation")),
-					E("p", _("No validation results are available."))
-				]),
+			E("div", { "class": "cbi-section" }, [
+				E("h3", _("Validation")),
+				this.validationNode
+			]),
 
 			E("div", { "class": "cbi-section" }, [
 				E("h3", _("Recent Log Messages")),

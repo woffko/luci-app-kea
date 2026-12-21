@@ -64,7 +64,10 @@ test('every pool dnsmasq serves becomes a subnet, with its pool, lease time and 
 	equal(map(made.left, item => item.what), [ 'guest: tag:x,3,10.9.9.9', 'guest: 252,"\\n"' ]);
 	equal(root['hooks-libraries'], [ { library: '/usr/lib/kea/hooks/libdhcp_lease_cmds.so' } ]);
 	equal(root['control-socket'], { 'socket-type': 'unix', 'socket-name': 'kea4-ctrl-socket' });
-	equal(root.loggers, [ { name: 'kea-dhcp4', 'output-options': [ { output: 'syslog' } ], severity: 'INFO' } ]);
+	equal(root.loggers, [
+		{ name: 'kea-dhcp4', 'output-options': [ { output: 'syslog' } ], severity: 'INFO' },
+		{ name: 'kea-dhcp4.commands', 'output-options': [ { output: 'syslog' } ], severity: 'WARN' }
+	], 'the commands Kea receives are not logged one by one');
 	equal(made.ha, null);
 });
 
