@@ -1,6 +1,6 @@
 # Project Status
 
-Status date: 2026-11-26. Package version `0.15.2-r1`, alpha.
+Status date: 2026-12-21. Package version `0.15.3-r1`, alpha.
 
 This is a code-level inventory of what exists and what is missing. The work
 needed to close the gaps is ordered in [ROADMAP.md](ROADMAP.md). Packaging
