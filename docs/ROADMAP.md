@@ -425,8 +425,7 @@ so a difference between the nodes is a fault, not an option. In `0.17.0`.
 - [x] Ask the partner before serving after a reboot.
 - [x] Show on both nodes whether the pair is identical, and why not.
 - [x] Refuse a save made from a page that is out of date.
-- [ ] Run it on the owner's pair of routers. `v0.17.0` is installed there;
-      the pair is not started yet.
+- [x] Run it on the owner's pair of routers, since `v0.17.0`.
 - [ ] Agree with `ha-cluster` on who lists the shared file in its sync
       groups; the application adds it itself for now.
 

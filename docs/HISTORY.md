@@ -20,9 +20,14 @@ landed.
   in hot standby, and the virtual addresses answered every one of 60 pings
   during the upgrade of the primary. `/etc/config/ha-cluster` got the one
   section for the shared file, and `owsync` was restarted for it.
-- The two routers have not been made a pair yet: that is the owner's to
-  start. Compared without writing anything, their configurations differ in
-  one reservation, and neither node has an objection to a start.
+- Compared without writing anything, the configurations of the two routers
+  differed in one reservation, and neither node had an objection to a
+  start. On the owner's word the pair was started from the primary, whose
+  reservation was the right one. The standby had it within a few seconds
+  and was back in hot standby four seconds after that; the primary served
+  all the while and kept its process. Kea on the standby got a new process: its init
+  script names no signal for a reload, so `procd` restarts it for a changed
+  file, as after every Save & Apply.
 
 ## 2026-12-23: One configuration for a pair (`0.17.0-r1`)
 
