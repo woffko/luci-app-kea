@@ -4,6 +4,7 @@
 "require ui";
 "require network";
 "require kea.backend as backend";
+"require kea.pairbox as pairbox";
 "require kea.leasetable as leasetable";
 
 /* How many leases of each protocol the page shows; the Leases page has all. */
@@ -229,6 +230,8 @@ return view.extend({
 			]);
 		});
 
+		this.pairNode = E("div", { "class": "kea-overview-pair" });
+		pairbox.mount(this.pairNode, true);
 		this.logNode = E("div", {}, loading());
 		this.validationNode = E("div", {}, loading());
 		this.leaseNode = E("div", { "class": "kea-overview-leases" });
@@ -245,6 +248,7 @@ return view.extend({
 		return E("div", {}, [
 			E("h2", _("Kea DHCP")),
 			E("p", _("Manage ISC Kea DHCP services, configuration, reservations, and dnsmasq static lease imports.")),
+			this.pairNode,
 			backend.setupNote(status) || "",
 
 			deaf.length ? E("div", { "class": "alert-message danger kea-not-listening" }, [

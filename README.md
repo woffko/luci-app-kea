@@ -4,7 +4,7 @@
 
 LuCI application for managing the ISC Kea DHCP server on OpenWrt.
 
-> **Status: alpha (0.16.0).** Usable for testing on a lab router. Not ready to
+> **Status: alpha (0.17.0).** Usable for testing on a lab router. Not ready to
 > replace a production dnsmasq/odhcpd setup yet: see
 > [Known limitations](#known-limitations).
 
@@ -50,6 +50,15 @@ Menu location: **Services > Kea DHCP**.
   filled in from the nodes of the cluster, and `ha-cluster` is told to
   bring its firewall rules up to date when Kea takes a new configuration,
   so that the ports of the peer URLs stay open between the nodes.
+- **One configuration for the pair**: with `ha-cluster` on both routers of
+  a high availability pair, the whole Kea configuration is kept the same on
+  both. Choose on **Overview** the node whose configuration is right; from
+  then on a change applied on either node changes both, each checked by the
+  Kea of its own node and with a backup. Only the name of the server and
+  its own addresses stay different, and each node fills those in itself. A
+  router that was switched off takes the present configuration before it
+  answers clients. When the nodes differ, the pages of both say so in red,
+  with the reason.
 - **Leases**: the DHCPv4 and DHCPv6 leases in use, with remaining time,
   read from the lease files of Kea; also on the Overview page and on the
   status overview of LuCI, where the leases of dnsmasq are shown otherwise,
@@ -141,8 +150,11 @@ All pages are shown in [docs/SCREENSHOTS.md](docs/SCREENSHOTS.md).
   it does not carry over per-host lease times or dnsmasq tags. It tells you
   which leases are affected.
 - High availability: one relationship per daemon; the form shows the
-  configuration, not whether the partner is reachable. Each router is
-  configured on its own.
+  configuration, not whether the partner is reachable. Without `ha-cluster`
+  each router is configured on its own.
+- One configuration for a pair: the primary answers no client for two to
+  three seconds while it reads a new configuration, as before; comments in
+  a Kea file do not reach the other node.
 - The Leases page is read only: it cannot remove a lease, and it does not
   show leases that ran out.
 - English only.

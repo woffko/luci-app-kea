@@ -413,6 +413,22 @@ Asked for by the owner. In `0.16.0`.
 - [x] Report a client or an address that the other subnet already has, and
       open that reservation for editing.
 
+## M16: One configuration for a pair
+
+The owner's principle: a high availability pair is two identical stand-ins,
+so a difference between the nodes is a fault, not an option. In `0.17.0`.
+
+- [x] Share the whole Kea configuration between the nodes, except the name
+      of the server and its own addresses, over the channel of `ha-cluster`.
+- [x] Let each node check it with its own Kea, back up, apply, and go back
+      when Kea does not come up; keep one node serving all the while.
+- [x] Ask the partner before serving after a reboot.
+- [x] Show on both nodes whether the pair is identical, and why not.
+- [x] Refuse a save made from a page that is out of date.
+- [ ] Run it on the owner's pair of routers.
+- [ ] Agree with `ha-cluster` on who lists the shared file in its sync
+      groups; the application adds it itself for now.
+
 ## Decisions
 
 Made by the project owner.
@@ -561,6 +577,18 @@ Taken while implementing M5:
 - **A new setup uses the full path of the hook libraries**, as the examples
   in the configuration files shipped with Kea do. The backend reports the
   directory.
+
+Taken while implementing M16:
+
+- **One configuration, no list of exceptions.** A first draft let a user
+  mark what may differ between the nodes. The owner refused it: a pair is
+  meant as an identical replacement.
+- **States are merged, files are not compared.** `owsync` keeps the newer
+  of two files by their time. The nodes therefore exchange a state that
+  merges the same way in any order, instead of trusting that choice.
+- **Kea's maintenance commands are not used** to hide the two to three
+  seconds of a reload. `ha-cluster` uses them for its own purposes, and two
+  programs steering one state machine are worse than a client asking twice.
 
 Taken while implementing M4:
 

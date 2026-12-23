@@ -15,6 +15,11 @@
 #   SSH   127.0.0.1, port $KEA_VM_SSH_PORT (default 2222), root, no password
 #   LuCI  http://127.0.0.1:$KEA_VM_HTTP_PORT (default 8080)
 #
+# With $KEA_VM_PAIR_NET set to a multicast address and port, for example
+# 230.0.0.77:7777, the machine gets a third network card (eth2) on a network
+# of its own with every other machine started with the same value. Nothing
+# else is on that network; test/run-pair-tests.sh uses it.
+#
 # Its files are kept in $KEA_VM_DIR (default: luci-app-kea-vm in $TMPDIR or
 # /tmp). The downloaded image stays there after "stop" and is used again.
 #
@@ -26,6 +31,7 @@ set -eu
 VM_DIR="${KEA_VM_DIR:-${TMPDIR:-/tmp}/luci-app-kea-vm}"
 SSH_PORT="${KEA_VM_SSH_PORT:-2222}"
 HTTP_PORT="${KEA_VM_HTTP_PORT:-8080}"
+PAIR_NET="${KEA_VM_PAIR_NET:-}"
 DOWNLOADS="https://downloads.openwrt.org/releases"
 
 # The Kea packages the tests use. kea-dhcp-ddns is the daemon the backend
@@ -122,6 +128,16 @@ start() {
 	echo "Starting OpenWrt $version (accelerator: ${accel%%,*})"
 	: > "$VM_DIR/serial.log"
 
+	# Machines that share a network need hardware addresses of their own.
+	# The SSH port is what tells them apart already.
+	if [ -n "$PAIR_NET" ]; then
+		mac="52:54:00:4b:$(printf '%02x:%02x' $((SSH_PORT / 256)) $((SSH_PORT % 256)))"
+		set -- -netdev "socket,id=pair,mcast=$PAIR_NET,localaddr=127.0.0.1" \
+			-device "e1000,netdev=pair,mac=$mac"
+	else
+		set --
+	fi
+
 	# The first network card is the LAN of the image (192.168.1.1). It is
 	# cut off from the outside and only forwards two ports from this host.
 	# The second card becomes the WAN in "setup".
@@ -132,6 +148,7 @@ start() {
 		-device e1000,netdev=lan \
 		-netdev user,id=wan \
 		-device e1000,netdev=wan \
+		"$@" \
 		-display none -serial "file:$VM_DIR/serial.log" \
 		-daemonize -pidfile "$VM_DIR/qemu.pid"
 

@@ -177,3 +177,17 @@ export function token_address(subnet, token) {
 
 	return arrtoip(bytes);
 };
+
+// The network of an address with its prefix length: "10.0.0.7", 24 ->
+// "10.0.0.0/24", for either protocol; null when it is not an address.
+export function network_of(address, prefix) {
+	if (index(address ?? '', ':') < 0) {
+		let range = parse_cidr(address + '/' + prefix);
+
+		return range ? int_to_ipv4(range.first) + '/' + prefix : null;
+	}
+
+	let cidr = parse_cidr6(address + '/' + prefix);
+
+	return cidr ? arrtoip(map(cidr.bytes, (byte, i) => byte & byte_mask(cidr.prefix, i))) + '/' + prefix : null;
+};

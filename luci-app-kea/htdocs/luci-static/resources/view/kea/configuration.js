@@ -3,6 +3,7 @@
 "require view";
 "require ui";
 "require kea.backend as backend";
+"require kea.pairbox as pairbox";
 "require kea.model as model";
 "require kea.dialogs as dialogs";
 
@@ -105,7 +106,7 @@ return view.extend({
 			return Promise.resolve();
 		}
 
-		return backend.write(name, this.textarea.value, apply).then(function(saved) {
+		return backend.write(name, this.textarea.value, apply, this.currentConfig.revision).then(function(saved) {
 			/* Kea refused the text: it stays in the editor to be corrected. */
 			if (saved)
 				return self.loadConfig(name);
@@ -243,8 +244,12 @@ return view.extend({
 		if (items.length)
 			this.loadConfig(items[0].name);
 
+		this.pairNode = E("div", {});
+		pairbox.mount(this.pairNode);
+
 		return E("div", {}, [
 			E("h2", _("Kea Configuration")),
+			this.pairNode,
 			E("div", { "class": "cbi-section" }, [
 				E("div", { "class": "cbi-value" }, [
 					E("label", { "class": "cbi-value-title" }, _("Config")),

@@ -12,6 +12,8 @@
 #                test/qemu-target.sh.
 #   BASE_URL     where LuCI of the target answers. Default:
 #                http://127.0.0.1:8080, the machine of test/qemu-target.sh.
+#   BROWSER_TESTS
+#                the browser tests to run, by name. Default: all.
 #   LUCI_USER, LUCI_PASSWORD, OUT_DIR
 #                as in test/browser/lib.js.
 #
@@ -26,7 +28,7 @@ set -eu
 
 ROOT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
 WORK=/tmp/luci-app-kea-test
-BROWSER_TESTS="smoke editor ha leases overview-leases warnings import setup"
+BROWSER_TESTS="${BROWSER_TESTS:-smoke editor ha pair leases overview-leases warnings import setup}"
 
 export BASE_URL="${BASE_URL:-http://127.0.0.1:8080}"
 

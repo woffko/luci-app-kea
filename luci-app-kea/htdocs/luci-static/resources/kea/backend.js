@@ -27,7 +27,7 @@ var callGetConfigRaw = rpc.declare({
 var callSaveConfig = rpc.declare({
 	object: "luci.kea",
 	method: "saveConfig",
-	params: [ "name", "content" ],
+	params: [ "name", "content", "base" ],
 	expect: { "": {} }
 });
 
@@ -86,6 +86,19 @@ var callDaemonState = rpc.declare({
 	object: "luci.kea",
 	method: "getDaemonState",
 	expect: { daemons: {} }
+});
+
+var callGetPair = rpc.declare({
+	object: "luci.kea",
+	method: "getPair",
+	expect: { pair: {} }
+});
+
+var callSetPair = rpc.declare({
+	object: "luci.kea",
+	method: "setPair",
+	params: [ "action" ],
+	expect: { "": {} }
 });
 
 /*
@@ -365,6 +378,16 @@ return baseclass.extend({
 		return L.resolveDefault(callHaNodes(), {});
 	},
 
+	/* The nodes of a high availability pair; kea.pair puts it in words. */
+	getPair: function() {
+		return L.resolveDefault(callGetPair(), {});
+	},
+
+	/* "start", "stop", "retry" or "seen", see setPair in the backend. */
+	setPair: function(action) {
+		return L.resolveDefault(callSetPair(action), {});
+	},
+
 	describeDaemon: describeDaemon,
 
 	/*
@@ -484,11 +507,20 @@ return baseclass.extend({
 	 * the Kea binary and keeps a backup before replacing the file.
 	 * Resolves to the reply of the backend when the file was written, and
 	 * to false when it was refused.
+	 *
+	 * "revision" is the one that came with the file the content was made
+	 * from: the backend refuses to undo what was written since.
 	 */
-	saveConfig: function(name, content) {
+	saveConfig: function(name, content, revision) {
 		var self = this;
 
-		return callSaveConfig(name, content).then(function(result) {
+		return callSaveConfig(name, content, revision || "").then(function(result) {
+			if (result && result.changed) {
+				notify(self.daemonName(name) + ": " +
+					_("nothing was saved. The file was changed while this page was open: by the other node of the pair, on another page or by another program. Reset the page to see the present configuration, then make your change again."), "danger");
+				return false;
+			}
+
 			if (!result || !result.result) {
 				self.notifyFailure(result, _("Failed to save the Kea configuration."));
 				return false;
@@ -528,10 +560,10 @@ return baseclass.extend({
 	 * read it. Resolves to true when the file was written, whether or not
 	 * it was applied.
 	 */
-	write: function(name, content, apply) {
+	write: function(name, content, apply, revision) {
 		var self = this;
 
-		return this.saveConfig(name, content).then(function(saved) {
+		return this.saveConfig(name, content, revision).then(function(saved) {
 			var warnings;
 
 			/* Kea refused the content: nothing was written. */

@@ -51,7 +51,8 @@ test('read reports a missing file and an unknown name', () => {
 test('the first save creates the file without a backup', () => {
 	let saved = config.save(ctx, 'dhcp4', body(1));
 
-	equal(saved, { result: true, path: file, backup: '', validation: 'accepted dhcp4', warnings: [] });
+	equal(saved, { result: true, path: file, backup: '', validation: 'accepted dhcp4', warnings: [],
+		revision: config.revision(file) });
 	equal(fs.readfile(file), body(1));
 	equal(mode(file), '600');
 	equal(backups(), []);
@@ -727,6 +728,24 @@ test('write_private and mkdir_p', () => {
 	equal(mode(root + '/a/b/c/secret'), '600');
 	equal(config.write_private(root + '/missing/dir/file', 'x'), false);
 	equal(config.shellquote("it's"), "'it'\\''s'");
+});
+
+test('content made from an older file does not undo what came since', () => {
+	config.save(ctx, 'dhcp4', body(1));
+
+	let base = config.read(ctx, 'dhcp4').revision;
+
+	equal(config.save(ctx, 'dhcp4', body(2), base).result, true);
+
+	let late = config.save(ctx, 'dhcp4', body(9), base);
+
+	equal([ late.result, late.changed ], [ false, true ]);
+	equal(fs.readfile(file), body(2));
+
+	let again = config.save(ctx, 'dhcp4', body(2), config.read(ctx, 'dhcp4').revision);
+
+	equal(again.revision, config.revision(file));
+	equal(config.save(ctx, 'dhcp4', body(2), '').result, true, 'without a base it is not looked at');
 });
 
 rm_rf(root);

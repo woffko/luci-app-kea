@@ -4,6 +4,7 @@
 "require ui";
 "require kea.model as model";
 "require kea.backend as backend";
+"require kea.pairbox as pairbox";
 "require kea.dialogs as dialogs";
 "require kea.widgets as widgets";
 "require kea.ha as haModel";
@@ -93,6 +94,7 @@ function createView(familyName) {
 		setConfig: function(response) {
 			var parsed = model.parseConfig(response.content || "{}");
 
+			this.revision = response.revision;
 			this.parseError = parsed.error;
 			this.config = parsed.config;
 			this.hasComments = parsed.hasComments;
@@ -697,7 +699,7 @@ function createView(familyName) {
 		write: function(config, apply) {
 			var self = this;
 
-			return backend.write(familyName, model.serialize(config), apply).then(function(saved) {
+			return backend.write(familyName, model.serialize(config), apply, this.revision).then(function(saved) {
 				/* Kea refused the file: the form keeps what was typed. */
 				if (saved)
 					return self.reload();
@@ -755,15 +757,18 @@ function createView(familyName) {
 			/* The nodes of a cluster to fill the high availability tab from, if any. */
 			this.cluster = haModel.clusterNodes(data[3]);
 			this.active = 0;
+			this.pairNode = E("div", {});
 			this.noticesNode = E("div", {});
 			this.tabBarNode = E("div", {});
 			this.editorNode = E("div", {});
 
 			this.setConfig(data[0] || {});
 			this.redraw();
+			pairbox.mount(this.pairNode);
 
 			return E("div", {}, [
 				E("h2", [ page.title ]),
+				this.pairNode,
 				this.noticesNode,
 				this.tabBarNode,
 				this.editorNode
