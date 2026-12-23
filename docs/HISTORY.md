@@ -7,6 +7,23 @@ Section dates are the days the work was done, taken from those notes. Work was
 often committed later; the [commit table](#commits) shows where each part
 landed.
 
+## 2026-12-23: Release `v0.17.0`
+
+- The owner said to merge, to release and to install it. The pull request
+  was merged with a merge commit, the tag put on that commit after its CI
+  run. The release workflow passed, with 286 backend tests and nine browser
+  tests. The attached file holds the same files as the package the tests on
+  two machines ran with (unpacked and compared), and its checksum, in the
+  release text, matched the public download. Published as a pre-release.
+- Installed from the release file on both routers of the owner's pair, the
+  standby first. Kea and `keepalived` kept their processes, the pair stayed
+  in hot standby, and the virtual addresses answered every one of 60 pings
+  during the upgrade of the primary. `/etc/config/ha-cluster` got the one
+  section for the shared file, and `owsync` was restarted for it.
+- The two routers have not been made a pair yet: that is the owner's to
+  start. Compared without writing anything, their configurations differ in
+  one reservation, and neither node has an objection to a start.
+
 ## 2026-12-23: One configuration for a pair (`0.17.0-r1`)
 
 - The owner asked why reservations are not the same on both routers of a
