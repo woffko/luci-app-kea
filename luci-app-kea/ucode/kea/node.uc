@@ -103,9 +103,12 @@ function covers(pattern, name) {
 	return wildcard(name, pattern) == true;
 }
 
-// The committed configuration of ha-cluster. No delta directory: a change
-// somebody has not committed yet is neither read nor committed here.
-function cluster(ctx) {
+// The committed files of /etc/config: a change somebody has not committed
+// yet is neither read nor committed here. The directory has to be there, or
+// a commit fails.
+function committed(ctx) {
+	config.mkdir_p(NO_DELTA, 0o700);
+
 	return cursor(ctx.uci_dir, NO_DELTA);
 }
 
@@ -114,7 +117,7 @@ function cluster(ctx) {
 // date for that, and one written or passed on meanwhile would win over those
 // of the cluster.
 export function joining(ctx) {
-	return uci_bool(cluster(ctx).get('ha-cluster', 'config', 'sync_join'), false);
+	return uci_bool(committed(ctx).get('ha-cluster', 'config', 'sync_join'), false);
 };
 
 // Whether the shared file gets to the partner: "ok", or what is missing.
@@ -165,7 +168,7 @@ function push_now(ctx) {
 function has_partner(ctx) {
 	let found = false;
 
-	cluster(ctx).foreach('ha-cluster', 'peer', section => {
+	committed(ctx).foreach('ha-cluster', 'peer', section => {
 		if (text(section.address) != '' && !uci_bool(section.vrrp_only, false))
 			found = true;
 	});
@@ -177,7 +180,7 @@ function has_partner(ctx) {
 // configuration was changed. Every node needs that: a node does not take a
 // file it does not list itself, and /etc/config/ha-cluster is each node's own.
 export function enlist(ctx) {
-	let uci = cluster(ctx);
+	let uci = committed(ctx);
 	let listed = false;
 	let syncs = false;
 
@@ -297,9 +300,7 @@ export function env(ctx) {
 
 			let found = [];
 
-			// No delta directory: what somebody left uncommitted there is
-			// not the state of the pair.
-			let uci = cursor(ctx.uci_dir, NO_DELTA);
+			let uci = committed(ctx);
 
 			for (let kind in [ 'pair', 'item', 'node' ])
 				uci.foreach(SHARED_NAME, kind, section => push(found, section));

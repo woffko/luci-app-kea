@@ -33,6 +33,9 @@ function groups(ctx) {
 	return found;
 }
 
+// As on a system that was just started
+rm_rf('/var/run/luci-app-kea/no-delta');
+
 test('the shared file is added to what ha-cluster passes on, once', () => {
 	let ctx = with_cluster(PEER + GROUP);
 

@@ -263,6 +263,17 @@ the router and six browser tests. By hand on that machine:
   and not after "enable". The call of the application returned in 0.01
   seconds each time.
 
+`0.17.0-r1`, before its pull request, passed the 247 backend tests and
+nine browser tests on OpenWrt 25.12.6 under QEMU with Kea 3.0.4, and the 22
+cases of `test/run-pair-tests.sh` on two such machines with `ha-cluster`
+2.0.0-r33 and `owsync` 1.3.0-r8, set up from nothing. An upgrade of the
+running pair left both Kea servers with their process and the pair
+identical; the shared file deleted on one node was there again on both
+within eight seconds. A node that was switched off during a change did not
+enable its DHCP service before it had asked its partner. When nothing
+changes, the service took no measurable processor time in 20 seconds and
+2.3 MB of memory. It has not run on a router.
+
 `0.16.0-r1`, before its pull request, passed the 188 backend tests and
 eight browser tests on OpenWrt 25.12.6 under QEMU with Kea 3.0.4. In the
 browser a reservation was moved to another subnet on the DHCPv4 and the
