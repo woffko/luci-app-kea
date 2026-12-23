@@ -1140,6 +1140,100 @@ function applyReservations(family, subnet, tab, errors, checkAll) {
 		setDisabledReservations(subnet, disabled);
 }
 
+/* The field of a row that holds what must lie inside the subnet. */
+function addressField(family) {
+	return family.version === 4 ? "address" : "addresses";
+}
+
+function reservedAddresses(family, row) {
+	var value = row[addressField(family)];
+	var list = family.version === 4 ? (value === "" ? [] : [ value ]) : splitList(value);
+
+	return list.map(function(item) {
+		return parseAddress(family.version, item);
+	});
+}
+
+/*
+ * What two rows for one client have in common, or null for a row without
+ * an identifier. Hex octets are the same in either case and with or without
+ * colons; text in quotes is taken as it is written.
+ */
+function identifierKey(row) {
+	if (row.identity === "")
+		return null;
+
+	return row.type + " " + (/^'.*'$/.test(row.identity) ?
+		row.identity : row.identity.replace(/:/g, "").toLowerCase());
+}
+
+/*
+ * The subnet a reservation belongs to by its address, when that is not the
+ * one of its tab but another one of the form. Returns null when there is
+ * none, so that the address is simply wrong, or
+ *
+ *   target  the tab of that subnet; of overlapping ones the smallest
+ *   client  the row there with the same identifier, enabled or not, or null
+ *   holder  the row there that has the address for another client, or null
+ *   before  the address the row has in the file, or null when it has none
+ *           on this tab: a new row, or one that was moved here
+ *
+ * Kea takes no second reservation for a client or an address in a subnet,
+ * so the row can be moved only when "client" and "holder" are null.
+ * Disabled rows do not reach Kea and do not hold an address.
+ */
+function reservationMove(family, tabs, tab, row) {
+	var addresses = reservedAddresses(family, row);
+	var key = identifierKey(row);
+	var holds = function(candidate) {
+		var cidr = parsePrefix(family.version, candidate.subnet);
+
+		return cidr !== null && addresses.every(function(address) {
+			return address !== null && address >= cidr.first && address <= cidr.last;
+		});
+	};
+	var target;
+
+	if (!addresses.length || !parsePrefix(family.version, tab.subnet) || holds(tab))
+		return null;
+
+	target = tabs.filter(function(candidate) {
+		return candidate !== tab && !candidate.removed && holds(candidate);
+	}).sort(function(a, b) {
+		return parsePrefix(family.version, b.subnet).prefix - parsePrefix(family.version, a.subnet).prefix;
+	})[0];
+
+	if (!target)
+		return null;
+
+	return {
+		target: target,
+		client: target.reservations.filter(function(other) {
+			return key !== null && identifierKey(other) === key;
+		})[0] || null,
+		holder: target.reservations.filter(function(other) {
+			return row.enabled && other.enabled && (key === null || identifierKey(other) !== key) &&
+				reservedAddresses(family, other).some(function(address) {
+					return address !== null && addresses.indexOf(address) >= 0;
+				});
+		})[0] || null,
+		before: row.initial ? row.initial[addressField(family)] : null
+	};
+}
+
+/*
+ * Take a row to another tab. It keeps its source, and with it the keys the
+ * form does not show. Its address counts as changed from now on, also when
+ * it is typed back to what it was: it is checked against the new subnet.
+ */
+function moveReservation(family, tab, row, target) {
+	tab.reservations.splice(tab.reservations.indexOf(row), 1);
+	target.reservations.push(row);
+
+	if (row.initial)
+		row.initial[addressField(family)] = null;
+}
+
 /* ---- tabs ------------------------------------------------------------- */
 
 function interfaceLabel(item) {
@@ -2028,6 +2122,18 @@ return baseclass.extend({
 
 	optionError: function(row) {
 		return rowBlank(row, OPTION_FIELDS) ? null : checkOptionName(row.name);
+	},
+
+	/*
+	 * For a reservation whose address belongs to another subnet of the form:
+	 * where it could go and what is in the way there, or null.
+	 */
+	reservationMove: function(familyName, tabs, tab, row) {
+		return reservationMove(FAMILIES[familyName], tabs, tab, row);
+	},
+
+	moveReservation: function(familyName, tab, row, target) {
+		moveReservation(FAMILIES[familyName], tab, row, target);
 	},
 
 	/* True when Kea is configured to listen on every interface ("*"). */

@@ -1,6 +1,6 @@
 # Project Status
 
-Status date: 2026-12-21. Package version `0.15.3-r1`, alpha.
+Status date: 2026-12-23. Package version `0.16.0-r1`, alpha.
 
 This is a code-level inventory of what exists and what is missing. The work
 needed to close the gaps is ordered in [ROADMAP.md](ROADMAP.md). Packaging
@@ -263,6 +263,12 @@ the router and six browser tests. By hand on that machine:
   and not after "enable". The call of the application returned in 0.01
   seconds each time.
 
+`0.16.0-r1`, before its pull request, passed the 188 backend tests and
+eight browser tests on OpenWrt 25.12.6 under QEMU with Kea 3.0.4. In the
+browser a reservation was moved to another subnet on the DHCPv4 and the
+DHCPv6 page: Kea accepted the file, and nothing but the subnet and the
+address of that reservation differed in it. It has not run on a router.
+
 The package file of `v0.15.3` was built by the release workflow from the
 tagged commit and passed the 188 backend tests and eight browser tests in
 that run, on OpenWrt 25.12.6 under QEMU with Kea 3.0.4. It holds the same
@@ -455,6 +461,8 @@ that a hook failed to load.
   - Reservations by MAC address, client ID, DUID, circuit ID or flex ID
     (DHCPv4) and DUID, MAC address or flex ID (DHCPv6). A reservation that is
     not enabled is kept in the subnet's `user-context` and ignored by Kea.
+    A reservation given an address of another subnet can be moved there,
+    see [below](#what-the-editors-check).
   - Global settings: timers and lifetimes, the lease file cleanup interval,
     the output of the loggers, the retries for the sockets, the switch for
     client names in DNS, and the options sent to every subnet. The log output can be set to the system log or the
@@ -531,7 +539,11 @@ so a file Kea already accepts can always be saved again.
 - Reservation: an identifier in the form Kea takes for its type (MAC address
   with colons, hexadecimal or quoted text for the others, a DUID of at least
   three octets); addresses inside the subnet; no identifier or address used
-  by two enabled reservations of a subnet.
+  by two enabled reservations of a subnet. When the addresses are all in
+  another subnet of the form, leaving the field asks whether to move the
+  reservation there. It is not moved when that subnet has a reservation for
+  the same client, enabled or not, or an enabled one with the address; the
+  page then offers to open that one instead.
 - Options: a name or a numeric code. Whether the name exists and the value
   fits is left to Kea, which knows the option definitions.
 - Timers: whole numbers of seconds. Address lists: addresses of the right
@@ -604,11 +616,11 @@ Kea, on OpenWrt.
 
 | Test | Runs on | Covers |
 |------|---------|--------|
-| `node --test "test/js/*.test.js"` | Any machine with Node.js | The configuration model (56 cases, plus the stock Kea configs when `KEA_STOCK_DIR` is set) and the high availability model (28 cases), with what `ha-cluster` says about its nodes; one case reads the backend sources and fails when they call a ubus object that rpcd serves |
+| `node --test "test/js/*.test.js"` | Any machine with Node.js | The configuration model (70 cases, plus the stock Kea configs when `KEA_STOCK_DIR` is set) and the high availability model (28 cases), with what `ha-cluster` says about its nodes; one case reads the backend sources and fails when they call a ubus object that rpcd serves |
 | `test/run-ucode-tests.sh` | Any machine with a ucode interpreter | The backend library with a stand-in for the Kea binary: comment stripping, JSON writing, IPv4 and IPv6 helpers, save, backups, restore, retention, how the Kea binary is called and its refusal reported, import classification and commit, lease files, log lines, version, the settings Kea does not start with, log outputs, what dnsmasq and odhcpd serve, the client of the control socket against a stand-in server, the state of a daemon, when `ha-cluster` follows the Kea files, the lock around changes of a file, the import command, the subnets of a lease, reserving a lease, masked secrets, the includes and run_script paths that are refused, the configuration made from dnsmasq's settings and when it is written, the move of the leases of dnsmasq (129 cases) |
 | `test/run-ucode-tests.sh --target` | OpenWrt with the Kea daemons | The same plus 44 cases with the real Kea binaries, UCI and procd: validation, a hook checking its parameters (needs `kea-hook-ha`), that Kea accepts a lease file and a log file in a wrong directory, service state, init actions and the event after them, the call of `ha-cluster` with a stand-in for its init script, API password, import from a UCI fixture, the installed import command with a dry run on the system's own files, the setup command with Kea checking what it makes, version and system log. Uses a temporary root, except that one test line is written to the system log |
 | `test/browser/smoke.js` | Node.js + Playwright against a target | Every page renders without JavaScript errors |
-| `test/browser/editor.js` | Node.js + Playwright against a test target | Editors (pools, options, global settings, shared networks, input checks, change view), raw editor, backups and example removal end to end, with Kea validating every save |
+| `test/browser/editor.js` | Node.js + Playwright against a test target | Editors (pools, options, global settings, shared networks, input checks, moving a reservation to another subnet, change view), raw editor, backups and example removal end to end, with Kea validating every save |
 | `test/browser/ha.js` | Node.js + Playwright against a test target that has `kea-hook-ha` | The high availability tab end to end for both protocols, with Kea loading the hook on every save, including the peers filled in from a cluster. It answers the call for the nodes itself |
 | `test/browser/leases.js` | Node.js + Playwright against a test target that has the lease fixture | The Leases page for both protocols, and the version and log on Overview |
 | `test/browser/overview-leases.js` | Node.js + Playwright against a test target that has the lease fixture | The Kea leases on the status overview of LuCI and on Overview, and "Reserve IP" with a reservation written and one refused |
@@ -630,6 +642,9 @@ Kea, on OpenWrt.
   pool, are preserved but can only be edited on the Configuration page.
 - Option values are not checked in the browser; a wrong one surfaces as
   output of the Kea binary.
+- A reservation moved to another subnet takes its own options along. One
+  that only fits the old subnet, such as a gateway, has to be changed on the
+  Configuration page; the form does not show the options of a reservation.
 - Saving removes JSON comments, because the file is re-serialized. The page
   says so when the file has comments.
 - A DHCPv6 subnet without an `interface` is matched to an interface tab only

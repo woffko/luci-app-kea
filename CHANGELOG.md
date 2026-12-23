@@ -9,6 +9,22 @@ Released versions are tagged `vX.Y.Z` and have their package on the
 [Releases page](https://github.com/woffko/luci-app-kea/releases). All
 versions are alpha.
 
+## 0.16.0-r1 (2026-12-23)
+
+### Added
+
+- A static reservation can be moved to another subnet. When the address
+  typed into a reservation on the DHCPv4 or DHCPv6 page is not in the
+  subnet of the tab but in another one of the configuration, the page asks
+  whether to move the reservation there, with its hostname, its identifier
+  and everything the file has for it. As with every other change, nothing
+  is written until you save.
+- When the other subnet already has a reservation for that client, or
+  reserves the address for another one, the page says so, shows that
+  reservation and offers to go there to edit it.
+
+An address that is in no subnet of the configuration is refused as before.
+
 ## 0.15.3-r1 (2026-12-21)
 
 The Overview page took 6 to 30 seconds to open on the owner's routers, a

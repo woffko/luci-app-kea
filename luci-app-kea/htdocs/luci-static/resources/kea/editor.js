@@ -351,12 +351,104 @@ function createView(familyName) {
 			});
 		},
 
+		/* Open the tab of a subnet at one of its reservations. */
+		showReservation: function(tab, row) {
+			var node, input;
+
+			this.active = this.tabs.indexOf(tab);
+			this.renderTabBar();
+			this.renderTab();
+
+			node = this.editorNode.querySelectorAll(".kea-reservations tbody tr")[tab.reservations.indexOf(row)];
+			input = node ? node.querySelector(".kea-reserved-address") : null;
+
+			if (input) {
+				node.scrollIntoView({ block: "center" });
+				input.focus({ preventScroll: true });
+			}
+		},
+
+		/*
+		 * The user has left the address field of a reservation. When the
+		 * address belongs to another subnet of the form, offer to move the
+		 * reservation there, or, when that subnet already has one for this
+		 * client or this address, to go and edit that one. Without a yes
+		 * the row stays as typed, marked as wrong. Nothing but the form
+		 * changes here.
+		 */
+		offerMove: function(tab, row) {
+			var self = this;
+			var move = model.reservationMove(familyName, this.tabs, tab, row);
+			var address = isV4 ? row.address : row.addresses;
+			var client = row.hostname && row.identity ?
+				row.hostname + " (" + row.identity + ")" : row.identity || row.hostname;
+			var target, there, found;
+
+			if (!move)
+				return Promise.resolve();
+
+			target = move.target;
+			there = target.label.indexOf(target.subnet) >= 0 ?
+				target.label : target.label + ", " + target.subnet;
+			found = move.client || move.holder;
+
+			if (!found)
+				return dialogs.ask(_("Move reservation"), [
+					E("p", {}, [ _("The address %s is not in this subnet but in %s.").format(address, there) ]),
+					E("p", {}, [ client ?
+						_("Move the reservation of the client %s to that subnet?").format(client) :
+						_("Move the reservation to that subnet?") ]),
+					E("p", {}, [ _("The client gets this address only when it is connected to that network. Nothing is written until you save.") ])
+				], _("Move"), "positive").then(function(confirmed) {
+					if (!confirmed)
+						return;
+
+					model.moveReservation(familyName, tab, row, target);
+					self.showReservation(target, row);
+				});
+
+			return dialogs.ask(move.client ? _("Client already reserved") : _("Address already reserved"), [
+				notice("danger", E("p", {}, [ move.client ?
+					_("The client %s already has a static reservation in the subnet %s.").format(client, there) :
+					_("The address %s is already reserved for another client in the subnet %s.").format(address, there) ])),
+				E("p", {}, [ [
+					found.hostname, found.identity, isV4 ? found.address : found.addresses,
+					found.enabled ? "" : _("not enabled")
+				].filter(function(item) {
+					return item !== "";
+				}).join(", ") ]),
+				E("p", {}, [ _("Go to the reservations of that subnet to edit it?") + " " + (move.before !== null ?
+					_("The reservation here keeps the address it had.") :
+					_("The reservation entered here stays as it is; delete it or change its address before you save.")) ])
+			], _("Edit it there"), "positive").then(function(confirmed) {
+				if (!confirmed)
+					return;
+
+				/* What is left here must not stand in the way of a save. */
+				if (move.before !== null)
+					row[isV4 ? "address" : "addresses"] = move.before;
+
+				self.showReservation(target, found);
+			});
+		},
+
 		renderReservations: function(tab) {
+			var self = this;
 			var titles = [ _("Hostname"), _("Identifier") ];
 			var check = function(row, name) {
 				return function() {
 					return model.reservationError(familyName, tab, row, name);
 				};
+			};
+			var addressInput = function(row, name, placeholder) {
+				var input = textInput(row, name, placeholder, null, check(row, name));
+
+				input.classList.add("kea-reserved-address");
+				input.addEventListener("change", function() {
+					self.offerMove(tab, row);
+				});
+
+				return input;
 			};
 
 			if (isV4)
@@ -403,10 +495,10 @@ function createView(familyName) {
 					];
 
 					if (isV4)
-						cells.push(textInput(row, "address", "192.168.1.10", null, check(row, "address")));
+						cells.push(addressInput(row, "address", "192.168.1.10"));
 					else
 						cells.push(
-							textInput(row, "addresses", "fd00:1234:abcd:1::100", null, check(row, "addresses")),
+							addressInput(row, "addresses", "fd00:1234:abcd:1::100"),
 							textInput(row, "prefixes", "fd00:1234:abcd:100::/64", null, check(row, "prefixes"))
 						);
 

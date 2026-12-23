@@ -14,6 +14,10 @@ var DIFF_STYLE = {
 	" ": ""
 };
 
+function confirmClass(kind) {
+	return "btn " + (kind === "positive" ? "cbi-button-positive" : "cbi-button-negative") + " important";
+}
+
 return baseclass.extend({
 	/* Ask before doing something; "kind" styles the confirming button. */
 	confirm: function(title, message, confirmLabel, action, kind) {
@@ -23,7 +27,7 @@ return baseclass.extend({
 				E("button", { "class": "btn", "click": ui.hideModal }, _("Cancel")),
 				" ",
 				E("button", {
-					"class": "btn " + (kind === "positive" ? "cbi-button-positive" : "cbi-button-negative") + " important",
+					"class": confirmClass(kind),
 					"click": function() {
 						ui.hideModal();
 
@@ -37,9 +41,9 @@ return baseclass.extend({
 	/*
 	 * Ask a question that the caller waits for: resolves to true when the
 	 * user confirms and to false otherwise. "message" is a text or a list
-	 * of nodes.
+	 * of nodes; "kind" is as above.
 	 */
-	ask: function(title, message, confirmLabel) {
+	ask: function(title, message, confirmLabel, kind) {
 		return new Promise(function(resolve) {
 			var answer = function(value) {
 				return function() {
@@ -53,7 +57,7 @@ return baseclass.extend({
 				E("div", { "class": "right" }, [
 					E("button", { "class": "btn", "click": answer(false) }, _("Cancel")),
 					" ",
-					E("button", { "class": "btn cbi-button-negative important", "click": answer(true) }, confirmLabel)
+					E("button", { "class": confirmClass(kind), "click": answer(true) }, confirmLabel)
 				])
 			]);
 		});

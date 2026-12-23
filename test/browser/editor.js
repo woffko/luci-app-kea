@@ -15,7 +15,9 @@
  *   5. checks that a wrong value is marked and refused, then adds a pool, an
  *      option and global settings, looks at the changes before saving, and
  *      checks the file again;
- *   6. puts the original file back.
+ *   6. types an address of another subnet into a reservation and moves the
+ *      reservation there, or goes to the one that is in the way there;
+ *   7. puts the original file back.
  *
  * For DHCPv4 it also edits a subnet of a shared network, removes the example
  * entries of a stock-like config through the explicit action, and checks the
@@ -310,6 +312,123 @@ async function testCompleteness(page, scenario) {
 	ok(name + ": a freshly loaded configuration has no changes");
 }
 
+/*
+ * An address of another subnet in a reservation: the page offers to move the
+ * reservation, or to go to the one the other subnet already has.
+ */
+async function testMove(page, scenario) {
+	const name = scenario.family;
+	const v4 = name === "dhcp4";
+	const start = parse(scenario.fixture);
+	const root = v4 ? start.Dhcp4 : start.Dhcp6;
+	const lan = (v4 ? root.subnet4 : root.subnet6)[0];
+	const rows = tableRows(page, "kea-reservations");
+	const address = (index) => rows.nth(index).locator("input.kea-reserved-address");
+	const modal = page.locator("#modal_overlay .modal");
+	const button = (label) => modal.locator("button", { hasText: new RegExp("^" + label + "$") });
+	const other = v4 ?
+		{ id: 21, subnet: "192.168.87.0/24", reservations: [
+			{ "client-id": "01020000000002", "ip-address": "192.168.87.40", hostname: "known" } ] } :
+		{ id: 21, subnet: "fd00:87::/64", reservations: [
+			{ "hw-address": "02:00:00:00:00:02", "ip-addresses": [ "fd00:87::40" ], hostname: "known" } ] };
+	const inOther = (host) => v4 ? "192.168.87." + host : "fd00:87::" + host;
+	const list = v4 ? root.subnet4 : root.subnet6;
+
+	list.push(other);
+	await writeRawConfig(page, name, model.serialize(start));
+	await openEditor(page, scenario);
+
+	const before = await address(0).inputValue();
+	const known = await address(1).inputValue();
+
+	/* Nobody has this subnet: wrong, as ever, and no question. */
+	await address(0).fill(v4 ? "172.16.0.9" : "fd00:99::9");
+	await address(0).press("Tab");
+	assert.match(await address(0).getAttribute("class"), /cbi-input-invalid/);
+	assert.equal(await page.locator("body.modal-overlay-active").count(), 0);
+	ok(name + ": an address of no subnet is marked and nothing is asked");
+
+	/* A no leaves what was typed, and the save refuses it. */
+	await address(0).fill(inOther(10));
+	assert.equal(await page.locator("body.modal-overlay-active").count(), 0, "not while typing");
+	await address(0).press("Tab");
+	await waitForModal(page);
+	assert.match(await modal.innerText(), /Move the reservation of the client nas/);
+	assert.ok((await modal.innerText()).includes(other.subnet));
+	await screenshot(page, name + "-move", true);
+	await button("Cancel").click();
+	assert.equal(await address(0).inputValue(), inOther(10));
+	await footerButton(page, "Save").click();
+	await expectNotification(page, "the address is outside the subnet: " + inOther(10));
+	ok(name + ": without a yes the reservation stays and is not saved with that address");
+
+	/* The client is there already: go and edit that reservation. */
+	await address(0).fill(before);
+	await address(1).fill(inOther(11));
+	await address(1).press("Tab");
+	await waitForModal(page);
+	assert.match(await modal.innerText(), /already has a static reservation in the subnet/);
+	assert.ok((await modal.innerText()).includes(inOther(40)));
+	assert.equal(await button("Move").count(), 0);
+	await screenshot(page, name + "-move-exists", true);
+	await button("Edit it there").click();
+	await page.locator("#view h3", { hasText: other.subnet }).waitFor();
+	assert.equal(await rows.count(), 1);
+	assert.equal(await address(0).inputValue(), inOther(40));
+	assert.equal(await address(0).evaluate((node) => node === document.activeElement), true);
+	await address(0).fill(inOther(41));
+	await openTab(page, "br-lan");
+	assert.equal(await address(1).inputValue(), known, "the reservation here has its address back");
+	ok(name + ": a client the other subnet has is reported, and its reservation there opens for editing");
+
+	/* The address is taken there by another client. */
+	await address(0).fill(inOther(41));
+	await address(0).press("Enter");
+	await waitForModal(page);
+	assert.match(await modal.innerText(), /already reserved for another client/);
+	await button("Cancel").click();
+	ok(name + ": an address the other subnet reserves for another client is reported");
+
+	/* Yes: it moves, and a save writes it. Leaving the field by a click on
+	 * another button asks first. */
+	await address(0).fill(inOther(10));
+
+	const save = await footerButton(page, "Save").boundingBox();
+
+	await page.mouse.click(save.x + save.width / 2, save.y + save.height / 2);
+	await waitForModal(page);
+	assert.equal(await page.locator(".alert-message", { hasText: "outside the subnet" }).count(), 0,
+		"the click asked instead of saving");
+	await button("Move").click();
+	await page.locator("#view h3", { hasText: other.subnet }).waitFor();
+	assert.equal(await rows.count(), 2);
+	assert.equal(await address(1).inputValue(), inOther(10));
+	assert.equal(await address(1).evaluate((node) => node === document.activeElement), true);
+	await screenshot(page, name + "-moved", true);
+	await footerButton(page, "Save").click();
+	await expectNotification(page, "configuration saved");
+
+	const expected = model.clone(start);
+	const subnets = v4 ? expected.Dhcp4.subnet4 : expected.Dhcp6.subnet6;
+	const moved = subnets[0].reservations.shift();
+	const target = subnets[subnets.length - 1].reservations;
+
+	assert.equal(lan.reservations[0].hostname, "nas");
+
+	if (v4) {
+		moved["ip-address"] = inOther(10);
+		target[0]["ip-address"] = inOther(41);
+	}
+	else {
+		moved["ip-addresses"] = [ inOther(10) ];
+		target[0]["ip-addresses"] = [ inOther(41) ];
+	}
+
+	target.push(moved);
+	assert.deepEqual(parse(await readRawConfig(page, name)), expected);
+	ok(name + ": a yes moves the reservation, Kea accepts it, and nothing else changed in the file");
+}
+
 /* The raw editor refuses text that is not JSON before it reaches the router. */
 async function testRawEditor(page, scenario) {
 	const before = await readRawConfig(page, scenario.family);
@@ -425,6 +544,7 @@ main(async (page) => {
 		try {
 			await testEditor(page, scenario);
 			await testCompleteness(page, scenario);
+			await testMove(page, scenario);
 
 			if (scenario.family === "dhcp4") {
 				await writeRawConfig(page, scenario.family, scenario.fixture);

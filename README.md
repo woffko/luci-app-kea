@@ -4,7 +4,7 @@
 
 LuCI application for managing the ISC Kea DHCP server on OpenWrt.
 
-> **Status: alpha (0.15.3).** Usable for testing on a lab router. Not ready to
+> **Status: alpha (0.16.0).** Usable for testing on a lab router. Not ready to
 > replace a production dnsmasq/odhcpd setup yet: see
 > [Known limitations](#known-limitations).
 
@@ -70,7 +70,8 @@ Menu location: **Services > Kea DHCP**.
 The DHCPv4 and DHCPv6 pages change only what you edit. Settings they do not
 show (relay settings, client classes, hooks, extra keys of a pool or a
 reservation and so on) stay in the file as they were. A reservation can be
-switched off without deleting it.
+switched off without deleting it, and moved to another subnet by giving it an
+address of that subnet.
 
 A value Kea would refuse, such as a pool outside its subnet or a MAC address
 written with dashes, is marked while you type, with the reason. **Show

@@ -809,6 +809,215 @@ test("dhcp6: addresses and prefixes of a reservation are checked", () => {
 	assert.equal(roundTrip("dhcp6", config, edit({ addresses: "FD00:1::AB, fd00:1:0:0:1::2" })).errors, undefined);
 });
 
+/* ---- moving a reservation to another subnet ----------------------------- */
+
+/* The LAN of the fixture with one more subnet, on the guest interface. */
+function withGuest(reservations, disabled) {
+	const config = load("kea-dhcp4-rich.conf");
+	const guest = { id: 9, subnet: "192.168.50.0/24", "interface": "br-guest", reservations: reservations || [] };
+
+	if (disabled)
+		guest["user-context"] = { "luci-app-kea": { "disabled-reservations": disabled } };
+
+	config.Dhcp4.subnet4.push(guest);
+
+	return config;
+}
+
+/* Type an address into a row of the LAN tab and ask where it belongs. */
+function typeAddress(config, index, address) {
+	const tabs = model.buildTabs("dhcp4", config, INTERFACES);
+	const lan = tabFor(tabs, "br-lan");
+	const row = lan.reservations[index];
+
+	row.address = address;
+
+	return { tabs, lan, row, guest: tabs.find((tab) => tab.device === "br-guest"),
+		move: model.reservationMove("dhcp4", tabs, lan, row) };
+}
+
+test("an address of another subnet names the tab the reservation belongs to", () => {
+	const config = withGuest();
+	const target = (address) => {
+		const move = typeAddress(config, 0, address).move;
+
+		return move && move.target.subnet;
+	};
+
+	assert.equal(target("192.168.50.10"), "192.168.50.0/24");
+	assert.equal(target("10.10.3.4"), "10.10.0.0/16");
+	assert.equal(target("10.20.0.60"), "10.20.0.0/24", "a subnet of a shared network");
+
+	/* Its own subnet, no subnet at all, and what is not one address. */
+	assert.equal(target("192.168.1.77"), null);
+	assert.equal(target("172.16.0.1"), null);
+	assert.equal(target("192.168.50."), null);
+	assert.equal(target("192.168.50.10, 192.168.50.11"), null);
+	assert.equal(target(""), null);
+
+	const { tabs, lan, row, guest } = typeAddress(config, 0, "192.168.50.10");
+
+	guest.removed = true;
+	assert.equal(model.reservationMove("dhcp4", tabs, lan, row), null, "a subnet about to be removed");
+	guest.removed = false;
+	guest.subnet = "";
+	assert.equal(model.reservationMove("dhcp4", tabs, lan, row), null, "an interface without a subnet");
+});
+
+test("of overlapping subnets the smallest takes the reservation", () => {
+	const config = withGuest();
+
+	config.Dhcp4.subnet4.push({ id: 10, subnet: "10.10.3.0/24" });
+	assert.equal(typeAddress(config, 0, "10.10.3.4").move.target.subnet, "10.10.3.0/24");
+	assert.equal(typeAddress(config, 0, "10.10.4.4").move.target.subnet, "10.10.0.0/16");
+});
+
+test("a moved reservation keeps everything but its address", () => {
+	const config = withGuest([ { "hw-address": "02:00:00:00:00:99", "ip-address": "192.168.50.9" } ]);
+	const { tabs, lan, row, move } = typeAddress(config, 2, "192.168.50.12");
+
+	assert.equal(move.client, null);
+	assert.equal(move.holder, null);
+	model.moveReservation("dhcp4", lan, row, move.target);
+
+	const expected = model.clone(config);
+	const moved = expected.Dhcp4.subnet4[0].reservations.pop();
+
+	moved["ip-address"] = "192.168.50.12";
+	expected.Dhcp4.subnet4[2].reservations.push(moved);
+
+	const result = model.applyTabs("dhcp4", config, tabs);
+
+	assert.equal(result.errors, undefined);
+	assert.equal(model.serialize(result.config), model.serialize(expected), "the order of the keys as well");
+});
+
+test("a disabled reservation stays disabled when it is moved", () => {
+	const config = withGuest();
+	const { tabs, lan, row, move } = typeAddress(config, 0, "192.168.50.10");
+
+	row.enabled = false;
+	model.moveReservation("dhcp4", lan, row, move.target);
+
+	const guest = model.applyTabs("dhcp4", config, tabs).config.Dhcp4.subnet4[2];
+
+	assert.deepEqual(guest.reservations, []);
+	assert.deepEqual(guest["user-context"]["luci-app-kea"]["disabled-reservations"],
+		[ { "hw-address": "02:00:00:00:00:01", "ip-address": "192.168.50.10", hostname: "nas" } ]);
+});
+
+test("a new reservation can be moved before it was ever saved", () => {
+	const config = withGuest();
+	const tabs = model.buildTabs("dhcp4", config, INTERFACES);
+	const lan = tabFor(tabs, "br-lan");
+	const row = Object.assign(model.newReservation("dhcp4"), { address: "192.168.50.20" });
+
+	lan.reservations.push(row);
+
+	const move = model.reservationMove("dhcp4", tabs, lan, row);
+
+	assert.equal(move.before, null);
+	model.moveReservation("dhcp4", lan, row, move.target);
+	row.identity = "02:00:00:00:00:20";
+
+	const result = model.applyTabs("dhcp4", config, tabs).config.Dhcp4;
+
+	assert.deepEqual(result.subnet4[0], config.Dhcp4.subnet4[0]);
+	assert.deepEqual(result.subnet4[2].reservations,
+		[ { "hw-address": "02:00:00:00:00:20", "ip-address": "192.168.50.20" } ]);
+});
+
+test("the old address of a moved reservation is wrong in its new subnet", () => {
+	const config = withGuest();
+	const { tabs, lan, row, guest, move } = typeAddress(config, 0, "192.168.50.10");
+
+	assert.equal(move.before, "192.168.1.10");
+	model.moveReservation("dhcp4", lan, row, move.target);
+	row.address = "192.168.1.10";
+	assert.match(model.applyTabs("dhcp4", config, tabs).errors[0], /outside the subnet: 192\.168\.1\.10/);
+
+	/* It can go back, and the file then holds what it held before. */
+	const back = model.reservationMove("dhcp4", tabs, guest, row);
+
+	assert.equal(back.target, lan);
+	assert.equal(back.before, null);
+	model.moveReservation("dhcp4", guest, row, lan);
+
+	const subnets = model.applyTabs("dhcp4", config, tabs).config.Dhcp4.subnet4;
+	const byAddress = (a, b) => a["ip-address"].localeCompare(b["ip-address"]);
+
+	assert.deepEqual(subnets[0].reservations.sort(byAddress), config.Dhcp4.subnet4[0].reservations);
+	assert.deepEqual(subnets[2], config.Dhcp4.subnet4[2]);
+});
+
+test("a client that the other subnet already has is found, enabled or not", () => {
+	const same = { "hw-address": "02:00:00:00:00:01", "ip-address": "192.168.50.44" };
+	const clientOf = (config, index) => typeAddress(config, index, "192.168.50.10").move.client;
+
+	assert.equal(clientOf(withGuest([ same ]), 0).address, "192.168.50.44");
+	assert.equal(clientOf(withGuest([], [ same ]), 0).enabled, false);
+	assert.equal(clientOf(withGuest([ same ]), 1), null, "another client");
+
+	/* The same octets, written in another way; quoted text is what it says. */
+	assert.ok(clientOf(withGuest([ { "client-id": "01020000000002", "ip-address": "192.168.50.45" } ]), 1));
+	assert.ok(clientOf(withGuest([ { "flex-id": "'printer-1'" } ]), 2));
+	assert.equal(clientOf(withGuest([ { "flex-id": "'Printer-1'" } ]), 2), null);
+
+	/* The same octets as another type of identifier are another client. */
+	assert.equal(clientOf(withGuest([ { duid: "01:02:00:00:00:00:02" } ]), 1), null);
+});
+
+test("an address that the other subnet reserves for another client is found", () => {
+	const other = { "hw-address": "02:00:00:00:00:99", "ip-address": "192.168.50.10" };
+	const enabled = typeAddress(withGuest([ other ]), 0, "192.168.50.10");
+
+	assert.equal(enabled.move.client, null);
+	assert.equal(enabled.move.holder.identity, "02:00:00:00:00:99");
+
+	/* Kea sees neither a disabled holder nor a disabled row. */
+	assert.equal(typeAddress(withGuest([], [ other ]), 0, "192.168.50.10").move.holder, null);
+	enabled.row.enabled = false;
+	assert.equal(model.reservationMove("dhcp4", enabled.tabs, enabled.lan, enabled.row).holder, null);
+
+	/* A row without an identifier yet. */
+	enabled.row.enabled = true;
+	enabled.row.identity = "";
+	assert.ok(model.reservationMove("dhcp4", enabled.tabs, enabled.lan, enabled.row).holder);
+});
+
+test("dhcp6: a reservation moves when one subnet holds all its addresses", () => {
+	const config = load("kea-dhcp6-rich.conf");
+
+	config.Dhcp6.subnet6.push({ id: 5, subnet: "fd00:5::/64", "interface": "br-guest",
+		reservations: [ { duid: "00:03:00:01:02:00:00:00:00:09", "ip-addresses": [ "fd00:5::9" ] } ] });
+
+	const tabs = model.buildTabs("dhcp6", config, INTERFACES);
+	const lan = tabFor(tabs, "br-lan");
+	const row = lan.reservations[1];
+	const moveOf = (addresses) => {
+		row.addresses = addresses;
+
+		return model.reservationMove("dhcp6", tabs, lan, row);
+	};
+
+	assert.equal(moveOf("fd00:1::11, fd00:5::12"), null, "addresses of two subnets");
+	assert.equal(moveOf("fd00:9::11"), null);
+	assert.equal(moveOf("fd00:5::11, FD00:5:0:0::9").holder.addresses, "fd00:5::9", "written in another way");
+
+	const move = moveOf("fd00:5::11, fd00:5::12");
+
+	assert.equal(move.holder, null);
+	assert.equal(move.before, "fd00:1::11, fd00:1::12");
+	model.moveReservation("dhcp6", lan, row, move.target);
+
+	const expected = model.clone(config);
+	const moved = expected.Dhcp6.subnet6[0].reservations.splice(1, 1)[0];
+
+	moved["ip-addresses"] = [ "fd00:5::11", "fd00:5::12" ];
+	expected.Dhcp6.subnet6[1].reservations.push(moved);
+	assert.deepEqual(model.applyTabs("dhcp6", config, tabs).config, expected);
+});
+
 /* ---- single-field checks ----------------------------------------------- */
 
 test("field checks used for marking inputs", () => {

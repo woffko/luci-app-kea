@@ -78,6 +78,34 @@ Disabled reservations are stored like this and shown in the editor with the
 }
 ```
 
+### Moving a reservation to another subnet
+
+The address decides which subnet a reservation belongs to, so typing an
+address of another subnet is how a reservation is moved; there is no separate
+action for it. The page asks when the user leaves the field, not on every key,
+since a half-typed address may lie in a third subnet.
+
+- The row moves as it is, with the object it came from. Keys the form does
+  not show, the enabled state and the order of the keys survive.
+- Only the form changes. The file is written by the usual save, and
+  **Show changes** lists the move before.
+- After the move the page shows the tab the reservation is on now, at its
+  row, because it has disappeared from the one the user was looking at.
+- The target may be any subnet that has a tab, also one of a shared network
+  or one just entered, but not one marked for removal. Of overlapping subnets
+  the smallest is taken. DHCPv6 addresses must all be in one subnet;
+  delegated prefixes need not be in any.
+- Two reservations are never merged. When the other subnet has one for the
+  client, also a disabled one, the user is sent there to edit it, and the
+  reservation on this tab gets the address back that it has in the file. A
+  new row has none, and stays as typed.
+- Without a yes the row stays as typed, marked as wrong, and the save
+  refuses it as it always did.
+
+Kea picks the subnet of a client by the network the request comes from and
+then looks for its reservation there. Moving the reservation does not move the
+client, and the dialog says so.
+
 ## Static lease import
 
 Source: the `config host` sections of `/etc/config/dhcp`, as dnsmasq and
