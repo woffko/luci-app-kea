@@ -43,6 +43,8 @@ export default [
 				haModel: 'readonly',
 				hatab: 'readonly',
 				leasetable: 'readonly',
+				pair: 'readonly',
+				pairbox: 'readonly',
 				model: 'readonly',
 				widgets: 'readonly'
 			},

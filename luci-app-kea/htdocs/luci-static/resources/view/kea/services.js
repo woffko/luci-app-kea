@@ -3,6 +3,7 @@
 "require view";
 "require ui";
 "require kea.backend as backend";
+"require kea.pairbox as pairbox";
 
 var callStatus = rpc.declare({
 	object: "luci.kea",
@@ -505,10 +506,13 @@ return view.extend({
 		this.services = data[1] || {};
 		this.daemons = data[2] || {};
 		this.pendingServices = {};
+		this.pairNode = E("div", {});
+		pairbox.mount(this.pairNode);
 
 		return E("div", {}, [
 			E("h2", _("Kea Services")),
 			backend.setupNote(this.status) || "",
+			this.pairNode,
 			E("div", { "id": "kea-services-content" }, [
 				this.renderInitSection(),
 				this.renderConflictSection(),

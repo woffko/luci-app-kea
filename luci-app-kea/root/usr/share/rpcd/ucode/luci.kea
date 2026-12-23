@@ -8,6 +8,8 @@ import * as service from 'luci.kea.service';
 import * as importer from 'luci.kea.importer';
 import * as runtime from 'luci.kea.runtime';
 import * as setup from 'luci.kea.setup';
+import * as node from 'luci.kea.node';
+import * as pairing from 'luci.kea.pairing';
 
 // rpcd plugin for luci-app-kea. The work is done by the luci.kea.* modules;
 // this file only maps ubus methods to them. Method names and reply shapes
@@ -89,10 +91,12 @@ const methods = {
 		}
 	},
 
+	// "base" is the "revision" that came with the file the content was made
+	// from; '' when there was none.
 	saveConfig: {
-		args: { name: 'name', content: 'content' },
+		args: { name: 'name', content: 'content', base: 'base' },
 		call: function(request) {
-			return config.save(ctx, request.args.name, request.args.content);
+			return config.save(ctx, request.args.name, request.args.content, request.args.base);
 		}
 	},
 
@@ -107,6 +111,28 @@ const methods = {
 		args: { name: 'name', id: 'id' },
 		call: function(request) {
 			return config.restore(ctx, request.args.name, request.args.id);
+		}
+	},
+
+	// The nodes of a high availability pair and what differs between them.
+	getPair: {
+		call: function() {
+			return { pair: pairing.report(node.env(ctx)) };
+		}
+	},
+
+	// "start", "stop", "retry" or "seen": see pairing.request(). The service
+	// does it; it is started in the background, since that may have
+	// ha-cluster reload, which takes longer than a page should wait.
+	setPair: {
+		args: { action: 'action' },
+		call: function(request) {
+			let reply = node.ask(ctx, request.args.action);
+
+			if (reply.result)
+				system('/etc/init.d/kea-pair start </dev/null >/dev/null 2>&1 &');
+
+			return reply;
 		}
 	},
 

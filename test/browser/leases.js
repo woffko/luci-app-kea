@@ -46,7 +46,8 @@ main(async (page) => {
 	ok("DHCPv4: the leases in use are listed by subnet and address, the last row of a lease counts");
 
 	/* 3000 seconds are left of the first lease, a day of the declined address. */
-	assert.match(v4[0][5], /^4\dm \d+s$/);
+	/* 50 minutes from the moment the fixture was made; full minutes have no seconds */
+	assert.match(v4[0][5], /^(50m|4\dm( \d+s)?)$/);
 	assert.match(v4[2][5], /^22h \d+m$/);
 	ok("DHCPv4: the remaining time is counted from the clock of the router");
 

@@ -3,6 +3,7 @@
 "require ui";
 "require kea.backend as backend";
 "require kea.dialogs as dialogs";
+"require kea.pairbox as pairbox";
 
 /*
  * Make the DHCPv4 configuration of Kea from what dnsmasq is set up to
@@ -192,9 +193,15 @@ return view.extend({
 					}, [ _("Write the configuration") ])) : ""
 			]);
 
+		if (!this.pairNode) {
+			this.pairNode = E("div", {});
+			pairbox.mount(this.pairNode);
+		}
+
 		this.node = E("div", {}, [
 			E("h2", {}, [ _("Kea Setup") ]),
 			E("p", {}, [ _("Makes the DHCPv4 configuration of Kea from what dnsmasq is set up to serve: a subnet with its address pool for every interface, the lease times, the router, DNS server and domain the clients get, and, with ha-cluster, a pair of Kea servers in hot standby. Nothing changes until you write it, and Kea is not started.") ]),
+			this.pairNode,
 			E("div", { "class": "cbi-section" }, [ E("h3", {}, [ _("DHCPv4 configuration") ]), body ]),
 			E("div", { "class": "cbi-section" }, [
 				E("h3", {}, [ _("Static leases and leases in use") ]),

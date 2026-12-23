@@ -149,7 +149,7 @@ async function writeRawConfig(page, name, content) {
 /* ---- acting on services without acting on them ---- */
 
 /* Calls that start, stop or reload a service on the target. */
-const SERVICE_ACTIONS = [ "setInitAction", "setConflictAction" ];
+const SERVICE_ACTIONS = [ "setInitAction", "setConflictAction", "setPair" ];
 
 function keaMethod(call) {
 	return call && Array.isArray(call.params) && call.params[1] === "luci.kea" ? call.params[2] : null;

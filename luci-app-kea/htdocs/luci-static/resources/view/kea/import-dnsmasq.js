@@ -4,6 +4,7 @@
 "require ui";
 "require kea.backend as backend";
 "require kea.dialogs as dialogs";
+"require kea.pairbox as pairbox";
 
 /*
  * Import of OpenWrt static leases (the host entries of /etc/config/dhcp)
@@ -255,6 +256,8 @@ return view.extend({
 		this.noticesNode = E("div", {});
 		this.tableNode = E("div", { "class": "cbi-section" });
 		this.actionsNode = E("div", { "class": "cbi-page-actions" });
+		this.pairNode = E("div", {});
+		pairbox.mount(this.pairNode);
 
 		this.setPreview(preview || {});
 		this.redraw();
@@ -268,6 +271,7 @@ return view.extend({
 				" ",
 				E("a", { "href": L.url("admin/network/dhcp") }, _("DHCP and DNS"))
 			]),
+			this.pairNode,
 			this.noticesNode,
 			this.tableNode,
 			this.actionsNode

@@ -65,6 +65,8 @@ export const CONFIG_ORDER = [ 'dhcp4', 'dhcp6', 'dhcp_ddns', 'ctrl_agent' ];
 // options.uci_savedir  UCI delta directory (tests)
 // options.service_list  function(name) -> reply of "ubus call service list"
 //                    (tests)
+// options.network_dump  function() -> reply of "ubus call network.interface
+//                    dump" (tests)
 // options.validator  function(name, path) -> { valid, output } replacing the
 //                    Kea binary (tests)
 // options.clock      function() -> epoch seconds (tests)
@@ -93,6 +95,7 @@ export function context(options) {
 		uci_dir: options?.uci_dir,
 		uci_savedir: options?.uci_savedir,
 		service_list: options?.service_list,
+		network_dump: options?.network_dump,
 		validator: options?.validator,
 		clock: options?.clock,
 		log_reader: options?.log_reader,
@@ -120,6 +123,15 @@ export function is_file(path) {
 
 export function is_dir(path) {
 	return fs.stat(path)?.type == 'directory';
+};
+
+// What tells one state of a file from another without reading it, or ''. A
+// file is replaced as a whole here, which gives it another inode, so even
+// two changes within one second show.
+export function revision(path) {
+	let stat = fs.stat(path);
+
+	return stat ? `${stat.inode}:${stat.mtime}:${stat.size}` : '';
 };
 
 // Create a directory and its missing parents.
@@ -619,12 +631,13 @@ function secret_texts(content) {
 // A text from Kea, its check or its log, with every value of a secret of
 // the files Kea may read (those in the configuration directory that can be
 // included) replaced by MASK. What Kea quotes there, a user with read
-// access must not see either.
-export function mask_known(ctx, text) {
-	let secrets = [];
-
+// access must not see either. "content" is a configuration the text is
+// about and that is in none of the files.
+export function mask_known(ctx, text, content) {
 	if (type(text) != 'string' || text == '')
 		return text;
+
+	let secrets = secret_texts(content ?? '');
 
 	for (let entry in (fs.lsdir(ctx.conf_dir) ?? [])) {
 		let file = ctx.conf_dir + '/' + entry;
@@ -693,6 +706,9 @@ export function read(ctx, name) {
 	if (!is_file(file))
 		return { result: false, error: 'config file does not exist', path: file };
 
+	// Taken before the text: at worst it is too old, and a save is refused
+	// that would have been good.
+	let base = revision(file);
 	let content = fs.readfile(file);
 
 	if (content == null)
@@ -705,6 +721,7 @@ export function read(ctx, name) {
 		name,
 		path: file,
 		content,
+		revision: base,
 		valid: check.valid,
 		validation: check.output,
 		warnings: check.valid ? warnings(ctx, name, content) : []
@@ -853,6 +870,36 @@ function backup_ids(ctx, name) {
 	return sort(ids, newest_first);
 }
 
+// The backups that stay however old they get: { NAME: [ ID ] }. A note on
+// the pages leads to them, see pairing.uc.
+function kept_file(ctx) {
+	return ctx.backup_dir + '/.kept';
+}
+
+function kept_backups(ctx) {
+	let kept = null;
+
+	try {
+		kept = json(fs.readfile(kept_file(ctx)) ?? '');
+	}
+	catch (e) {
+	}
+
+	return type(kept) == 'object' ? kept : {};
+}
+
+export function keep_backups(ctx, kept) {
+	let content = sprintf('%J\n', kept);
+
+	if (sprintf('%J\n', kept_backups(ctx)) == content)
+		return;
+
+	if (length(kept))
+		write_private(kept_file(ctx), content);
+	else
+		fs.unlink(kept_file(ctx));
+};
+
 // Copy the current config file into the backup directory and drop the
 // oldest backups beyond ctx.backup_keep. Returns the backup id, '' when
 // there is no file to back up, or null on failure.
@@ -887,7 +934,8 @@ export function backup(ctx, name) {
 	if (!write_private(backup_path(ctx, name, id), content))
 		return null;
 
-	let ids = backup_ids(ctx, name);
+	let kept = kept_backups(ctx)[name] ?? [];
+	let ids = filter(backup_ids(ctx, name), id => !(id in kept));
 
 	for (let i = ctx.backup_keep; i < length(ids); i++)
 		fs.unlink(backup_path(ctx, name, ids[i]));
@@ -907,28 +955,6 @@ export function list_backups(ctx, name) {
 			size: fs.stat(backup_path(ctx, name, id))?.size ?? 0
 		}))
 	};
-};
-
-// Validate content without touching the config file. Returns
-// { valid, output }.
-export function check(ctx, name, content) {
-	if (!CONFIGS[name] || type(content) != 'string')
-		return { valid: false, output: 'invalid config name or content' };
-
-	let tmp = path(ctx, name) + '.luci-check';
-
-	mkdir_p(ctx.conf_dir, 0o755);
-
-	if (!write_private(tmp, content)) {
-		fs.unlink(tmp);
-		return { valid: false, output: 'failed to write temporary config' };
-	}
-
-	let result = validate_file(ctx, name, tmp);
-
-	fs.unlink(tmp);
-
-	return result;
 };
 
 // The lock around every change of a Kea configuration file.
@@ -1018,6 +1044,33 @@ export function locked(ctx, fn) {
 	return result;
 };
 
+// Validate content without touching the config file. Returns
+// { valid, output }. Under the lock, because the temporary file has one name
+// for everybody who checks: rpcd, the import and the service for a pair.
+export function check(ctx, name, content) {
+	if (!CONFIGS[name] || type(content) != 'string')
+		return { valid: false, output: 'invalid config name or content' };
+
+	let done = locked(ctx, () => {
+		let tmp = path(ctx, name) + '.luci-check';
+
+		mkdir_p(ctx.conf_dir, 0o755);
+
+		if (!write_private(tmp, content)) {
+			fs.unlink(tmp);
+			return { valid: false, output: 'failed to write temporary config' };
+		}
+
+		let result = validate_file(ctx, name, tmp);
+
+		fs.unlink(tmp);
+
+		return result;
+	});
+
+	return done.valid == null ? { valid: false, output: done.error } : done;
+};
+
 function save_unlocked(ctx, name, content) {
 	if (!CONFIGS[name])
 		return { result: false, error: 'invalid config name' };
@@ -1070,8 +1123,23 @@ function save_unlocked(ctx, name, content) {
 
 // Validate new content, back up the current file and replace it. The file
 // is never replaced by content the Kea binary rejects.
-export function save(ctx, name, content) {
-	return locked(ctx, () => save_unlocked(ctx, name, content));
+//
+// "base" is the revision of the file the content was made from, as read()
+// gave it. When the file is another one by now, nothing is saved: on a node
+// of a pair an edit of the partner may have come in while a page was open,
+// and the content would undo it. Without a base that is not looked at.
+export function save(ctx, name, content, base) {
+	return locked(ctx, () => {
+		if (type(base) == 'string' && base != '' && CONFIGS[name] && revision(path(ctx, name)) != base)
+			return { result: false, error: 'the file was changed meanwhile', changed: true };
+
+		let saved = save_unlocked(ctx, name, content);
+
+		if (saved.result)
+			saved.revision = revision(saved.path);
+
+		return saved;
+	});
 };
 
 function restore_unlocked(ctx, name, id) {

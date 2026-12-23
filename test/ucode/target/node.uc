@@ -1,0 +1,169 @@
+'use strict';
+
+// What a node of a pair does to ha-cluster, with a configuration of its own
+// in a temporary directory. Needs the ucode "uci" module, so it runs on
+// OpenWrt; ha-cluster itself is not needed.
+
+import * as fs from 'fs';
+import { cursor } from 'uci';
+import { test, equal, ok, tmpdir, rm_rf, done } from '../lib.uc';
+import * as config from 'luci.kea.config';
+import * as node from 'luci.kea.node';
+
+const root = tmpdir();
+const PEER = "config peer\n\toption address '10.0.0.2'\n";
+const DUMP = [ { l3_device: 'br-lan', 'ipv4-address': [ { address: '10.0.0.1', mask: 24 } ],
+	'ipv6-prefix-assignment': [ { address: 'fd00:1::', mask: 60, 'local-address': { address: 'fd00:1::1', mask: 60 } } ] } ];
+const GROUP = "config sync_group 'dhcp'\n\tlist config_files 'dhcp'\n";
+
+let count = 0;
+
+function with_cluster(content) {
+	let base = `${root}/${++count}`;
+
+	config.mkdir_p(base + '/etc/config', 0o755);
+	fs.writefile(base + '/etc/config/ha-cluster', "config global 'config'\n\toption enabled '1'\n\toption dhcp_backend 'kea'\n" + content);
+
+	return config.context({ root: base, uci_dir: base + '/etc/config', run_dir: base + '/run',
+		service_list: () => ({}), network_dump: () => ({ interface: DUMP }) });
+}
+
+function groups(ctx) {
+	let found = [];
+
+	cursor(ctx.uci_dir, ctx.root + '/none').foreach('ha-cluster', 'sync_group', section => push(found, section['.name']));
+
+	return found;
+}
+
+// As on a system that was just started
+rm_rf('/var/run/luci-app-kea/no-delta');
+
+test('the shared file is added to what ha-cluster passes on, once', () => {
+	let ctx = with_cluster(PEER + GROUP);
+
+	ok(node.enlist(ctx));
+	equal(groups(ctx), [ 'dhcp', 'kea' ]);
+	equal(cursor(ctx.uci_dir, root + '/none').get('ha-cluster', 'kea', 'config_files'), [ 'kea-pair' ]);
+	ok(!node.enlist(ctx));
+});
+
+test('nothing is added without a partner, or where no file is passed on at all', () => {
+	for (let content in [ GROUP, PEER, PEER + GROUP + "\toption enabled '0'\n",
+	                      GROUP + PEER + "\toption vrrp_only '1'\n" ]) {
+		let ctx = with_cluster(content);
+
+		ok(!node.enlist(ctx), content);
+		ok(!('kea' in groups(ctx)), content);
+	}
+});
+
+test('a cluster that is switched off or serves DHCP with dnsmasq is left alone', () => {
+	for (let change in [ "\toption enabled '0'\n", "\toption dhcp_backend 'dnsmasq'\n" ]) {
+		let ctx = with_cluster(change + PEER + GROUP);
+
+		ok(!node.enlist(ctx), change);
+		equal(groups(ctx), [ 'dhcp' ]);
+	}
+
+	// Kea is one of a pair there already
+	let ctx = with_cluster("\toption dhcp_backend 'dnsmasq'\n" + PEER + GROUP);
+
+	config.mkdir_p(ctx.conf_dir, 0o755);
+	fs.writefile(config.path(ctx, 'dhcp4'), sprintf('%J', { Dhcp4: { 'hooks-libraries': [ { library: 'libdhcp_ha.so',
+		parameters: { 'high-availability': [ { 'this-server-name': 'one', peers: [ { name: 'one' }, { name: 'two' } ] } ] } } ] } }));
+	ok(node.enlist(ctx));
+});
+
+test('a section that has the name for something else stays what it is', () => {
+	let ctx = with_cluster(PEER + GROUP + "config vip 'kea'\n\toption address '10.0.0.254'\n");
+
+	ok(node.enlist(ctx));
+
+	let uci = cursor(ctx.uci_dir, ctx.root + '/none');
+
+	equal([ uci.get('ha-cluster', 'kea'), uci.get('ha-cluster', 'kea', 'address') ], [ 'vip', '10.0.0.254' ]);
+	equal(groups(ctx), [ 'dhcp', 'kea2' ]);
+	ok(node.delist(ctx));
+	equal(groups(ctx), [ 'dhcp' ]);
+	ok(!node.delist(ctx));
+});
+
+test('a cluster that was stopped is not taken for a running one', () => {
+	let ctx = with_cluster(PEER + GROUP);
+
+	ok(!node.cluster_runs({ ...ctx, service_list: () => ({}) }));
+	ok(!node.cluster_runs({ ...ctx, service_list: () => ({ 'ha-cluster': { instances: { keepalived: { running: false } } } }) }));
+	ok(node.cluster_runs({ ...ctx, service_list: () => ({ 'ha-cluster': { instances: { keepalived: { running: true } } } }) }));
+});
+
+test('own addresses: one of a delegated prefix is, a virtual link-local one is not', () => {
+	let ctx = with_cluster(PEER + "config vip\n\toption address6 'fe80::1'\n");
+
+	config.mkdir_p(ctx.root + '/proc/net', 0o755);
+	fs.writefile(ctx.root + '/proc/net/if_inet6', join('\n', [
+		'fe800000000000000000000000000001 02 40 20 80   br-lan',
+		'fe80000000000000021122fffe334455 02 40 20 80   br-lan', '' ]));
+	equal(map(node.env(ctx).own().addresses, entry => entry.address), [ '10.0.0.1', 'fd00:1::1', 'fe80::211:22ff:fe33:4455' ]);
+});
+
+test('switches of Kea nobody has committed yet are neither read nor committed', () => {
+	let ctx = with_cluster(PEER + GROUP);
+
+	fs.writefile(ctx.uci_dir + '/kea', "config service 'dhcp6'\n\toption disabled '1'\nconfig service 'dhcp4'\n");
+	config.mkdir_p(ctx.root + '/delta', 0o700);
+
+	let theirs = cursor(ctx.uci_dir, ctx.root + '/delta');
+
+	theirs.set('kea', 'dhcp4', 'disabled', '1');
+	theirs.set('kea', 'dhcp6', 'disabled', '0');
+	theirs.save('kea');
+
+	let env = node.env({ ...ctx, uci_savedir: ctx.root + '/delta' });
+
+	equal([ env.services().dhcp6, env.daemon('dhcp4').enabled ], [ false, true ]);
+	ok(env.set_service('ctrl_agent', true));
+	equal(cursor(ctx.uci_dir, ctx.root + '/none').get('kea', 'dhcp4', 'disabled'), null);
+});
+
+test('a group that was switched off, a pattern and an exclusion are left as they are', () => {
+	for (let content in [ PEER + GROUP + "config sync_group 'mine'\n\toption enabled '0'\n\tlist config_files 'kea-pair'\n",
+	                      PEER + "config sync_group 'all'\n\tlist config_files 'kea*'\n",
+	                      PEER + GROUP + "config exclude\n\tlist file 'kea-pair'\n" ]) {
+		let ctx = with_cluster(content);
+
+		ok(!node.enlist(ctx), content);
+		ok(!('kea' in groups(ctx)), content);
+	}
+});
+
+test('a node that joins a cluster changes and passes on nothing until it has joined', () => {
+	let ctx = with_cluster("\toption sync_join '1'\n" + PEER + GROUP);
+
+	ok(node.joining(ctx));
+	ok(!node.enlist(ctx));
+	equal([ node.env(ctx).transport(), node.env(ctx).push() ], [ 'joining', false ]);
+
+	ctx = with_cluster("\toption sync_join '0'\n" + PEER + GROUP);
+	ok(!node.joining(ctx));
+	ok(node.enlist(ctx));
+});
+
+test('a change somebody has not committed is not committed along', () => {
+	let ctx = with_cluster(PEER + GROUP);
+
+	config.mkdir_p(root + '/delta', 0o700);
+
+	let theirs = cursor(ctx.uci_dir, root + '/delta');
+
+	theirs.set('ha-cluster', 'config', 'enabled', '0');
+	theirs.save('ha-cluster');
+
+	let open = { ...ctx, uci_savedir: root + '/delta' };
+
+	ok(node.enlist(open));
+	equal(cursor(ctx.uci_dir, root + '/none').get('ha-cluster', 'config', 'enabled'), '1');
+});
+
+rm_rf(root);
+done();
