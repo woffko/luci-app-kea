@@ -9,6 +9,39 @@ Released versions are tagged `vX.Y.Z` and have their package on the
 [Releases page](https://github.com/woffko/luci-app-kea/releases). All
 versions are alpha.
 
+## 0.17.0-r1 (2026-12-23)
+
+The two routers of a high availability pair exchanged their leases and had
+their configuration made twice: a reservation added on one was missing when
+the other took over.
+
+### Added
+
+- One Kea configuration for the nodes of a pair, on routers with
+  `ha-cluster`. On the Overview page of the node whose configuration is
+  right, **Use the configuration of this node for both** makes it the one
+  of the pair. Then a change applied on either node changes both: subnets,
+  pools, options, reservations, hooks, loggers, and which daemons are
+  switched on. Each node puts in its own server name and addresses, has its
+  own Kea check the file, keeps a backup, and takes it only while the other
+  one serves; if its Kea does not come up, it goes back and says so.
+- The pages say whether the pair is identical, that a change is on its way,
+  or in red that the pair is not identical, with the node, the file and the
+  reason.
+- A node that was switched off asks its partner for the present
+  configuration before it answers clients, for half a minute at most.
+- When both nodes were changed while they could not reach each other, the
+  later change counts. The page names the other one and its backup.
+- `/usr/libexec/luci-app-kea/pair start|stop|retry|status` for scripts.
+
+### Changed
+
+- A page no longer undoes a change that was written while it was open, by
+  the other node, another page or a program: the save is refused with that
+  reason, and what you typed stays in the form.
+- Reading a Kea file without comments is much faster (2 ms instead of 157
+  for one of 59 KB).
+
 ## 0.16.0-r1 (2026-12-23)
 
 ### Added

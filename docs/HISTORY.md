@@ -7,6 +7,41 @@ Section dates are the days the work was done, taken from those notes. Work was
 often committed later; the [commit table](#commits) shows where each part
 landed.
 
+## 2026-12-23: One configuration for a pair (`0.17.0-r1`)
+
+- The owner asked why reservations are not the same on both routers of a
+  pair. Kea's high availability exchanges leases only, and `ha-cluster`
+  did not pass on the Kea files, because each names its own server and
+  addresses. A first proposal let a user say what may differ; the owner
+  refused it: a pair is meant as an identical replacement, so there is one
+  configuration and a difference is a fault.
+- Built on `owsync`, which `ha-cluster` already runs between the nodes. It
+  keeps the newer of two files, which is wrong as soon as both nodes write.
+  The nodes exchange a state instead that merges to the same result in any
+  order, and each remembers its own. Two simulated nodes with a transport
+  that prefers either file at random found one mistake in that before any
+  machine did: a pair that was stopped and started again could lose to an
+  edit made in between.
+- On two OpenWrt machines under QEMU with `ha-cluster`: an edit on either
+  node was in force on both after about eleven seconds. A client asking for an
+  address once a second got no answer for two to three seconds while the
+  primary read its file, as with Save & Apply before, and always got one
+  while the standby read it.
+- Found on those machines and fixed before the release: the service did
+  not end on SIGTERM, because a call over ubus leaves a handler behind; a
+  file that is written again as it was is never read by Kea, since procd
+  passes a reload on only for a file that differs, and the pair waited for
+  it for ever; a socket that cannot be opened on one node kept every change
+  from the other.
+- The `ha-cluster` project was asked about the plan and named one
+  conflict: a node that joins a cluster must not write or pass on anything
+  before it has the files of its peer. The service now keeps still while
+  `sync_join` is set. It also adds its sync group only where files are
+  passed on already.
+- Pages now send the revision of the file they were filled from with a
+  save. Before, a page left open undid whatever was written meanwhile,
+  which a second writer makes likely.
+
 ## 2026-12-23: Moving a reservation to another subnet (`0.16.0-r1`)
 
 - Asked for by the owner: a client reserved in one subnet is given an

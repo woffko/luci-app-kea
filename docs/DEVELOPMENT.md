@@ -6,11 +6,13 @@
 luci-app-kea/                                 the OpenWrt package; nothing outside it is packaged
   Makefile                                      package definition (includes luci.mk)
   htdocs/luci-static/resources/view/kea/        LuCI JavaScript views (one per page)
-  htdocs/luci-static/resources/kea/             shared modules: model, ha, backend, widgets, dialogs, editor, hatab, leasetable
+  htdocs/luci-static/resources/kea/             shared modules: model, ha, backend, widgets, dialogs, editor, hatab, leasetable, pair, pairbox
   htdocs/luci-static/resources/view/status/include/41_kea.js  the Kea leases on the status overview of LuCI
   root/usr/share/rpcd/ucode/luci.kea            rpcd plugin: maps ubus methods to the library
   root/usr/libexec/luci-app-kea/import-dnsmasq  the import from a shell, for other packages
   root/usr/libexec/luci-app-kea/setup-from-dnsmasq  the configuration made from dnsmasq's settings, for ha-cluster
+  root/usr/libexec/luci-app-kea/pair            one configuration for a pair: the command and the service
+  root/etc/init.d/kea-pair                      starts that service on the nodes of an ha-cluster
   ucode/kea/                                    backend library, installed as the luci.kea.* modules
   root/usr/share/luci/menu.d/luci-app-kea.json  menu entries
   root/usr/share/rpcd/acl.d/luci-app-kea.json   rpcd ACL
@@ -24,6 +26,7 @@ test/fixtures/                                Kea and UCI fixtures
 test/make-lease-fixture.sh                    writes lease files for the Leases page test
 test/qemu-target.sh                           a disposable OpenWrt machine under QEMU
 test/run-target-tests.sh                      every test that needs a target, in one run
+test/run-pair-tests.sh                        one configuration on two machines with ha-cluster, by hand
 package.json, eslint.config.mjs               development tooling (ESLint, Playwright)
 .github/workflows/ci.yml                      CI
 .github/workflows/release.yml                 draft release from a version tag
@@ -304,7 +307,7 @@ TARGET_SSH="ssh root@<target>" BASE_URL=http://<target> \
 
 The script copies the tests to the target, runs the backend tests against
 the installed library, loads the fixtures the browser tests need, runs the
-eight browser tests, and removes the fixtures again, also when a test
+nine browser tests, and removes the fixtures again, also when a test
 failed. The rest of this section is what it does, step by step, for running
 one test by hand.
 
@@ -430,7 +433,7 @@ node test/browser/screenshots.js ha ha-checks
 - **Tests on OpenWrt in QEMU**: boots the official OpenWrt image, installs
   Kea from the OpenWrt package repository and the package of the build job,
   and runs `test/run-target-tests.sh`: the backend tests on the router and
-  the eight browser tests. A failed run keeps its screenshots and the console
+  the nine browser tests. A failed run keeps its screenshots and the console
   of the machine as the artifact `target-test-failure`. The job takes two to
   six minutes. Starting the machine, installing Kea and running the tests is
   about a minute and a half of that, with KVM, which the runner lets the job
@@ -470,7 +473,30 @@ for `root` without a password. Nothing outside this host can reach the
 machine. `start 25.12.5` boots another release; the environment variables
 at the top of the script move the ports and the directory of the machine.
 
-What the script does:
+### Two machines as a pair
+
+`test/run-pair-tests.sh` starts two such machines with a third network card
+on a network of their own, makes them an `ha-cluster` with Kea, and runs
+the cases of [One configuration for a
+pair](DESIGN.md#one-configuration-for-a-pair) on them: an edit on either
+node, a page that is out of date, a change that is not applied, a node that
+refuses a file or whose Kea does not come up with it, edits made while the
+nodes are apart, and a node that was switched off.
+
+```sh
+test/run-pair-tests.sh /path/to/luci-app-kea-<version>.apk /path/to/cluster-packages
+```
+
+The second argument is a directory with the package files of `ha-cluster`,
+`luci-app-ha-cluster`, `owsync` and `keepalived`. They are not all in the
+OpenWrt repositories, so CI does not run this test: run it by hand before a
+change of `pair.uc`, `pairing.uc` or `node.uc` is merged. It takes about
+eight minutes. With `KEEP=1` the machines stay up, and
+`test/run-pair-tests.sh --running rollback` repeats one case.
+
+### The single machine
+
+What `test/qemu-target.sh` does:
 
 - **start** downloads the image once and checks it against the checksum
   list of the release. The machine writes to a disk layered over the image,

@@ -19,8 +19,8 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 
-/* procd serves "service". It is a process of its own. */
-const SERVED_ELSEWHERE = [ "service" ];
+/* procd serves "service", netifd "network.interface". Both are processes of their own. */
+const SERVED_ELSEWHERE = [ "service", "network.interface" ];
 
 const ROOT = path.join(__dirname, "..", "..", "luci-app-kea");
 const SOURCES = [

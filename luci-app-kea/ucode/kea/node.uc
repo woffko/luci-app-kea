@@ -25,6 +25,7 @@ import { text, uci_bool } from 'luci.kea.openwrt';
 const OWSYNC = '/usr/bin/owsync';
 const OWSYNC_CONF = '/var/run/ha-cluster/owsync.conf';
 const SHARED_NAME = 'kea-pair';
+const NO_DELTA = '/var/run/luci-app-kea/no-delta';
 
 // How long one session with the partner may take, in milliseconds, and how
 // often it is tried while another session keeps owsync busy.
@@ -102,10 +103,28 @@ function covers(pattern, name) {
 	return wildcard(name, pattern) == true;
 }
 
+// The committed configuration of ha-cluster. No delta directory: a change
+// somebody has not committed yet is neither read nor committed here.
+function cluster(ctx) {
+	return cursor(ctx.uci_dir, NO_DELTA);
+}
+
+// Whether this node is joining a cluster that works. Until it has the files
+// of its peer nothing of it may get there: ha-cluster gives its files an old
+// date for that, and one written or passed on meanwhile would win over those
+// of the cluster.
+export function joining(ctx) {
+	return uci_bool(cluster(ctx).get('ha-cluster', 'config', 'sync_join'), false);
+};
+
 // Whether the shared file gets to the partner: "ok", or what is missing.
+//   joining      this node is taking over the files of the cluster
 //   no-cluster   ha-cluster is not installed, or not set up for two nodes
 //   not-listed   it does not pass on the file
 function transport(ctx) {
+	if (joining(ctx))
+		return 'joining';
+
 	if (!fs.access(ctx.root + OWSYNC, 'x') || !length(conf_values(ctx, 'peer')))
 		return 'no-cluster';
 
@@ -119,6 +138,9 @@ function transport(ctx) {
 // 30 seconds; a session of our own takes a fraction of one. True when every
 // partner was reached.
 function push_now(ctx) {
+	if (joining(ctx))
+		return false;
+
 	let peers = conf_values(ctx, 'peer');
 	let reached = length(peers) > 0;
 
@@ -127,7 +149,7 @@ function push_now(ctx) {
 
 		for (let i = 0; i < SESSION_TRIES && !done; i++) {
 			if (i > 0)
-				sleep(700);
+				sleep(1000);
 
 			done = system(sprintf('%s connect %s -c %s </dev/null >/dev/null 2>&1',
 				OWSYNC, config.shellquote(peer), OWSYNC_CONF), SESSION_LIMIT) == 0;
@@ -143,7 +165,7 @@ function push_now(ctx) {
 function has_partner(ctx) {
 	let found = false;
 
-	cursor(ctx.uci_dir, ctx.uci_savedir).foreach('ha-cluster', 'peer', section => {
+	cluster(ctx).foreach('ha-cluster', 'peer', section => {
 		if (text(section.address) != '' && !uci_bool(section.vrrp_only, false))
 			found = true;
 	});
@@ -153,10 +175,11 @@ function has_partner(ctx) {
 
 // Have ha-cluster pass on the shared file. Returns whether its
 // configuration was changed. Every node needs that: a node does not take a
-// file it does not list itself.
+// file it does not list itself, and /etc/config/ha-cluster is each node's own.
 export function enlist(ctx) {
-	let uci = cursor(ctx.uci_dir, ctx.uci_savedir);
+	let uci = cluster(ctx);
 	let listed = false;
+	let syncs = false;
 
 	uci.foreach('ha-cluster', 'sync_group', section => {
 		let files = type(section.config_files) == 'array' ? section.config_files : split(text(section.config_files), /\s+/);
@@ -165,9 +188,22 @@ export function enlist(ctx) {
 		// by somebody. That is left as it is, and the pages tell.
 		if (length(filter(files, pattern => covers(pattern, SHARED_NAME))))
 			listed = true;
+
+		if (length(filter(files, name => name != '')) && uci_bool(section.enabled, true))
+			syncs = true;
 	});
 
-	if (listed || !has_partner(ctx))
+	// The same for a file that is excluded.
+	uci.foreach('ha-cluster', 'exclude', section => {
+		let files = type(section.file) == 'array' ? section.file : split(text(section.file), /\s+/);
+
+		if (length(filter(files, pattern => covers(pattern, SHARED_NAME))))
+			listed = true;
+	});
+
+	// Where ha-cluster passes no files at all, a group of ours would start
+	// that, and it needs a key. That is for the user to decide.
+	if (listed || !syncs || !has_partner(ctx) || joining(ctx))
 		return false;
 
 	uci.set('ha-cluster', 'kea', 'sync_group');
@@ -263,7 +299,7 @@ export function env(ctx) {
 
 			// No delta directory: what somebody left uncommitted there is
 			// not the state of the pair.
-			let uci = cursor(ctx.uci_dir, '/var/run/luci-app-kea/no-delta');
+			let uci = cursor(ctx.uci_dir, NO_DELTA);
 
 			for (let kind in [ 'pair', 'item', 'node' ])
 				uci.foreach(SHARED_NAME, kind, section => push(found, section));
@@ -277,6 +313,7 @@ export function env(ctx) {
 		status: name => daemon_status(ctx, name),
 		command: (name, command) => runtime.control(ctx, name, command),
 		reload: () => service.init_action(ctx, 'reload'),
+		asked_at: () => service.asked_at(ctx),
 		push: () => push_now(ctx),
 		transport: () => transport(ctx),
 		service_running: () => {
@@ -305,6 +342,9 @@ export function ask(ctx, action) {
 
 		if (!found.pair)
 			return { result: false, code: 'no-pair', error: 'Kea on this node has no high availability with a partner' };
+
+		if (found.transport == 'joining')
+			return { result: false, code: 'joining', error: 'this node is still taking over the files of the cluster' };
 
 		if (found.transport == 'no-cluster')
 			return { result: false, code: 'no-cluster', error: 'ha-cluster is not set up to pass files to the partner' };

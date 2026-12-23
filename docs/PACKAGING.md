@@ -3,7 +3,7 @@
 Audit date: 2026-11-11. Audited revision: `b6eedcf` (package version
 `0.1.0-r1`). The findings marked "fixed" below were resolved in `0.1.0-r2`
 (roadmap milestone M0) and re-checked with a real build and install. The
-current version is `0.16.0-r1`.
+current version is `0.17.0-r1`.
 
 ## References
 
@@ -58,7 +58,7 @@ time.
 ```text
 Package: luci-app-kea
 Submenu: 3. Applications
-Version: 0.16.0-r1
+Version: 0.17.0-r1
 Depends: +libc +luci-base +kea-uci +kea-lfc +ucode-mod-socket
 Section: luci
 Category: LuCI
@@ -171,6 +171,20 @@ passwords and secrets in the files it returns (TSIG keys in
 database connections); the write-level `getConfigRaw` returns them as they
 are, for the pages that edit the files. Before, `getConfig` returned them
 to every reader, which an external audit found (CA-LUCIKEA-01).
+
+`0.17.0` added `getPair` to the read group and `setPair` to the write
+group. `getPair` says how far the nodes of a high availability pair are the
+same: names of nodes and files, times, and the reason a node gives for not
+taking a file, which may hold a line of Kea's own output; nothing else of
+the configuration. `setPair` passes a wish of the user on to the service
+(make this node's configuration that of the pair, try again, the notes were
+read). The package now has a service, `/etc/init.d/kea-pair`, which runs as
+root on the nodes of an `ha-cluster` and does nothing until a user makes
+the nodes a pair. On such a node it adds one section, `sync_group 'kea'`,
+to `/etc/config/ha-cluster` and has `ha-cluster` reload. The shared file
+`/etc/config/kea-pair` holds the whole Kea configuration, secrets included;
+it is readable by root only and leaves the router over the encrypted
+channel of `ha-cluster` alone.
 
 `0.15.0` added two write-level methods for the Setup page:
 `setupFromDnsmasq` (what the configuration made from dnsmasq's settings

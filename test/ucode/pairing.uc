@@ -123,7 +123,7 @@ function make(id, name) {
 		status: () => ({
 			reachable: true,
 			loaded_at: node.loaded,
-			sockets: { status: 'ready' },
+			sockets: node.deaf ? { status: node.deaf, errors: [ 'port 67 is in use' ] } : { status: 'ready' },
 			ha: [ {
 				mode: 'hot-standby',
 				local: { state: node.starting ? 'waiting' : (node.other?.up && node.link ? 'hot-standby' : 'partner-down') },
@@ -131,17 +131,40 @@ function make(id, name) {
 					state: node.other?.up && node.link ? 'hot-standby' : 'unavailable' }
 			} ]
 		}),
-		command: (item, command) => { push(node.commands, command.command); return { result: 0 }; },
+		command: (item, command) => {
+			push(node.commands, command.command);
+
+			if (command.command != 'config-reload')
+				return { result: 0 };
+
+			if (node.unloadable)
+				return { result: 1, text: 'cannot open the lease file' };
+
+			node.read();
+
+			return { result: 0 };
+		},
 		reload: () => {
 			node.reloads++;
 			now++;
-			node.loaded = now;
-			node.up = lease_of(node) != node.crashes;
-			node.died = !node.up;
+			node.asked = now;
+
+			// As procd does: no signal for a file that is the same.
+			if (fs.readfile(node.file) != node.seen)
+				node.read();
 		},
+		asked_at: () => node.asked ?? 0,
 		push: () => { node.pushes++; return node.link; },
 		transport: () => 'ok',
 		service_running: () => true
+	};
+
+	// What Kea ran with before the test
+	node.read = () => {
+		node.loaded = now;
+		node.seen = fs.readfile(node.file);
+		node.up = lease_of(node) != node.crashes;
+		node.died = !node.up;
 	};
 
 	return node;
@@ -332,7 +355,7 @@ test('what was refused is tried again on request', () => {
 	rounds(one, two, 2);
 	equal(lease_of(two), 100, 'not by itself');
 
-	pairing.request(two.ctx, 'retry');
+	pairing.request(one.ctx, 'retry');
 	rounds(one, two, 2);
 	equal([ lease_of(two), verdict(two).level ], [ 200, 'ok' ]);
 });
@@ -611,4 +634,92 @@ test('the nodes end up the same whatever happens in between', () => {
 });
 
 rm_rf(root);
+test('a file that is again what Kea runs with counts as applied after a reload', () => {
+	let nodes = joined(), one = nodes[0], two = nodes[1];
+
+	edit(one, kea_file(one, 200));
+	rounds(one, two, 1);
+	edit(one, kea_file(one, 100));
+	rounds(one, two, 1);
+	equal(codes(verdict(two)), [ 'one:dhcp4:not-applied:wait' ]);
+
+	// procd sees the file Kea has and sends no signal.
+	apply(one);
+	rounds(one, two, 1);
+	equal(length(filter(one.commands, name => name == 'config-reload')), 0, 'Kea gets time to follow a signal');
+	now += 10;
+	rounds(one, two, 2);
+	equal(filter(one.commands, name => name == 'config-reload'), [ 'config-reload' ]);
+	equal([ lease_of(two), verdict(one).level, verdict(two).level ], [ 100, 'ok', 'ok' ]);
+});
+
+test('without a wish of the user Kea is not told to read a file', () => {
+	let nodes = joined(), one = nodes[0], two = nodes[1];
+
+	edit(one, kea_file(one, 200));
+	now += 100;
+	rounds(one, two, 3);
+	ok(!('config-reload' in one.commands));
+	equal(lease_of(two), 100);
+});
+
+test('a file Kea does not load is told with its reason, once for each try', () => {
+	let nodes = joined(), one = nodes[0], two = nodes[1];
+
+	edit(one, kea_file(one, 200));
+	one.unloadable = true;
+	one.seen = fs.readfile(one.file);
+	apply(one);
+	now += 10;
+	rounds(one, two, 3);
+	equal(length(filter(one.commands, name => name == 'config-reload')), 1);
+
+	let found = verdict(two);
+
+	equal(codes(found), [ 'one:dhcp4:not-loaded:bad', 'two:dhcp4:author:wait' ]);
+	equal(found.problems[0].detail, 'cannot open the lease file');
+
+	one.unloadable = false;
+	apply(one);
+	now += 10;
+	rounds(one, two, 2);
+	equal([ lease_of(two), verdict(two).level ], [ 200, 'ok' ]);
+});
+
+test('a socket that does not open is told, and the configuration still reaches the other node', () => {
+	let nodes = joined(), one = nodes[0], two = nodes[1];
+
+	one.deaf = 'failed';
+	edit(one, kea_file(one, 200));
+	apply(one);
+	rounds(one, two, 2);
+	equal([ lease_of(two), codes(verdict(two)) ], [ 200, [ 'one:dhcp4:sockets:bad' ] ]);
+	equal(verdict(two).problems[0].detail, 'port 67 is in use');
+});
+
+test('a node that loses a socket by a new version goes back, one that had lost it before does not', () => {
+	let nodes = joined(), one = nodes[0], two = nodes[1];
+
+	// Deaf before and after
+	two.deaf = 'retrying';
+	edit(one, kea_file(one, 200));
+	apply(one);
+	rounds(one, two, 2);
+	equal([ lease_of(two), codes(verdict(one)) ], [ 200, [ 'two:dhcp4:sockets:wait' ] ]);
+
+	// Deaf only with the new version
+	two.deaf = null;
+	rounds(one, two, 1);
+
+	let status = two.env.status;
+
+	two.env.status = name => ({ ...status(name),
+		...(json(two.seen).Dhcp4['valid-lifetime'] == 300 ? { sockets: { status: 'failed', errors: [ 'port 67 is in use' ] } } : {}) });
+	edit(one, kea_file(one, 300));
+	apply(one);
+	rounds(one, two, 2);
+	equal([ lease_of(two), codes(verdict(one)) ], [ 200, [ 'two:dhcp4:does-not-run:bad' ] ]);
+	equal(verdict(one).problems[0].detail, 'port 67 is in use');
+});
+
 done();

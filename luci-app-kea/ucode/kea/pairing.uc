@@ -30,6 +30,9 @@ import * as pair from 'luci.kea.pair';
 const COME_UP = 60;
 const SILENT = 30;
 
+// Seconds Kea gets to follow the signal of a reload.
+const FOLLOW = 5;
+
 // Seconds after which Kea is asked again about a file it refused.
 const CHECK_AGAIN = 50;
 
@@ -71,8 +74,10 @@ function object(value) {
 //                             comparable text: what the file is compared to
 //   refused: { ITEM: word },  versions this node could not take
 //   checked: { ITEM: ... },   the last file Kea was asked about; not saved
+//   pressed: { ITEM: ... },   the last file Kea was told to read; not saved
 //   words, lost               what this node says: see pair.uc
 //   since                     the start of the pair this node takes part in
+//   retried                   the last request to try again it followed
 // }
 
 export function load_memory(ctx) {
@@ -91,15 +96,17 @@ export function load_memory(ctx) {
 		known: object(read.known),
 		refused: object(read.refused),
 		checked: {},
+		pressed: {},
 		words: object(read.words),
 		lost: type(read.lost) == 'array' ? read.lost : [],
-		since: +read.since || 0
+		since: +read.since || 0,
+		retried: +read.retried || 0
 	};
 };
 
 function save_memory(ctx, memory) {
 	let file = memory_file(ctx);
-	let content = sprintf('%J\n', { ...memory, checked: {} });
+	let content = sprintf('%J\n', { ...memory, checked: {}, pressed: {} });
 
 	if (fs.readfile(file) == content)
 		return true;
@@ -203,6 +210,31 @@ function reason(output) {
 
 // ---- the daemons -----------------------------------------------------------------
 
+// The state of a daemon that has not read its file since it was written.
+//
+// A reload does not always reach it: procd sends its signal only when the
+// file differs from the one it saw last. A file that was changed and
+// changed back, or written again as it was, would stay "not applied" for
+// ever. So when somebody asked for a reload and nothing came of it, Kea
+// itself is told to read the file, once for each time it was asked for.
+// Its answer also says why it does not load a file.
+function unread(env, memory, name, mtime) {
+	let asked = env.asked_at();
+
+	if (asked < mtime || env.now() - asked < FOLLOW)
+		return { state: 'written' };
+
+	if (memory.pressed[name]?.asked != asked || memory.pressed[name].mtime != mtime) {
+		let reply = env.command(name, { command: 'config-reload' });
+
+		memory.pressed[name] = { asked, mtime,
+			error: reply?.result > 0 ? (text(reply.text) || 'config-reload') : '' };
+	}
+
+	return memory.pressed[name].error == '' ? { state: 'written' } :
+		{ state: 'failed', code: 'not-loaded', detail: memory.pressed[name].error };
+}
+
 // Whether a daemon runs with its file of the time "mtime": { state, code,
 // detail }.
 //   off        it is switched off
@@ -211,7 +243,7 @@ function reason(output) {
 //   written    it runs with what it read before
 //   starting   it has read the file and is not ready yet
 //   failed     it does not run, or runs and cannot serve
-function activity(env, name, mtime) {
+function activity(env, memory, name, mtime) {
 	if (name == pair.SERVICES)
 		return { state: 'runs' };
 
@@ -235,16 +267,27 @@ function activity(env, name, mtime) {
 	}
 
 	if (status.loaded_at < mtime)
-		return { state: 'written' };
+		return unread(env, memory, name, mtime);
+
+	let deaf = { code: 'sockets', detail: text(status.sockets?.errors?.[0]) };
 
 	if (status.sockets?.status == 'failed')
-		return { state: 'failed', code: 'sockets', detail: text(status.sockets.errors?.[0]) };
+		return { state: 'failed', ...deaf };
 
 	for (let relation in (status.ha ?? []))
 		if (!(relation.local.state in SETTLED))
 			return { state: 'starting' };
 
+	// Kea tries again to open a socket, as often as its file says.
+	if (status.sockets?.status == 'retrying')
+		return { state: 'starting', ...deaf };
+
 	return { state: 'runs' };
+}
+
+// Whether a daemon cannot open some of its sockets.
+function is_deaf(env, name) {
+	return env.daemon(name).running && env.status(name).sockets?.status in [ 'failed', 'retrying' ];
 }
 
 // Whether this node has to go on serving because the partner does not.
@@ -260,25 +303,33 @@ function alone(status) {
 	return false;
 }
 
+// A socket that does not open is a fault of that node, such as an interface
+// without an address or another DHCP server on it. It is told, and does not
+// keep the configuration from the other node, which looks after its own.
 function runs_elsewhere(state, me, name, version) {
-	for (let node, word in state.nodes)
-		if (node != me && word.items[name]?.version == version && word.items[name].state in pair.IN_FORCE)
+	for (let node, word in state.nodes) {
+		let said = word.items[name];
+
+		if (node != me && said?.version == version && (said.state in pair.IN_FORCE || said.code == 'sockets'))
 			return true;
+	}
 
 	return false;
 }
 
 // Wait for a daemon to come up with the file of the time "mtime". Returns
-// what activity() says in the end.
-function come_up(env, name, mtime) {
+// what activity() says in the end. "deaf" says that it could not open all
+// of its sockets before either: that is not waited for then.
+function come_up(env, memory, name, mtime, deaf) {
 	let found = null;
 	let dead = 0;
 
 	for (let waited = 0; waited < COME_UP; waited++) {
 		env.sleep(1000);
-		found = activity(env, name, mtime);
+		found = activity(env, memory, name, mtime);
 
-		if (found.state in [ 'runs', 'off', 'stopped' ])
+		if (found.state in [ 'runs', 'off', 'stopped' ] || found.code == 'not-loaded' ||
+		    (deaf && found.code == 'sockets'))
 			return found;
 
 		// procd reports a daemon as gone for a moment while it restarts it.
@@ -387,14 +438,17 @@ function take(env, memory, me, name, item, here, own, edit, words) {
 	save_memory(ctx, memory);
 
 	if (!daemon.running && !daemon.died)
-		return { version: item.version, ...activity(env, name, mtime) };
+		return { version: item.version, ...activity(env, memory, name, mtime) };
+
+	let deaf = is_deaf(env, name);
 
 	env.log(`${name}: taking the version of ${item.author}`);
 	env.reload();
 
-	let found = come_up(env, name, mtime);
+	let found = come_up(env, memory, name, mtime, deaf);
+	let worse = found.code == 'sockets' ? !deaf : found.state in [ 'failed', 'written' ];
 
-	if (!(found.state in [ 'failed', 'written' ]) || saved.backup == '' || daemon.died)
+	if (!worse || saved.backup == '' || daemon.died)
 		return { version: item.version, ...found };
 
 	// Back to what this node ran with, unless somebody changed the file
@@ -412,7 +466,7 @@ function take(env, memory, me, name, item, here, own, edit, words) {
 	else
 		delete memory.known[name];
 
-	refuse(memory, name, item, 'does-not-run', found.code == 'sockets' ? found.detail : '');
+	refuse(memory, name, item, 'does-not-run', found.detail);
 	save_memory(ctx, memory);
 	env.reload();
 
@@ -468,7 +522,7 @@ function in_file(env, memory, name, item, here) {
 	if (before?.version == item.version && before.state == 'runs')
 		return before;
 
-	return { version: item.version, ...activity(env, name, here.mtime) };
+	return { version: item.version, ...activity(env, memory, name, here.mtime) };
 }
 
 function settle(env, memory, me, name, own, words) {
@@ -619,9 +673,14 @@ export function step(env, memory) {
 		memory.state.seen = max(env.now(), memory.state.seen,
 			...map(pair.verdict(memory.state, env.now()).lost, entry => entry.at));
 
-	if ('retry' in actions) {
+	if ('retry' in actions)
+		memory.state.retry = max(env.now(), memory.state.retry + 1);
+
+	// Asked for on one node, done on the one that refused something.
+	if (memory.state.retry != memory.retried) {
 		memory.refused = {};
 		memory.checked = {};
+		memory.retried = memory.state.retry;
 	}
 
 	if ('start' in actions)

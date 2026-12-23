@@ -21,6 +21,7 @@ import * as config from 'luci.kea.config';
 import * as node from 'luci.kea.node';
 import * as pair from 'luci.kea.pair';
 import * as pairing from 'luci.kea.pairing';
+import * as service from 'luci.kea.service';
 
 const USAGE = 'usage: pair start|stop|retry|status\n';
 const SERVICE = '/etc/init.d/kea-pair';
@@ -47,7 +48,7 @@ function prepare() {
 // Everything whose change makes a look worth while.
 function traces() {
 	let found = [ config.revision(pairing.shared_file(ctx)), config.revision('/etc/config/kea'),
-		join(' ', pairing.requested(ctx)) ];
+		service.asked_at(ctx), join(' ', pairing.requested(ctx)) ];
 
 	for (let name in config.CONFIG_ORDER)
 		push(found, config.revision(config.path(ctx, name)));
@@ -74,8 +75,21 @@ function run() {
 	let seen = null;
 	let next = 0;
 	let open_since = time();
+	let joining = false;
 
 	while (true) {
+		// A node that joins a cluster keeps still until it has its files.
+		if (node.joining(ctx)) {
+			joining = true;
+			node.pause(LOOK * 1000);
+			continue;
+		}
+
+		if (joining) {
+			joining = false;
+			prepare();
+		}
+
 		let now = traces();
 
 		if (now != seen || time() >= next) {

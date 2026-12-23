@@ -20,6 +20,8 @@
 //   enabled, changed,       whether the nodes are kept identical, and when
 //                           that was last switched
 //   seen,                   notes on replaced edits up to here were read
+//   retry,                  when a user last asked to try again what a node
+//                           refused
 //   items: { NAME: { version, time, author, history: [], content } },
 //   nodes: { NAME: { name, label, seq, items: { NAME: {...} }, lost: [] } }
 // }
@@ -355,7 +357,7 @@ export function comparable(name, shared) {
 // ---- merging -----------------------------------------------------------------
 
 export function empty() {
-	return { enabled: false, changed: 0, seen: 0, items: {}, nodes: {} };
+	return { enabled: false, changed: 0, seen: 0, retry: 0, items: {}, nodes: {} };
 };
 
 // Which of two versions of an item counts: the one edited later. A version
@@ -403,6 +405,7 @@ export function merge(a, b) {
 	result.enabled = newer.enabled;
 	result.changed = newer.changed;
 	result.seen = max(a.seen, b.seen);
+	result.retry = max(a.retry, b.retry);
 
 	for (let name in ITEMS) {
 		let item = later(a.items[name], b.items[name]);
@@ -476,7 +479,8 @@ export function encode(state) {
 		option('format', FORMAT) +
 		option('enabled', state.enabled ? 1 : 0) +
 		option('changed', state.changed) +
-		option('seen', state.seen);
+		option('seen', state.seen) +
+		option('retry', state.retry);
 
 	for (let name in ITEMS) {
 		let item = state.items[name];
@@ -538,6 +542,7 @@ export function decode(sections) {
 	state.enabled = head.enabled == '1';
 	state.changed = number(head.changed);
 	state.seen = number(head.seen);
+	state.retry = number(head.retry);
 
 	for (let section in sections) {
 		if (section['.type'] == 'item' && section['.name'] in ITEMS && text(section.version) != '') {
@@ -639,6 +644,9 @@ export function verdict(state, now) {
 					continue;
 
 				problem.code = text(said.code);
+			}
+			else if (said.state == 'starting') {
+				problem.code = text(said.code) || 'starting';
 			}
 
 			if (problem.code)

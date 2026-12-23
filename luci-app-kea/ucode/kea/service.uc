@@ -242,6 +242,20 @@ function kea_event(ctx, action) {
 // With "cluster_firewall" in the answer, ha-cluster was called as well,
 // because Kea was made to read its files: true when its command succeeded.
 // Its failure is not a failure of the action.
+// Leave a note of when Kea was last told to read its files. The service for
+// the pair needs it, since procd passes a reload on only when a file differs.
+function note_reading(ctx) {
+	let note = fs.dirname(ctx.lock_file) + '/kea-asked';
+
+	config.mkdir_p(fs.dirname(note), 0o700);
+	config.write_private(note, '');
+}
+
+// When that was, or 0.
+export function asked_at(ctx) {
+	return fs.stat(fs.dirname(ctx.lock_file) + '/kea-asked')?.mtime ?? 0;
+};
+
 export function init_action(ctx, action) {
 	if (!init_installed(ctx, 'kea'))
 		return { result: false, error: 'Kea init script is not installed' };
@@ -253,6 +267,9 @@ export function init_action(ctx, action) {
 
 	if (reads_files && !ensure_state(ctx))
 		return { result: false, error: 'failed to prepare Kea runtime state' };
+
+	if (reads_files)
+		note_reading(ctx);
 
 	let status = run_init(ctx, 'kea', action);
 
