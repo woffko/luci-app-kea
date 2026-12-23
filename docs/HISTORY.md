@@ -7,6 +7,26 @@ Section dates are the days the work was done, taken from those notes. Work was
 often committed later; the [commit table](#commits) shows where each part
 landed.
 
+## 2026-12-23: Moving a reservation to another subnet (`0.16.0-r1`)
+
+- Asked for by the owner: a client reserved in one subnet is given an
+  address of another one, which exists as well. The editor only said that
+  the address is outside the subnet; the reservation had to be deleted on
+  one tab and typed again on the other, which also lost the keys the form
+  does not show.
+- The page now asks whether to move it when the user leaves the address
+  field. When the other subnet already has a reservation for the client,
+  it reports that and offers to open it.
+- Added beyond the request: the same report when the address is reserved
+  there for another client, since Kea refuses that file too; and the
+  dialog says that the client gets the address only in that network, as
+  Kea chooses the subnet by where the request comes from.
+- What decides about a move is in the model, without DOM code
+  (`reservationMove`), with nine test cases. The editor test in the
+  browser does the whole thing for both protocols, including a click on
+  Save straight from the address field: the question comes first, and
+  nothing is saved before it is answered.
+
 ## 2026-12-21: Release `v0.15.3`
 
 - The owner said to merge, release and install the release on both

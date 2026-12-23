@@ -404,6 +404,15 @@ In `0.15.3`.
 - [x] Log the commands Kea receives at WARN in the generated DHCPv4
       configuration.
 
+## M15: A client that moves to another subnet
+
+Asked for by the owner. In `0.16.0`.
+
+- [x] Offer to move a static reservation when its new address is in another
+      subnet of the configuration, instead of only refusing the address.
+- [x] Report a client or an address that the other subnet already has, and
+      open that reservation for editing.
+
 ## Decisions
 
 Made by the project owner.
