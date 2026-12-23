@@ -263,11 +263,21 @@ the router and six browser tests. By hand on that machine:
   and not after "enable". The call of the application returned in 0.01
   seconds each time.
 
+The package file of `v0.16.0` was built by the release workflow from the
+tagged commit and passed the 188 backend tests and eight browser tests in
+that run, on OpenWrt 25.12.6 under QEMU with Kea 3.0.4. A package built
+from the same commit by hand, with the same files, was installed with the
+owner's go on both routers of the owner's high availability pair (OpenWrt
+25.12.7, Kea 3.0.4 in hot standby), the standby first: Kea kept running
+through the upgrade and the pair stayed in hot standby. The owner moved a
+reservation to another subnet there, and nothing else changed in the file.
+It was not installed on the second machine.
+
 `0.16.0-r1`, before its pull request, passed the 188 backend tests and
 eight browser tests on OpenWrt 25.12.6 under QEMU with Kea 3.0.4. In the
 browser a reservation was moved to another subnet on the DHCPv4 and the
 DHCPv6 page: Kea accepted the file, and nothing but the subnet and the
-address of that reservation differed in it. It has not run on a router.
+address of that reservation differed in it.
 
 The package file of `v0.15.3` was built by the release workflow from the
 tagged commit and passed the 188 backend tests and eight browser tests in

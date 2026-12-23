@@ -7,6 +7,28 @@ Section dates are the days the work was done, taken from those notes. Work was
 often committed later; the [commit table](#commits) shows where each part
 landed.
 
+## 2026-12-23: Release `v0.16.0`
+
+- The owner said to merge and to install the package on both routers of
+  the pair, and then to release it. The pull request was merged with a
+  merge commit, and the package built by hand from that commit installed
+  on the standby, then on the primary. Kea was not restarted by the
+  upgrade and the pair stayed in hot standby. The routers run OpenWrt
+  25.12.7 by now.
+- `apk add` of a file pins the package by its hash in `/etc/apk/world`;
+  `apk add luci-app-kea` afterwards took the pin away again.
+- The owner then moved a reservation to the other subnet of the primary
+  with the new dialog. Compared with the backup of that save, the
+  reservation and its address were all that changed.
+- The tag was put on the merge commit. The release workflow passed, with
+  188 backend tests and eight browser tests; the attached file holds the
+  same files as the installed package (compared with `apk adbdump`), and
+  its checksum, in the release text, matched the public download.
+  Published as a pre-release.
+- Seen on the pair: Kea replicates leases, not reservations, and
+  `ha-cluster` copies files of `/etc/config` only, so a reservation
+  changed on one router stays as it was on the other.
+
 ## 2026-12-23: Moving a reservation to another subnet (`0.16.0-r1`)
 
 - Asked for by the owner: a client reserved in one subnet is given an
