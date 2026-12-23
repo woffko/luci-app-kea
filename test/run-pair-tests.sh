@@ -15,6 +15,9 @@
 #
 # With KEEP=1 the machines stay up for "--running".
 
+# What is in single quotes here is expanded on the machines, not on this host.
+# shellcheck disable=SC2016
+
 set -eu
 
 ROOT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
@@ -338,12 +341,13 @@ if [ "${1:-}" = "--running" ]; then
 	shift
 	for node in one two; do library | vm "$node" ssh 'cat > /tmp/pair-lib.sh'; done
 	# shellcheck disable=SC2086  # a list of names
-	run_tests ${*:-$TESTS}
+	[ $# -gt 0 ] || set -- $TESTS
+	run_tests "$@"
 	exit
 fi
 
 if [ $# -ne 2 ] || [ ! -f "$1" ] || [ ! -d "$2" ]; then
-	sed -n '3,19p' "$0" | sed 's/^# \{0,1\}//' >&2
+	sed -n '3,16p' "$0" | sed 's/^# \{0,1\}//' >&2
 	exit 2
 fi
 
