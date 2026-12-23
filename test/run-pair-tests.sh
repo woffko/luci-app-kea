@@ -306,7 +306,58 @@ test_apart() {
 	check "the replaced edit is in the named backup" on one "grep -q '\"valid-lifetime\": 3640' /etc/kea/backups/kea-dhcp4.$backup.conf"
 }
 
+test_port() {
+	# The servers lose each other as soon as one of them has the new port
+	on one 'write "s/:800\([0-9]\)\//:801\1\//"; edit 3642; apply'
+	check "another port for high availability gets to the partner" same 3642 120
+	check "and the servers find each other again" on two 'until_true 60 serves'
+	on one 'write "s/:801\([0-9]\)\//:800\1\//"; edit 3643; apply'
+	check "also on the way back" same 3643 120
+}
+
+test_cluster() {
+	on two '/etc/init.d/ha-cluster stop; uci -q delete ha-cluster.kea; uci commit ha-cluster; $PAIR prepare; sleep 3'
+	check "a cluster somebody stopped is not started" \
+		on two '! ubus call service list "{\"name\":\"ha-cluster\"}" | grep -q "running\": true" &&
+			[ "$(uci -q get ha-cluster.kea.config_files)" = kea-pair ]'
+	on two '/etc/init.d/ha-cluster start >/dev/null 2>&1; until_true 30 "[ \"\$(status @.transport)\" = ok ]"'
+}
+
+# What a node does from its first moment on: whether Kea answers clients,
+# and which file it has then.
+watcher() {
+	cat <<'E'
+import * as fs from 'fs';
+import * as config from 'luci.kea.config';
+import * as runtime from 'luci.kea.runtime';
+
+const ctx = config.context();
+let last = null;
+
+while (clock(true)[0] < 120) {
+	let state = runtime.daemon_state(runtime.control(ctx, 'dhcp4', 'status-get'));
+	let lifetime = match(fs.readfile(config.path(ctx, 'dhcp4')) ?? '', /"valid-lifetime": *([0-9]+)/)?.[1];
+	let line = !state.reachable ? 'away' :
+		(state.serving && state.ha[0].local.state in [ 'hot-standby', 'partner-down' ] ? 'serves ' : 'waits ') + lifetime;
+
+	if (line != last) {
+		let file = fs.open('/tmp/watched', 'a');
+
+		file.write(line + '\n');
+		file.close();
+		last = line;
+	}
+
+	sleep(200);
+}
+E
+}
+
 test_return() {
+	watcher | vm two ssh 'cat > /root/watch.uc
+		printf "#!/bin/sh /etc/rc.common\nSTART=11\nstart() { ucode /root/watch.uc >/dev/null 2>&1 & }\n" > /etc/init.d/watch
+		chmod 755 /etc/init.d/watch; /etc/init.d/watch enable'
+	old="$(on two lifetime)"
 	# The second node is switched off while the first one is changed.
 	# In the background there: a connection to a machine that goes down
 	# without a word would never end.
@@ -314,15 +365,24 @@ test_return() {
 	sleep 3
 	on one 'edit 3650; apply'
 	limit=60
-	until vm two ssh true 2>/dev/null; do
+	# A machine that is just starting may take a connection and drop it.
+	until library | vm two ssh 'cat > /tmp/pair-lib.sh && [ -s /tmp/pair-lib.sh ]' 2>/dev/null; do
 		limit=$((limit - 1))
 		[ "$limit" -gt 0 ] || break
 		sleep 1
 	done
-	library | vm two ssh 'cat > /tmp/pair-lib.sh'
 	check "a node that was away takes the present configuration" same 3650 90
-	check "it did not serve before that" on two '[ "$(logread |
-		grep -oE "back in the pair|HA_LOCAL_DHCP_ENABLE" | head -n 1)" = "back in the pair" ]'
+	check "it answers with that one" on two 'until_true 30 "grep -qx \"serves 3650\" /tmp/watched"'
+	check "it never did with its former one" on two "! grep -qx 'serves $old' /tmp/watched"
+	on two '/etc/init.d/watch disable; rm -f /etc/init.d/watch /root/watch.uc'
+}
+
+test_leave() {
+	on two 'apk del luci-app-kea >/dev/null 2>&1'
+	check "the partner of a node without the application says so" says one 'ha-10-77-0-2:left'
+	check "Kea goes on there" on two 'pidof kea-dhcp4 >/dev/null'
+	check "and nothing of the pair is left there" on two \
+		'[ ! -e /etc/config/kea-pair ] && [ ! -e /etc/kea/pair ] && ! uci -q get ha-cluster.kea'
 }
 
 run_tests() {
@@ -335,7 +395,8 @@ run_tests() {
 	[ "$FAILED" = 0 ]
 }
 
-TESTS="start edits pages unapplied refused rollback apart return"
+# "leave" is the last: it takes the application off one machine.
+TESTS="start edits pages unapplied refused rollback apart port cluster return leave"
 
 if [ "${1:-}" = "--running" ]; then
 	shift

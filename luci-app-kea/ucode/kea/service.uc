@@ -239,22 +239,39 @@ function kea_event(ctx, action) {
 	connect()?.call('service', 'event', event);
 }
 
+// Leave a note of when Kea was last told to read its files, and of what
+// they were then. The service for the pair needs it: procd passes a reload
+// on only when a file differs, and Kea tells when it last read a file but
+// not which one. The time is that since the start of the system, which no
+// setting of the clock moves; the note does not outlive the system either.
+function note_reading(ctx) {
+	let note = fs.dirname(ctx.lock_file) + '/kea-asked';
+	let files = {};
+
+	for (let name in config.CONFIG_ORDER)
+		files[name] = config.revision(config.path(ctx, name));
+
+	config.mkdir_p(fs.dirname(note), 0o700);
+	config.write_private(note + '.new', sprintf('%J\n', { at: clock(true)[0], files }));
+	fs.rename(note + '.new', note);
+}
+
+// That note as { at, files }, or null.
+export function asked(ctx) {
+	let note = null;
+
+	try {
+		note = json(fs.readfile(fs.dirname(ctx.lock_file) + '/kea-asked') ?? '');
+	}
+	catch (e) {
+	}
+
+	return type(note) == 'object' && type(note.files) == 'object' ? note : null;
+};
+
 // With "cluster_firewall" in the answer, ha-cluster was called as well,
 // because Kea was made to read its files: true when its command succeeded.
 // Its failure is not a failure of the action.
-// Leave a note of when Kea was last told to read its files. The service for
-// the pair needs it, since procd passes a reload on only when a file differs.
-function note_reading(ctx) {
-	let note = fs.dirname(ctx.lock_file) + '/kea-asked';
-
-	config.mkdir_p(fs.dirname(note), 0o700);
-	config.write_private(note, '');
-}
-
-// When that was, or 0.
-export function asked_at(ctx) {
-	return fs.stat(fs.dirname(ctx.lock_file) + '/kea-asked')?.mtime ?? 0;
-};
 
 export function init_action(ctx, action) {
 	if (!init_installed(ctx, 'kea'))

@@ -14,8 +14,13 @@
 
 var BOX = { apart: "warning", ok: "success", wait: "notice", bad: "danger" };
 
-/* Seconds between two looks. */
+/*
+ * Seconds between two looks, until one after a request, and until a button
+ * can be used again when nothing came of it.
+ */
 var INTERVAL = 5;
+var SOON = 3;
+var AGAIN = 12;
 
 function paragraphs(lines) {
 	return lines.map(function(line) {
@@ -42,6 +47,11 @@ return baseclass.extend({
 	mount: function(node, always) {
 		var self = this;
 		var shown = null;
+		var wait = function(seconds) {
+			return new Promise(function(resolve) {
+				window.setTimeout(resolve, seconds * 1000);
+			});
+		};
 		var refresh = function() {
 			return backend.getPair().then(function(state) {
 				var said = pair.describe(state);
@@ -53,10 +63,26 @@ return baseclass.extend({
 
 				shown = text;
 				node.replaceChildren.apply(node, self.render(state, said, always, function(action) {
-					return backend.setPair(action).then(function() {
-						shown = null;
+					/* The service does it, a moment later. */
+					node.querySelectorAll("button").forEach(function(button) {
+						button.disabled = true;
+					});
 
-						return refresh();
+					return backend.setPair(action).then(function(reply) {
+						if (!reply.result) {
+							backend.notify(pair.refusal(state, reply), "danger");
+							shown = null;
+
+							return refresh();
+						}
+
+						wait(AGAIN).then(function() {
+							shown = null;
+
+							return refresh();
+						});
+
+						return wait(SOON).then(refresh);
 					});
 				}));
 			});
@@ -88,11 +114,23 @@ return baseclass.extend({
 				return act("retry");
 			}));
 
+		/* Where the pair was started. */
+		if (said.canStop && always)
+			buttons.push(button("kea-pair-stop", "neutral", _("End the pair…"), function() {
+				dialogs.confirm(_("Separate configurations"), [
+					_("Every node keeps the configuration of Kea it has now, and a change stays on the node it is made on. The nodes go on standing in for each other, so this is only for taking a node out, or for a change that must not reach %s yet.").format(pair.partners(state))
+				], _("End the pair"), function() {
+					return act("stop");
+				});
+			}));
+
 		if (said.kind !== "ok" || always)
 			nodes.push(widgets.notice(BOX[said.kind] + " kea-pair kea-pair-" + said.kind,
 				[ E("p", {}, E("strong", {}, [ said.title ])) ]
 					.concat(paragraphs(said.lines))
-					.concat(buttons.length ? [ E("p", {}, buttons) ] : [])));
+					.concat(buttons.length ? [ E("p", {}, buttons.reduce(function(row, item) {
+						return row.concat(row.length ? [ " ", item ] : [ item ]);
+					}, [])) ] : [])));
 
 		if (said.replaced.length)
 			nodes.push(widgets.notice("warning kea-pair-replaced", paragraphs(said.replaced).concat([

@@ -19,6 +19,14 @@ LUCI_MAINTAINER:=$(PKG_MAINTAINER)
 LUCI_DEPENDS:=+luci-base +kea-uci +kea-lfc +ucode-mod-socket
 LUCI_PKGARCH:=all
 
+# The partner is told that this node no longer takes part, before the files
+# are gone. opkg runs this for an upgrade too, apk does not.
+define Package/luci-app-kea/prerm
+#!/bin/sh
+[ -n "$${IPKG_INSTROOT}" ] || [ "$$1" = "upgrade" ] || /usr/libexec/luci-app-kea/pair leave
+exit 0
+endef
+
 include $(TOPDIR)/feeds/luci/luci.mk
 
 # call BuildPackage - OpenWrt buildroot signature

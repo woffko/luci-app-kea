@@ -38,6 +38,24 @@ landed.
   before it has the files of its peer. The service now keeps still while
   `sync_join` is set. It also adds its sync group only where files are
   passed on already.
+- An external review of the pull request had thirty findings. Its cases,
+  written as tests, failed on the reviewed code in 24 of 25; all but a few
+  were fixed before the release. The worst: a message of Kea with a
+  password in it was shown to users with read access and passed on; a node
+  with another mask handed the file back and forth for ever; a router
+  without a battery measured its 30 seconds with a clock that jumps; the
+  service started a cluster somebody had stopped; and a rollback was
+  forgotten when the service ended meanwhile.
+- One finding did not hold: a reload of Kea does not end a `dhcp-disable`.
+  Measuring it showed something else: the reload loses the time limit of
+  the command, so a server could have stayed silent for ever. The service
+  now notes that it holds a server, and lets it go when it starts or stops.
+- Two more were found while fixing: a changed port for high availability
+  could never reach the partner, because the servers had lost each other;
+  and a version with which they lose each other was kept.
+- A check of the Leases page expected a lease of 50 minutes to show less
+  than that. A page opened within the same second showed "50m" and failed
+  it; the page was right.
 - Pages now send the revision of the file they were filled from with a
   save. Before, a page left open undid whatever was written meanwhile,
   which a second writer makes likely.

@@ -181,7 +181,14 @@ the configuration. `setPair` passes a wish of the user on to the service
 read). The package now has a service, `/etc/init.d/kea-pair`, which runs as
 root on the nodes of an `ha-cluster` and does nothing until a user makes
 the nodes a pair. On such a node it adds one section, `sync_group 'kea'`,
-to `/etc/config/ha-cluster` and has `ha-cluster` reload. The shared file
+to `/etc/config/ha-cluster` and has a running `ha-cluster` reload. That
+happens before the choice, since a node does not take a file it does not
+list itself; no Kea configuration is passed on until then. The secrets that
+Kea quotes in a message are masked before the message is passed on. `apk del`
+runs `pair leave` from `prerm`: it takes the section out and deletes
+`/etc/config/kea-pair` and `/etc/kea/pair`, while an upgrade of the package
+leaves them alone. `/lib/upgrade/keep.d/luci-app-kea` keeps `/etc/kea/pair`
+through an upgrade of the system. The shared file
 `/etc/config/kea-pair` holds the whole Kea configuration, secrets included;
 it is readable by root only and leaves the router over the encrypted
 channel of `ha-cluster` alone.

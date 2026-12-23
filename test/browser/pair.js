@@ -73,8 +73,24 @@ main(async (page) => {
 		await waitForModal(page);
 		assert.match(await page.locator(".modal").textContent(), /<b>node2<\/b> checks it, keeps a backup of its own files/);
 		assert.deepEqual(asked, []);
-		await page.locator(".modal button", { hasText: /^Use it for both$/ }).click();
-		await page.waitForFunction(() => !document.querySelector("#modal_overlay.active, body.modal-overlay-active"));
+		const useIt = async () => {
+			await page.locator(".modal button", { hasText: /^Use it for both$/ }).click();
+			await page.waitForFunction(() => !document.querySelector("#modal_overlay.active, body.modal-overlay-active"));
+		};
+
+		/* The backend looks at the files first, and may not take the request. */
+		state.actions.setPair = { result: false, code: "include", item: "dhcp4", node: "one", detail: "", error: "x" };
+		await useIt();
+		await expectNotification(page, "The file of kea-dhcp4 on node1 includes other files");
+		assert.deepEqual(asked, [ "start" ]);
+		ok("a node whose file cannot be shared is not made the source, and the page says why");
+
+		asked.length = 0;
+		state.actions.setPair = { result: true };
+		await page.locator("#view .kea-pair-start").click();
+		await waitForModal(page);
+		await useIt();
+		await page.locator("#view .kea-pair-start[disabled]").waitFor();
 
 		/* The next look finds the pair at work. */
 		state.replies.getPair = pair({ level: "wait", problems: [
@@ -106,6 +122,21 @@ main(async (page) => {
 		await page.waitForTimeout(500);
 		assert.deepEqual(asked, [ "start", "retry", "seen" ]);
 		ok("an identical pair says so, and names a change that was replaced");
+
+		state.replies.getPair = pair();
+		await openPage(page, "overview", "Kea DHCP");
+		await page.locator("#view .kea-pair-stop").click();
+		await waitForModal(page);
+		await page.locator(".modal button", { hasText: /^End the pair$/ }).click();
+		await page.waitForTimeout(500);
+		assert.deepEqual(asked, [ "start", "retry", "seen", "stop" ]);
+		ok("a pair can be ended, after a question");
+
+		state.replies.getPair = refused;
+		await openPage(page, "services", "Kea Services");
+		await box("bad").waitFor();
+		assert.equal(await page.locator("#view .kea-pair-stop").count(), 0);
+		ok("the Services page warns as well, and ending the pair is offered on the Overview page only");
 
 		/* ---- the pages that change a configuration ---- */
 

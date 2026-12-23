@@ -290,4 +290,77 @@ test('a file of a later release or of something else is told apart', () => {
 		{ '.type': 'item', '.name': 'dhcp4', version: 'x', content: '{ "Dhcp' } ]), { code: 'damaged' });
 });
 
+// ---- cases of the external review of 0.17.0 ------------------------------------------
+
+test('a node with another mask does not take the address for its own', () => {
+	equal(pair.adopt('dhcp4', shared(file('one', '10.0.0.1'), one), { name: 'two', addresses: [ { device: 'br-lan', address: '10.0.0.2', prefix: 23 } ] }, null),
+		{ code: 'other-mask', detail: '10.0.0.2/23, br-lan 10.0.0.0/24' });
+});
+
+test('a peer URL may be written in capitals and with a zone', () => {
+	for (let url in [ 'HTTP://10.0.0.2:8001/', 'http://[fe80::2%br-lan]:8001/' ]) {
+		let file = { Dhcp4: { 'hooks-libraries': [ { library: 'libdhcp_ha.so', parameters: { 'high-availability': [ {
+			'this-server-name': 'one', peers: [ { name: 'one', url: 'http://10.0.0.1:8001/' }, { name: 'two', url } ] } ] } } ] } };
+		let node = { name: '', addresses: [ { device: 'br-lan', address: '10.0.0.2', prefix: 24 },
+			{ device: 'br-lan', address: 'fe80::2', prefix: 64 } ] };
+
+		equal(pair.name_here('dhcp4', file, node), 'two', url);
+		equal(pair.misnamed('dhcp4', file, node), 'two', url);
+	}
+});
+
+test('a single control socket has an address of the node as well', () => {
+	let content = sprintf('%J', { 'Control-agent': { 'control-socket': { 'socket-type': 'http', 'socket-address': '10.0.0.1' } } });
+	let part = pair.share('ctrl_agent', content, one).config;
+
+	equal(part['Control-agent']['control-socket']['socket-address'], '@10.0.0.0/24');
+	equal(pair.adopt('ctrl_agent', part, two, null).config['Control-agent']['control-socket']['socket-address'], '10.0.0.2');
+});
+
+test('two words of a node with one number merge the same whether they come from a file or not', () => {
+	let word = items => ({ ...pair.empty(), nodes: { one: { name: 'one', label: 'x', seq: 1, items, lost: [], since: 0, left: false } } });
+	let here = word({ dhcp4: { version: '1-a', state: 'runs' } });
+	let there = word({ dhcp4: { state: 'written', version: '1-a' } });
+
+	equal(pair.merge(here, there).nodes.one.items.dhcp4.state, pair.merge(there, here).nodes.one.items.dhcp4.state);
+});
+
+test('the peers may have other names for DHCPv6', () => {
+	let ha = (root, one, two) => ({ [root]: { 'hooks-libraries': [ { library: 'libdhcp_ha.so', parameters: { 'high-availability': [
+		{ peers: [ { name: one }, { name: two } ] } ] } } ] } });
+	let state = { ...pair.empty(), enabled: true, changed: 1000, items: {
+		dhcp4: { version: '1-a', time: 1000, author: 'one', history: [], content: sprintf('%J', ha('Dhcp4', 'one', 'two')) },
+		dhcp6: { version: '1-b', time: 1000, author: 'one', history: [], content: sprintf('%J', ha('Dhcp6', 'v6-one', 'v6-two')) } } };
+
+	equal(pair.members(state), [ 'one', 'two' ]);
+
+	for (let name in [ 'one', 'two' ])
+		pair.speak(state, name, name, { dhcp4: { version: '1-a', state: 'runs' }, dhcp6: { version: '1-b', state: 'runs' } }, []);
+
+	equal(pair.verdict(state, 9000).level, 'ok');
+});
+
+test('a pair without a configuration is never well', () => {
+	let state = { ...pair.empty(), enabled: true, changed: 1000 };
+
+	pair.speak(state, 'one', 'node1', { dhcp4: { version: '', state: 'blocked', code: 'include' } }, []);
+
+	let found = pair.verdict(state, 1001);
+
+	equal([ found.level, found.problems[0].node, found.problems[0].code ], [ 'bad', 'one', 'include' ]);
+});
+
+test('numbers and lists of a damaged file have their limits', () => {
+	let head = { '.type': 'pair', format: '1', enabled: '1', changed: '999999999999999', seen: '0' };
+	let history = [];
+
+	for (let i = 0; i < 500; i++)
+		push(history, `${i}-x`);
+
+	let read = pair.decode([ head, { '.type': 'item', '.name': 'dhcp4', version: '1-a', time: '1', author: 'one', history, content: '{}' } ]);
+
+	equal(read.state.changed, 0);
+	equal(length(read.state.items.dhcp4.history), 64);
+});
+
 done();

@@ -25,14 +25,15 @@ test("every reason the backend can give has words", () => {
 	const source = [ "pair.uc", "pairing.uc" ].map((name) => fs.readFileSync(path.join(UCODE, name), "utf8")).join("\n");
 	const codes = new Set();
 
-	/* "code: 'x'", "problem.code = 'x'", also as a fallback, and refuse(memory, name, item, 'x' */
-	for (const pattern of [ /code: '([a-z-]+)'/g, /problem\.code = (?:text\(said\.code\) \|\| )?'([a-z-]+)'/g, /refuse\(memory, name, item, '([a-z-]+)'/g ])
+	/* "code: 'x'", "code = 'x'", also as a fallback, and the functions that make a word */
+	for (const pattern of [ /code: '([a-z-]+)'/g, /code = (?:text\(said\.code\) \|\| )?'([a-z-]+)'/g,
+		/code \?\? '([a-z-]+)'/g, /refuse\(memory, name, item, '([a-z-]+)'/g, /(?:waits|refused)\('([a-z-]+)'/g ])
 		for (const match of source.matchAll(pattern))
 			codes.add(match[1]);
 
-	/* These two are about the shared file: describe() has them. */
-	codes.delete("newer");
-	codes.delete("damaged");
+	/* These are about the shared file. describe() has them, see below. */
+	for (const code of [ "newer", "damaged", "ok" ])
+		codes.delete(code);
 
 	assert.ok(codes.size > 15, "found: " + [ ...codes ].join(" "));
 	assert.deepEqual([ ...codes ].filter((code) => !pair.reasons.includes(code)), []);
@@ -96,12 +97,32 @@ test("text of the backend is put in as it is", () => {
 });
 
 test("a pair that cannot exchange anything is never called identical", () => {
-	for (const fields of [ { service: false }, { transport: "not-listed" }, { transport: "no-cluster" }, { file: "newer" } ]) {
+	for (const fields of [ { service: false }, { transport: "not-listed" }, { transport: "no-cluster" }, { file: "newer" }, { file: "damaged" } ]) {
 		const said = pair.describe(state(fields));
 
 		assert.equal(said.kind, "bad", JSON.stringify(fields));
 		assert.equal(said.lines.length, 1);
 	}
+});
+
+test("a file of a later version is told before anything else, and nothing can be asked for", () => {
+	const said = pair.describe(state({ enabled: false, file: "newer" }));
+
+	assert.deepEqual([ said.kind, said.canStart, said.canStop ], [ "bad", false, false ]);
+	assert.match(said.lines[0], /later version/);
+});
+
+test("a pair can be ended, nodes that are apart cannot", () => {
+	assert.equal(pair.describe(state()).canStop, true);
+	assert.equal(pair.describe(state({ enabled: false })).canStop, false);
+});
+
+test("a request that was not taken says why", () => {
+	assert.match(pair.refusal(state(), { result: false, code: "no-cluster", error: "x" }), /^ha-cluster is not set up/);
+	assert.equal(pair.refusal(state(), { result: false, code: "wrong-name", item: "dhcp4", node: "one", detail: "one" }),
+		"The file of kea-dhcp4 on node1 has the name of another server of the pair. By its address this one is one: correct the name of this server under High availability.");
+	assert.equal(pair.refusal(state(), { error: "no lock" }), "The request was not taken: no lock");
+	assert.equal(pair.refusal(state(), {}), "The request was not taken: no answer");
 });
 
 test("a replaced change names both nodes and its backup", () => {

@@ -28,6 +28,11 @@ start_service() {
 	procd_close_instance
 }
 
+service_stopped() {
+	# It may have been stopped while the DHCP servers waited for the partner
+	"$PROG" release
+}
+
 service_triggers() {
 	# An ha-cluster may be set up later than this package
 	procd_add_config_trigger "config.change" "ha-cluster" /etc/init.d/kea-pair start

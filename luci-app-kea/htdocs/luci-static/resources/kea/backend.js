@@ -383,18 +383,9 @@ return baseclass.extend({
 		return L.resolveDefault(callGetPair(), {});
 	},
 
-	/* "start", "retry" or "seen", see setPair in the backend. */
+	/* "start", "stop", "retry" or "seen", see setPair in the backend. */
 	setPair: function(action) {
-		return L.resolveDefault(callSetPair(action), {}).then(function(reply) {
-			if (reply.result)
-				return true;
-
-			notify(reply.code === "no-cluster" ?
-				_("ha-cluster is not set up on this node, so nothing can be passed to the partner.") :
-				_("The request was not taken: %s").format(reply.error || _("no answer")), "danger");
-
-			return false;
-		});
+		return L.resolveDefault(callSetPair(action), {});
 	},
 
 	describeDaemon: describeDaemon,

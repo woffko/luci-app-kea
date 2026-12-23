@@ -23,8 +23,11 @@
 //   retry,                  when a user last asked to try again what a node
 //                           refused
 //   items: { NAME: { version, time, author, history: [], content } },
-//   nodes: { NAME: { name, label, seq, items: { NAME: {...} }, lost: [] } }
+//   nodes: { NAME: { name, label, seq, since, left, items: { NAME: {...} },
+//                    lost: [] } }
 // }
+// "since" is the "changed" of the pair the node took part in when it said
+// that, "left" says that the application was removed from the node.
 // An item is one of config.CONFIG_ORDER, or SERVICES. Every node keeps the
 // state, and merge() makes one of two: of an item the later edit counts, of
 // a node its own latest word. The result does not depend on the order in
@@ -104,6 +107,20 @@ export function peer_names(name, parsed) {
 	return sort(keys(names));
 };
 
+// The part of a parsed file that says who the servers of a pair are. What
+// is asked about them here can be asked about it as well.
+export function servers(name, parsed) {
+	let found = relations(root_of(name, parsed));
+
+	return length(found) ? { [CONFIGS[name].root]: { 'hooks-libraries': [
+		{ library: 'libdhcp_ha.so', parameters: { 'high-availability': found } } ] } } : null;
+};
+
+// What a parsed file says about high availability, as a text to compare.
+export function relations_text(name, parsed) {
+	return sprintf('%J', map(relations(root_of(name, parsed)), relation => ({ ...relation, 'this-server-name': '' })));
+};
+
 // The name of this server in a parsed file, or ''.
 export function own_name(name, parsed) {
 	return text(relations(root_of(name, parsed))[0]?.['this-server-name']);
@@ -127,6 +144,10 @@ function in_network(address, network) {
 	return is_v6(address) ? net.ip6_in_subnet(address, network) : net.ip_in_subnet(address, network);
 }
 
+function network_of(entry) {
+	return net.network_of(entry.address, entry.prefix);
+}
+
 // "own" is what a node knows of itself: { name, addresses: [ { device,
 // address, prefix } ] }, with the addresses that are configured on the
 // node and not the virtual ones, which move between the nodes.
@@ -136,23 +157,34 @@ function in_network(address, network) {
 function mark(own, device, address) {
 	for (let entry in list(own?.addresses))
 		if ((device == null || entry.device == device) && same_address(entry.address, address))
-			return OWN_ADDRESS + net.network_of(entry.address, entry.prefix);
+			return OWN_ADDRESS + network_of(entry);
 
 	return null;
 }
 
-// This node's address for a mark. Of several in the network, the one that
-// the present file of the node has.
+// This node's address for a mark: { address }, or { code, detail }. Of
+// several in the network, the one that the present file of the node has.
+//
+// The mask has to be the same as well. With another one the file of this
+// node would give another mark, which looks like an edit made here, and
+// the nodes would hand the file back and forth for ever.
 function unmark(own, device, value, present) {
 	let network = substr(value, length(OWN_ADDRESS));
-	let found = map(filter(list(own?.addresses), entry =>
-		(device == null || entry.device == device) && in_network(entry.address, network)), entry => entry.address);
+	let near = filter(list(own?.addresses), entry =>
+		(device == null || entry.device == device) && in_network(entry.address, network));
+	let found = map(filter(near, entry => network_of(entry) == network), entry => entry.address);
 
 	for (let address in found)
 		if (address in present)
-			return address;
+			return { address };
 
-	return found[0];
+	if (length(found))
+		return { address: found[0] };
+
+	let place = (device ? device + ' ' : '') + network;
+
+	return length(near) ? { code: 'other-mask', detail: `${near[0].address}/${near[0].prefix}, ${place}` } :
+		{ code: 'no-address', detail: place };
 }
 
 // The places of a file that may hold an address of the node, apart from the
@@ -173,7 +205,7 @@ function address_places(name, root) {
 	if (name == 'ctrl_agent')
 		add(root, 'http-host');
 
-	for (let socket in list(root['control-sockets']))
+	for (let socket in [ root['control-socket'], ...list(root['control-sockets']) ])
 		add(socket, 'socket-address');
 
 	return places;
@@ -241,28 +273,66 @@ export function share(name, content, own) {
 	return { config: shared, parsed: read.config };
 };
 
-// The host of a peer URL, without the brackets of an IPv6 address.
+// The host of a peer URL, without the brackets and the zone of an IPv6
+// address.
 function url_host(url) {
-	let m = match(text(url), /^[a-z]+:\/\/(\[([^\]]+)\]|([^:\/]+))/);
+	let m = match(text(url), /^[A-Za-z]+:\/\/(\[([^\]%]+)(%[^\]]*)?\]|([^:\/]+))/);
 
-	return m ? (m[2] || m[3]) : '';
+	return m ? (m[2] || m[4]) : '';
 }
 
-// The name of this node among the peers of a relationship: that of the peer
-// whose URL has an address of this node, otherwise the name the node has
-// now. null when neither tells.
-function name_among(peers, own) {
+// The name of the peer whose URL has an address of this node, or null.
+function name_by_address(peers, own) {
 	let here = filter(list(peers), peer => {
 		let host = url_host(peer?.url);
 
 		return host != '' && length(filter(list(own?.addresses), entry => same_address(entry.address, host))) > 0;
 	});
 
-	if (length(here) == 1)
-		return text(here[0].name) || null;
-
-	return length(filter(list(peers), peer => text(peer?.name) != '' && peer.name == own?.name)) ? own.name : null;
+	return length(here) == 1 ? (text(here[0].name) || null) : null;
 }
+
+// The name of this node among the peers of a relationship: by its address,
+// otherwise the first of "names" that is one of them. null when neither
+// tells.
+function name_among(peers, own, names) {
+	let found = name_by_address(peers, own);
+
+	if (found)
+		return found;
+
+	for (let name in names)
+		if (text(name) != '' && length(filter(list(peers), peer => peer?.name == name)))
+			return name;
+
+	return null;
+}
+
+// The name this node has in a parsed file by its addresses, or ''. What
+// the file calls it does not matter: it may be a copy of the partner's.
+export function name_here(name, parsed, own) {
+	for (let relation in relations(root_of(name, parsed))) {
+		let found = name_by_address(relation.peers, own);
+
+		if (found)
+			return found;
+	}
+
+	return '';
+};
+
+// The name this node should have in a parsed file, when the file calls it
+// by that of another peer. null when all is well.
+export function misnamed(name, parsed, own) {
+	for (let relation in relations(root_of(name, parsed))) {
+		let found = name_by_address(relation.peers, own);
+
+		if (found && relation['this-server-name'] != found)
+			return found;
+	}
+
+	return null;
+};
 
 // The configuration of this node, from the shared one: { config } or
 // { code, detail }. "present" is the parsed file the node has now, or null.
@@ -277,7 +347,7 @@ export function adopt(name, shared, own, present) {
 		if (relation['this-server-name'] != OWN_NAME)
 			continue;
 
-		let found = name_among(relation.peers, own);
+		let found = name_among(relation.peers, own, [ own?.name, own_name(name, present) ]);
 
 		if (!found)
 			return { code: 'not-a-peer', detail: join(', ', map(list(relation.peers), peer => text(peer?.name))) };
@@ -286,6 +356,14 @@ export function adopt(name, shared, own, present) {
 	}
 
 	let missing = null;
+	let take = (device, value, now) => {
+		let found = unmark(own, device, value, now);
+
+		if (found.code)
+			missing ??= found;
+
+		return found.address;
+	};
 
 	if (length(interface_list(root))) {
 		let now = map(interface_list(root_of(name, present) ?? {}), entry => split(text(entry), '/', 2)[1]);
@@ -296,27 +374,17 @@ export function adopt(name, shared, own, present) {
 			if (length(parts) != 2)
 				return entry;
 
-			let address = unmark(own, parts[0], OWN_ADDRESS + parts[1], now);
-
-			missing ??= address ? null : parts[0] + ' ' + parts[1];
-
-			return parts[0] + '/' + address;
+			return parts[0] + '/' + take(parts[0], OWN_ADDRESS + parts[1], now);
 		});
 	}
 
-	for (let place in address_places(name, root)) {
-		let value = place.object[place.key];
+	let used = map(address_places(name, root_of(name, present) ?? {}), place => place.object[place.key]);
 
-		if (index(value, OWN_ADDRESS) != 0)
-			continue;
+	for (let place in address_places(name, root))
+		if (index(place.object[place.key], OWN_ADDRESS) == 0)
+			place.object[place.key] = take(null, place.object[place.key], used);
 
-		let address = unmark(own, null, value, []);
-
-		missing ??= address ? null : substr(value, length(OWN_ADDRESS));
-		place.object[place.key] = address;
-	}
-
-	return missing ? { code: 'no-address', detail: missing } : { config: made };
+	return missing ?? { config: made };
 };
 
 // ---- comparing ---------------------------------------------------------------
@@ -371,7 +439,10 @@ export function later(a, b) {
 	if (a.time != b.time)
 		return a.time > b.time ? a : b;
 
-	return a.version >= b.version ? a : b;
+	if (a.version != b.version)
+		return a.version > b.version ? a : b;
+
+	return a.content >= b.content ? a : b;
 };
 
 // A new version of an item, made from "known" ({ version, time, history }
@@ -408,20 +479,21 @@ export function merge(a, b) {
 	result.retry = max(a.retry, b.retry);
 
 	for (let name in ITEMS) {
-		let item = later(a.items[name], b.items[name]);
+		let item = later(a.items?.[name], b.items?.[name]);
 
 		if (item)
 			result.items[name] = copy(item);
 	}
 
-	for (let name in uniq([ ...keys(a.nodes), ...keys(b.nodes) ])) {
-		let left = a.nodes[name];
-		let right = b.nodes[name];
+	for (let name in uniq([ ...keys(a.nodes ?? {}), ...keys(b.nodes ?? {}) ])) {
+		let left = a.nodes?.[name];
+		let right = b.nodes?.[name];
 
-		// Two words of a node with one number do not happen in a pair that
-		// works; the text decides then, the same way on every node.
+		// Two words of a node with one number come from a node that lost its
+		// memory. The text decides then, and with the keys in order, since
+		// they are in the file: every node has to decide the same way.
 		if (left && right && left.seq == right.seq)
-			result.nodes[name] = copy(sprintf('%J', left) >= sprintf('%J', right) ? left : right);
+			result.nodes[name] = copy(sprintf('%J', sorted(left)) >= sprintf('%J', sorted(right)) ? left : right);
 		else
 			result.nodes[name] = copy(!right || (left && left.seq > right.seq) ? left : right);
 	}
@@ -429,23 +501,26 @@ export function merge(a, b) {
 	return result;
 };
 
-// The names of the nodes of the pair, from the shared configurations.
+// The names of the nodes of the pair, from the shared configurations. The
+// peers may have other names for DHCPv6 than for DHCPv4: they are the same
+// nodes, and those for DHCPv4 count.
 export function members(state) {
-	let names = {};
+	for (let name in [ 'dhcp4', 'dhcp6' ]) {
+		let found = state.items[name] ? peer_names(name, jsonc.parse(state.items[name].content).config) : [];
 
-	for (let name in [ 'dhcp4', 'dhcp6' ])
-		if (state.items[name])
-			for (let peer in peer_names(name, jsonc.parse(state.items[name].content).config))
-				names[peer] = true;
+		if (length(found))
+			return found;
+	}
 
-	return sort(keys(names));
+	return [];
 };
 
 // Say something about this node: its word replaces the former one when it
 // differs. Returns whether it did.
 export function speak(state, name, label, items, lost) {
 	let old = state.nodes[name];
-	let word = { name, label, seq: old?.seq ?? 0, items, lost: slice(lost ?? [], 0, LOST_MAX) };
+	let word = { name, label, seq: old?.seq ?? 0, since: state.changed, left: false, items,
+		lost: slice(lost ?? [], 0, LOST_MAX) };
 
 	if (old && sprintf('%J', sorted(old)) == sprintf('%J', sorted(word)))
 		return false;
@@ -454,6 +529,14 @@ export function speak(state, name, label, items, lost) {
 	state.nodes[name] = word;
 
 	return true;
+};
+
+// The last word of a node that is taken out of the pair.
+export function say_goodbye(state, name) {
+	let old = state.nodes[name];
+
+	if (old)
+		state.nodes[name] = { ...old, seq: old.seq + 1, left: true, items: {}, lost: [] };
 };
 
 // ---- the file ------------------------------------------------------------------
@@ -512,14 +595,16 @@ export function encode(state) {
 			option('name', name) +
 			option('label', node.label) +
 			option('seq', node.seq) +
-			option('state', sprintf('%J', sorted({ items: node.items, lost: node.lost })));
+			option('state', sprintf('%J', sorted({ items: node.items, lost: node.lost, since: node.since, left: node.left })));
 	}
 
 	return out;
 };
 
+// Times and counters. A longer number is damage, and must not become a time
+// that no edit can ever be later than.
 function number(value) {
-	return match(text(value), /^[0-9]{1,15}$/) ? +value : 0;
+	return match(text(value), /^[0-9]{1,11}$/) ? +value : 0;
 }
 
 function object(value) {
@@ -562,7 +647,7 @@ export function decode(sections) {
 				version: section.version,
 				time: number(section.time),
 				author: text(section.author),
-				history: type(section.history) == 'string' ? [ section.history ] : list(section.history),
+				history: slice(type(section.history) == 'string' ? [ section.history ] : list(section.history), 0, HISTORY_MAX),
 				content: section.content
 			};
 		}
@@ -579,8 +664,10 @@ export function decode(sections) {
 				name: section.name,
 				label: text(section.label),
 				seq: number(section.seq),
+				since: +said.since || 0,
+				left: said.left == true,
 				items: object(said.items),
-				lost: list(said.lost)
+				lost: slice(list(said.lost), 0, LOST_MAX)
 			};
 		}
 	}
@@ -596,10 +683,34 @@ export function decode(sections) {
 //
 // The level is "ok" when every node has every item in force, "wait" while a
 // change is on its way, and "bad" when it did not arrive or was refused.
-export function verdict(state, now) {
+//
+// "arrived" says when this node first saw a version: { NAME: { version,
+// at } }. How long a change is under way is measured from there, by one
+// clock: the time in the item is of its author's, and may be ahead. Without
+// it that time is used. "names" are the members, when they are known.
+export function verdict(state, now, arrived, names) {
 	let problems = [];
 	let lost = [];
-	let names = members(state);
+
+	names ??= members(state);
+
+	// Nobody is in a configuration that is not there.
+	if (!length(names))
+		names = sort(keys(state.nodes));
+
+	let overdue = (name, item) => {
+		let since = arrived ? (arrived[name]?.version == item.version ? arrived[name].at : now) :
+			max(item.time, state.changed);
+
+		return now - since > GRACE || (arrived && since - now > GRACE);
+	};
+
+	// Whether another node runs what this one does not.
+	let runs_on_other = (node, name, item) => length(filter(names, other => {
+		let said = state.nodes[other]?.items?.[name];
+
+		return other != node && said?.version == item.version && said.state == 'runs';
+	})) > 0;
 
 	// A change that is saved on one node and not applied there keeps the
 	// other nodes waiting. That is one thing to tell, not two.
@@ -614,16 +725,21 @@ export function verdict(state, now) {
 	for (let node in names) {
 		let word = state.nodes[node];
 
+		if (word?.left) {
+			push(problems, { node, item: 'dhcp4', code: 'left', detail: '', level: 'bad' });
+			continue;
+		}
+
 		for (let name in ITEMS) {
 			let item = state.items[name];
+			let said = word?.items?.[name];
 
-			if (!item)
+			if (!item && said?.state != 'blocked')
 				continue;
 
-			let said = word?.items?.[name];
-			let current = said?.version == item.version;
-			let late = now - max(item.time, state.changed) > GRACE;
-			let problem = { node, item: name, code: null, detail: text(said?.detail), level: late ? 'bad' : 'wait' };
+			let current = said?.version == item?.version;
+			let problem = { node, item: name, code: null, detail: text(said?.detail),
+				level: item && overdue(name, item) ? 'bad' : 'wait' };
 
 			if (said?.state == 'blocked' || (current && said.state in [ 'refused', 'failed' ])) {
 				problem.code = text(said.code) || said.state;
@@ -647,6 +763,16 @@ export function verdict(state, now) {
 			}
 			else if (said.state == 'starting') {
 				problem.code = text(said.code) || 'starting';
+			}
+			else if (said.state == 'stopped' && runs_on_other(node, name, item)) {
+				// It has the file, and is no stand-in all the same.
+				problem.code = 'stopped';
+				problem.level = 'bad';
+			}
+			else if (said.state == 'off' && !(name in SERVICE_NAMES) && runs_on_other(node, name, item)) {
+				// Of the others the list of enabled daemons tells.
+				problem.code = 'switched-off';
+				problem.level = 'bad';
 			}
 
 			if (problem.code)

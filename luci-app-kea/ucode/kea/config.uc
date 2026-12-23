@@ -65,6 +65,8 @@ export const CONFIG_ORDER = [ 'dhcp4', 'dhcp6', 'dhcp_ddns', 'ctrl_agent' ];
 // options.uci_savedir  UCI delta directory (tests)
 // options.service_list  function(name) -> reply of "ubus call service list"
 //                    (tests)
+// options.network_dump  function() -> reply of "ubus call network.interface
+//                    dump" (tests)
 // options.validator  function(name, path) -> { valid, output } replacing the
 //                    Kea binary (tests)
 // options.clock      function() -> epoch seconds (tests)
@@ -93,6 +95,7 @@ export function context(options) {
 		uci_dir: options?.uci_dir,
 		uci_savedir: options?.uci_savedir,
 		service_list: options?.service_list,
+		network_dump: options?.network_dump,
 		validator: options?.validator,
 		clock: options?.clock,
 		log_reader: options?.log_reader,
@@ -628,12 +631,13 @@ function secret_texts(content) {
 // A text from Kea, its check or its log, with every value of a secret of
 // the files Kea may read (those in the configuration directory that can be
 // included) replaced by MASK. What Kea quotes there, a user with read
-// access must not see either.
-export function mask_known(ctx, text) {
-	let secrets = [];
-
+// access must not see either. "content" is a configuration the text is
+// about and that is in none of the files.
+export function mask_known(ctx, text, content) {
 	if (type(text) != 'string' || text == '')
 		return text;
+
+	let secrets = secret_texts(content ?? '');
 
 	for (let entry in (fs.lsdir(ctx.conf_dir) ?? [])) {
 		let file = ctx.conf_dir + '/' + entry;
@@ -866,6 +870,36 @@ function backup_ids(ctx, name) {
 	return sort(ids, newest_first);
 }
 
+// The backups that stay however old they get: { NAME: [ ID ] }. A note on
+// the pages leads to them, see pairing.uc.
+function kept_file(ctx) {
+	return ctx.backup_dir + '/.kept';
+}
+
+function kept_backups(ctx) {
+	let kept = null;
+
+	try {
+		kept = json(fs.readfile(kept_file(ctx)) ?? '');
+	}
+	catch (e) {
+	}
+
+	return type(kept) == 'object' ? kept : {};
+}
+
+export function keep_backups(ctx, kept) {
+	let content = sprintf('%J\n', kept);
+
+	if (sprintf('%J\n', kept_backups(ctx)) == content)
+		return;
+
+	if (length(kept))
+		write_private(kept_file(ctx), content);
+	else
+		fs.unlink(kept_file(ctx));
+};
+
 // Copy the current config file into the backup directory and drop the
 // oldest backups beyond ctx.backup_keep. Returns the backup id, '' when
 // there is no file to back up, or null on failure.
@@ -900,7 +934,8 @@ export function backup(ctx, name) {
 	if (!write_private(backup_path(ctx, name, id), content))
 		return null;
 
-	let ids = backup_ids(ctx, name);
+	let kept = kept_backups(ctx)[name] ?? [];
+	let ids = filter(backup_ids(ctx, name), id => !(id in kept));
 
 	for (let i = ctx.backup_keep; i < length(ids); i++)
 		fs.unlink(backup_path(ctx, name, ids[i]));
@@ -920,28 +955,6 @@ export function list_backups(ctx, name) {
 			size: fs.stat(backup_path(ctx, name, id))?.size ?? 0
 		}))
 	};
-};
-
-// Validate content without touching the config file. Returns
-// { valid, output }.
-export function check(ctx, name, content) {
-	if (!CONFIGS[name] || type(content) != 'string')
-		return { valid: false, output: 'invalid config name or content' };
-
-	let tmp = path(ctx, name) + '.luci-check';
-
-	mkdir_p(ctx.conf_dir, 0o755);
-
-	if (!write_private(tmp, content)) {
-		fs.unlink(tmp);
-		return { valid: false, output: 'failed to write temporary config' };
-	}
-
-	let result = validate_file(ctx, name, tmp);
-
-	fs.unlink(tmp);
-
-	return result;
 };
 
 // The lock around every change of a Kea configuration file.
@@ -1029,6 +1042,33 @@ export function locked(ctx, fn) {
 		die(failure?.message ?? failure);
 
 	return result;
+};
+
+// Validate content without touching the config file. Returns
+// { valid, output }. Under the lock, because the temporary file has one name
+// for everybody who checks: rpcd, the import and the service for a pair.
+export function check(ctx, name, content) {
+	if (!CONFIGS[name] || type(content) != 'string')
+		return { valid: false, output: 'invalid config name or content' };
+
+	let done = locked(ctx, () => {
+		let tmp = path(ctx, name) + '.luci-check';
+
+		mkdir_p(ctx.conf_dir, 0o755);
+
+		if (!write_private(tmp, content)) {
+			fs.unlink(tmp);
+			return { valid: false, output: 'failed to write temporary config' };
+		}
+
+		let result = validate_file(ctx, name, tmp);
+
+		fs.unlink(tmp);
+
+		return result;
+	});
+
+	return done.valid == null ? { valid: false, output: done.error } : done;
 };
 
 function save_unlocked(ctx, name, content) {

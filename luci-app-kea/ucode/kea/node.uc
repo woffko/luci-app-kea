@@ -25,12 +25,22 @@ import { text, uci_bool } from 'luci.kea.openwrt';
 const OWSYNC = '/usr/bin/owsync';
 const OWSYNC_CONF = '/var/run/ha-cluster/owsync.conf';
 const SHARED_NAME = 'kea-pair';
+const GROUP = 'kea';
 const NO_DELTA = '/var/run/luci-app-kea/no-delta';
 
 // How long one session with the partner may take, in milliseconds, and how
 // often it is tried while another session keeps owsync busy.
 const SESSION_LIMIT = 15000;
 const SESSION_TRIES = 4;
+
+// The committed files of /etc/config: a change somebody has not committed
+// yet is neither read nor committed here. The directory has to be there, or
+// a commit fails.
+function committed(ctx) {
+	config.mkdir_p(NO_DELTA, 0o700);
+
+	return cursor(ctx.uci_dir, NO_DELTA);
+}
 
 // ---- addresses --------------------------------------------------------------------
 
@@ -45,14 +55,30 @@ function add_address(found, device, address, prefix) {
 	push(found, { device, address, prefix: +prefix });
 }
 
-// The addresses that are configured on this node: those of
-// /etc/config/network, those netifd got from elsewhere, and the link-local
-// ones. Not the virtual addresses, which keepalived adds behind the back of
-// both and which move between the nodes.
-function own_addresses(ctx) {
+// The virtual addresses of ha-cluster, which are of no node.
+function virtual_addresses(ctx) {
 	let found = [];
 
-	cursor(ctx.uci_dir, ctx.uci_savedir).foreach('network', 'interface', section => {
+	committed(ctx).foreach('ha-cluster', 'vip', section => {
+		for (let key in [ 'address', 'address6' ])
+			for (let address in split(text(section[key]), /[ \t]+/))
+				if (address != '')
+					push(found, net.ipv6_canonical(split(address, '/')[0]) ?? split(address, '/')[0]);
+	});
+
+	return found;
+}
+
+// The addresses that are configured on this node: those of
+// /etc/config/network, those netifd got from elsewhere or made from a
+// delegated prefix, and the link-local ones. Not the virtual addresses,
+// which keepalived adds behind the back of both and which move between the
+// nodes: of the link-local ones only the configuration of ha-cluster tells.
+function own_addresses(ctx) {
+	let found = [];
+	let virtual = virtual_addresses(ctx);
+
+	committed(ctx).foreach('network', 'interface', section => {
 		let device = text(section.device) || text(section.ifname);
 
 		if (index(device, '@') == 0 || text(section.proto) != 'static')
@@ -69,18 +95,28 @@ function own_addresses(ctx) {
 
 	let dump = ctx.network_dump ? ctx.network_dump() : connect()?.call('network.interface', 'dump');
 
-	for (let state in (dump?.interface ?? []))
+	for (let state in (dump?.interface ?? [])) {
+		let device = state.l3_device ?? state.device;
+
 		for (let key in [ 'ipv4-address', 'ipv6-address' ])
 			for (let entry in (state[key] ?? []))
-				add_address(found, state.l3_device ?? state.device, entry.address, entry.mask);
+				add_address(found, device, entry.address, entry.mask);
+
+		for (let entry in (state['ipv6-prefix-assignment'] ?? []))
+			add_address(found, device, entry['local-address']?.address, entry['local-address']?.mask);
+	}
 
 	// "fe80000000000000021122fffe334455 02 40 20 80   br-lan"
 	for (let line in split(fs.readfile(ctx.root + '/proc/net/if_inet6') ?? '', '\n')) {
 		let m = match(line, /^([0-9a-f]{32}) [0-9a-f]+ ([0-9a-f]+) 20 [0-9a-f]+ +(.+)$/);
 
-		if (m)
-			add_address(found, m[3], net.ipv6_canonical(join(':', map([ 0, 4, 8, 12, 16, 20, 24, 28 ],
-				at => substr(m[1], at, 4)))), hex(m[2]));
+		if (!m)
+			continue;
+
+		let address = net.ipv6_canonical(join(':', map([ 0, 4, 8, 12, 16, 20, 24, 28 ], at => substr(m[1], at, 4))));
+
+		if (!(address in virtual))
+			add_address(found, m[3], address, hex(m[2]));
 	}
 
 	return found;
@@ -101,15 +137,6 @@ function conf_values(ctx, key) {
 // A name with the patterns of the shell in it, as owsync takes them.
 function covers(pattern, name) {
 	return wildcard(name, pattern) == true;
-}
-
-// The committed files of /etc/config: a change somebody has not committed
-// yet is neither read nor committed here. The directory has to be there, or
-// a commit fails.
-function committed(ctx) {
-	config.mkdir_p(NO_DELTA, 0o700);
-
-	return cursor(ctx.uci_dir, NO_DELTA);
 }
 
 // Whether this node is joining a cluster that works. Until it has the files
@@ -139,8 +166,9 @@ function transport(ctx) {
 
 // Hold a session with every partner now. ha-cluster looks for changes every
 // 30 seconds; a session of our own takes a fraction of one. True when every
-// partner was reached.
-function push_now(ctx) {
+// partner was reached. With "limit" there is one try for each, which may
+// take that many milliseconds.
+function push_now(ctx, limit) {
 	if (joining(ctx))
 		return false;
 
@@ -150,12 +178,12 @@ function push_now(ctx) {
 	for (let peer in peers) {
 		let done = false;
 
-		for (let i = 0; i < SESSION_TRIES && !done; i++) {
+		for (let i = 0; i < (limit ? 1 : SESSION_TRIES) && !done; i++) {
 			if (i > 0)
 				sleep(1000);
 
 			done = system(sprintf('%s connect %s -c %s </dev/null >/dev/null 2>&1',
-				OWSYNC, config.shellquote(peer), OWSYNC_CONF), SESSION_LIMIT) == 0;
+				OWSYNC, config.shellquote(peer), OWSYNC_CONF), limit ?? SESSION_LIMIT) == 0;
 		}
 
 		reached = reached && done;
@@ -176,11 +204,25 @@ function has_partner(ctx) {
 	return found;
 }
 
+// Whether Kea is what serves DHCP in the cluster, or is one of a pair here
+// already.
+function uses_kea(ctx) {
+	return text(committed(ctx).get('ha-cluster', 'config', 'dhcp_backend')) in [ 'kea', 'auto' ] ||
+		pairing.server_name(ctx) != '';
+}
+
 // Have ha-cluster pass on the shared file. Returns whether its
-// configuration was changed. Every node needs that: a node does not take a
-// file it does not list itself, and /etc/config/ha-cluster is each node's own.
+// configuration was changed. Every node needs that, and before a pair is
+// started on one of them: a node does not take a file it does not list
+// itself, and /etc/config/ha-cluster is each node's own. Until then there is
+// no such file, and nothing is passed on by that.
 export function enlist(ctx) {
 	let uci = committed(ctx);
+
+	// A cluster that is switched off is left alone altogether.
+	if (!uci_bool(uci.get('ha-cluster', 'config', 'enabled'), false) || !uses_kea(ctx))
+		return false;
+
 	let listed = false;
 	let syncs = false;
 
@@ -209,24 +251,63 @@ export function enlist(ctx) {
 	if (listed || !syncs || !has_partner(ctx) || joining(ctx))
 		return false;
 
-	uci.set('ha-cluster', 'kea', 'sync_group');
-	uci.set('ha-cluster', 'kea', 'enabled', '1');
-	uci.set('ha-cluster', 'kea', 'config_files', [ SHARED_NAME ]);
+	// A section of that name may be there for something else.
+	let name = GROUP;
+
+	for (let i = 2; uci.get('ha-cluster', name) != null; i++)
+		name = GROUP + i;
+
+	uci.set('ha-cluster', name, 'sync_group');
+	uci.set('ha-cluster', name, 'enabled', '1');
+	uci.set('ha-cluster', name, 'config_files', [ SHARED_NAME ]);
 
 	return uci.commit('ha-cluster') == true;
 };
 
+// Take the groups away that pass on the shared file and nothing else.
+// Returns whether there was one.
+export function delist(ctx) {
+	let uci = committed(ctx);
+	let ours = [];
+
+	uci.foreach('ha-cluster', 'sync_group', section => {
+		let files = type(section.config_files) == 'array' ? section.config_files : split(text(section.config_files), /\s+/);
+
+		if (length(files) == 1 && files[0] == SHARED_NAME)
+			push(ours, section['.name']);
+	});
+
+	for (let name in ours)
+		uci.delete('ha-cluster', name);
+
+	return length(ours) > 0 && uci.commit('ha-cluster') == true;
+};
+
 // ---- the daemons ---------------------------------------------------------------------
 
-function kea_instances(ctx, name) {
+function instances_of(ctx, name) {
 	let reply = ctx.service_list ? ctx.service_list(name) : connect()?.call('service', 'list', { name });
 
 	return reply?.[name]?.instances ?? {};
 }
 
+function has_running(instances) {
+	for (let name, state in instances)
+		if (state.running == true)
+			return true;
+
+	return false;
+}
+
+// Whether ha-cluster runs. Its files in /var/run stay when it is stopped,
+// and a reload would start it then.
+export function cluster_runs(ctx) {
+	return has_running(instances_of(ctx, 'ha-cluster'));
+};
+
 function daemon(ctx, name) {
 	let known = config.CONFIGS[name];
-	let state = kea_instances(ctx, 'kea')[known.instance];
+	let state = instances_of(ctx, 'kea')[known.instance];
 
 	return {
 		installed: !!fs.access(config.binary(ctx, name), 'x'),
@@ -242,10 +323,15 @@ function daemon_status(ctx, name) {
 	let reply = runtime.control(ctx, name, 'status-get');
 	let found = runtime.daemon_state(reply);
 
+	// Seconds since it last read its file
 	if (found.reachable)
-		found.loaded_at = time() - (+reply.arguments.reload || 0);
+		found.reload = +reply.arguments.reload || 0;
 
 	return found;
+}
+
+function uptime() {
+	return clock(true)[0];
 }
 
 function switches(ctx) {
@@ -285,9 +371,16 @@ export function pause(ms) {
 // ---- the node --------------------------------------------------------------------------
 
 export function env(ctx) {
+	// /etc/config/kea is read and written without the changes somebody has
+	// not committed yet.
+	let quiet = { ...ctx, uci_savedir: NO_DELTA };
+
+	config.mkdir_p(NO_DELTA, 0o700);
+
 	return {
 		ctx,
 		now: () => time(),
+		mono: uptime,
 		sleep: pause,
 		random,
 		label: hostname,
@@ -307,23 +400,24 @@ export function env(ctx) {
 
 			return found;
 		},
-		services: () => switches(ctx),
+		services: () => switches(quiet),
 		services_time: () => fs.stat((ctx.uci_dir ?? '/etc/config') + '/kea')?.mtime ?? 0,
-		set_service: (name, enabled) => service.set_service(ctx, name, enabled).result,
-		daemon: name => daemon(ctx, name),
+		set_service: (name, enabled) => service.set_service(quiet, name, enabled).result,
+		daemon: name => daemon(quiet, name),
 		status: name => daemon_status(ctx, name),
 		command: (name, command) => runtime.control(ctx, name, command),
 		reload: () => service.init_action(ctx, 'reload'),
-		asked_at: () => service.asked_at(ctx),
-		push: () => push_now(ctx),
-		transport: () => transport(ctx),
-		service_running: () => {
-			for (let name, state in kea_instances(ctx, 'kea-pair'))
-				if (state.running == true)
-					return true;
+		// When Kea was last told to read this file: { at, ago, sig }
+		asked: name => {
+			let note = service.asked(ctx);
 
-			return false;
-		}
+			return note ? { at: note.at, ago: uptime() - note.at, sig: note.files[name] } : null;
+		},
+		// What tells one configuration Kea runs with from another
+		hash: name => text(runtime.control(ctx, name, 'config-hash-get')?.arguments?.hash),
+		push: limit => push_now(ctx, limit),
+		transport: () => transport(ctx),
+		service_running: () => has_running(instances_of(ctx, 'kea-pair'))
 	};
 };
 
@@ -337,10 +431,13 @@ export function wanted(ctx) {
 // Pass a wish of the user on to the service, after a look at whether it can
 // be done at all: { result } or { result, code, error }.
 export function ask(ctx, action) {
-	if (action == 'start') {
-		let node = env(ctx);
-		let found = pairing.report(node);
+	let node = env(ctx);
+	let found = pairing.report(node);
 
+	if (found.file == 'newer')
+		return { result: false, code: 'newer', error: 'the shared configuration is of a later version of luci-app-kea' };
+
+	if (action == 'start') {
 		if (!found.pair)
 			return { result: false, code: 'no-pair', error: 'Kea on this node has no high availability with a partner' };
 
@@ -349,6 +446,14 @@ export function ask(ctx, action) {
 
 		if (found.transport == 'no-cluster')
 			return { result: false, code: 'no-cluster', error: 'ha-cluster is not set up to pass files to the partner' };
+
+		// Said now and with its reason: the service would only write it to
+		// the log.
+		let against = pairing.start_objection(node);
+
+		if (against)
+			return { result: false, ...against, node: found.me,
+				error: `the file of ${against.item} cannot be the one of the pair: ${against.code} ${against.detail}` };
 	}
 
 	return pairing.request(ctx, action);

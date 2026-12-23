@@ -25,18 +25,27 @@ var PROBLEMS = {
 	"behind": _("%1$s has not taken over the latest change of %2$s yet."),
 	"not-applied": _("%2$s: a change is saved on %1$s and not applied there. Reload Kea on the Services page of that node; the other node takes the change once %1$s runs with it."),
 	"author": _("%1$s waits with %2$s until the other node runs with the new configuration."),
-	"partner-away": _("%1$s has a newer configuration of %2$s waiting and goes on with the former one, because its partner is not serving at the moment. It takes the new one when the partner is back."),
+	"partner-away": _("%1$s has a newer configuration of %2$s waiting and goes on with the former one, because its partner cannot stand in for it at the moment. It takes the new one when the partner is back."),
+	"maintenance": _("%1$s is in maintenance and takes the newer configuration of %2$s when that is over."),
+	"unapplied": _("%1$s has a change of %3$s that is saved and not applied. To take the configuration of %2$s would apply it along, so that waits. Reload Kea on the Services page of that node."),
 	"starting": _("%1$s has the new configuration, and %2$s is still starting there."),
 	"busy": _("%1$s cannot write its file for %2$s at the moment and tries again."),
 	"invalid": _("%1$s refused the configuration of %2$s: Kea on that node does not accept it. %3$s"),
 	"does-not-run": _("On %1$s, %2$s did not come up with the new configuration. The node went back to the former one. %3$s"),
-	"not-running": _("On %1$s, %2$s does not run with the new configuration, so the other node does not take it. See the log on the Overview page of that node."),
+	"no-contact": _("With the new configuration of %2$s, %1$s no longer reached its partner for high availability, although that node is there. It went back to the former one. Look at the peer URLs and at what belongs to them."),
+	"not-running": _("On %1$s, %2$s does not run, so that node cannot stand in for the other one, which takes no change from it either. See the log on the Overview page of that node."),
+	"stopped": _("On %1$s, %2$s was stopped, so that node cannot stand in for the other one. Start Kea on the Services page of that node."),
+	"switched-off": _("On %1$s, %2$s is switched off while the other node runs it, so that node cannot stand in for the other one."),
+	"left": _("luci-app-kea was removed from %1$s, so that node no longer takes part in the pair."),
 	"no-answer": _("On %1$s, %2$s does not answer on its control socket, so the other node does not take its configuration."),
 	"sockets": _("On %1$s, %2$s could not open all of its sockets, and clients on that interface get no answer from it. %3$s"),
 	"not-loaded": _("%2$s on %1$s did not load its file and goes on with the former configuration, so the other node does not take it. %3$s"),
 	"not-installed": _("%1$s lacks a package the configuration needs: %3$s."),
 	"not-written": _("%1$s could not write its settings for %2$s."),
 	"not-a-peer": _("%1$s does not find itself among the servers of the pair (%3$s): no peer URL has an address of that node."),
+	"wrong-name": _("The file of %2$s on %1$s has the name of another server of the pair. By its address this one is %3$s: correct the name of this server under High availability."),
+	"foreign-address": _("The configuration of %2$s names an address of %1$s where every node has its own, so that node does not take it. Make the change with the address of the node it is made on."),
+	"other-mask": _("%1$s has another network mask than the node the configuration of %2$s comes from: %3$s. Give both nodes the same one."),
 	"no-address": _("%1$s has no address of its own for this place where %2$s listens: %3$s."),
 	"invalid-here": _("The file of %2$s on %1$s was changed to something Kea does not accept, so it is not passed on. %3$s"),
 	"unreadable": _("The file of %2$s on %1$s cannot be read, so it is not passed on. %3$s"),
@@ -49,7 +58,15 @@ var PROBLEMS = {
 var JOINING = _("This node is joining the cluster and takes over the files of its partner first. It does nothing for the pair until that is done.");
 
 /* The problems a user can have tried again once the reason is gone. */
-var REFUSED = [ "invalid", "does-not-run", "not-installed", "not-written", "invalid-here" ];
+var REFUSED = [ "invalid", "does-not-run", "no-contact", "not-installed", "not-written", "invalid-here" ];
+
+/* Why the backend did not take a request, apart from the reasons above. */
+var REQUESTS = {
+	"no-pair": _("Kea on this node has no high availability with a partner."),
+	"no-cluster": _("ha-cluster is not set up on this node, so nothing can be passed to the partner."),
+	"joining": _("This node is joining the cluster and takes over the files of its partner first."),
+	"newer": _("The shared configuration was written by a later version of luci-app-kea. Update this node first.")
+};
 
 /* Put values into a text: in order for "%s", by number for "%2$s". */
 function fill(text, values) {
@@ -99,6 +116,18 @@ function problemLines(pair) {
 	});
 }
 
+/* What to tell when a request was not taken. */
+function refusal(pair, reply) {
+	if (REQUESTS[reply.code])
+		return REQUESTS[reply.code];
+
+	if (PROBLEMS[reply.code])
+		return fill(PROBLEMS[reply.code],
+			[ nodeLabel(pair, reply.node), ITEM_LABELS[reply.item] || reply.item, reply.detail || "" ]);
+
+	return fill(_("The request was not taken: %s"), [ reply.error || _("no answer") ]);
+}
+
 function when(seconds) {
 	return new Date(seconds * 1000).toLocaleString();
 }
@@ -114,7 +143,7 @@ function replacedLines(pair) {
 }
 
 /*
- * { kind, title, lines, replaced, canStart, canRetry }. The kind is
+ * { kind, title, lines, replaced, canStart, canRetry, canStop }. The kind is
  *   none     this node is not one of a pair
  *   apart    the nodes keep separate configurations
  *   ok       they have the same one in force
@@ -125,9 +154,10 @@ function describe(pair) {
 	var lines, latest, kind;
 
 	if (!pair || !pair.pair)
-		return { kind: "none", title: "", lines: [], replaced: [], canStart: false, canRetry: false };
+		return { kind: "none", title: "", lines: [], replaced: [], canStart: false, canRetry: false, canStop: false };
 
-	if (!pair.enabled)
+	/* A file of a later version may say anything about that. */
+	if (!pair.enabled && pair.file !== "newer")
 		return {
 			kind: "apart",
 			title: _("The nodes of this pair keep separate configurations"),
@@ -139,7 +169,8 @@ function describe(pair) {
 			],
 			replaced: [],
 			canStart: pair.transport === "ok" || pair.transport === "not-listed",
-			canRetry: false
+			canRetry: false,
+			canStop: false
 		};
 
 	lines = problemLines(pair);
@@ -147,6 +178,10 @@ function describe(pair) {
 
 	if (pair.file === "newer") {
 		lines = [ _("The shared configuration was written by a later version of luci-app-kea. This node leaves it alone until it is updated.") ];
+		kind = "bad";
+	}
+	else if (pair.file === "damaged") {
+		lines.unshift(_("The shared configuration in /etc/config/kea-pair is damaged. The service writes it anew; when this stays, see the system log."));
 		kind = "bad";
 	}
 
@@ -192,12 +227,14 @@ function describe(pair) {
 		canStart: false,
 		canRetry: (pair.problems || []).some(function(problem) {
 			return REFUSED.indexOf(problem.code) >= 0;
-		})
+		}),
+		canStop: pair.file !== "newer"
 	};
 }
 
 return baseclass.extend({
 	describe: describe,
+	refusal: refusal,
 	partners: partners,
 	/* For the test that every reason of the backend has words here. */
 	reasons: Object.keys(PROBLEMS)

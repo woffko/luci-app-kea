@@ -24,10 +24,13 @@ the other took over.
   pools, options, reservations, hooks, loggers, and which daemons are
   switched on. Each node puts in its own server name and addresses, has its
   own Kea check the file, keeps a backup, and takes it only while the other
-  one serves; if its Kea does not come up, it goes back and says so.
+  one serves; if its Kea does not come up, or the two servers lose each
+  other, it goes back and says so. **End the pair** on the same page lets
+  each node keep its own configuration again.
 - The pages say whether the pair is identical, that a change is on its way,
   or in red that the pair is not identical, with the node, the file and the
-  reason.
+  reason. That includes a daemon that is stopped or switched off on one node,
+  a node in maintenance, and a node the application was removed from.
 - A node that was switched off asks its partner for the present
   configuration before it answers clients, for half a minute at most.
 - When both nodes were changed while they could not reach each other, the

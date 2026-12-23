@@ -8,9 +8,11 @@
 //   pair retry    take up again what a node refused
 //   pair status   what the pair looks like from here, as JSON
 //
-// /etc/init.d/kea-pair uses two more: "prepare" has ha-cluster pass on the
+// /etc/init.d/kea-pair uses three more: "prepare" has ha-cluster pass on the
 // file of the pair and tells by its exit status whether the service is
-// needed, and "run" is the service.
+// needed, "run" is the service, and "release" lets the DHCP servers go that
+// were told to wait. "leave" is for the removal of the package: the partner
+// is told, and the pair's files on this node are deleted.
 //
 // Exit status: 0 done, 1 not done or not needed, 2 wrong arguments.
 
@@ -26,10 +28,10 @@ import * as service from 'luci.kea.service';
 const USAGE = 'usage: pair start|stop|retry|status\n';
 const SERVICE = '/etc/init.d/kea-pair';
 const CLUSTER = '/etc/init.d/ha-cluster';
-const CLUSTER_CONF = '/var/run/ha-cluster/owsync.conf';
 
 // How often the files are looked at, and how often the whole pair is when
-// they did not change: seconds.
+// they did not change: seconds, measured with the time since the start of the
+// system, since the clock of a router jumps when it gets the time.
 const LOOK = 2;
 const LOOK_OPEN = 10;
 const LOOK_SETTLED = 60;
@@ -38,17 +40,30 @@ const ctx = config.context();
 
 function prepare() {
 	// At boot ha-cluster is started after this and reads its configuration
-	// then; a running one has to be told.
-	if (node.enlist(ctx) && fs.access(CLUSTER_CONF))
+	// then. Only a running one is told: a reload starts one that somebody
+	// has stopped.
+	if (node.enlist(ctx) && node.cluster_runs(ctx))
 		system(CLUSTER + ' reload </dev/null >/dev/null 2>&1');
 
 	return node.wanted(ctx);
 }
 
+function leave() {
+	pairing.leave(node.env(ctx), pairing.load_memory(ctx));
+
+	if (node.delist(ctx) && node.cluster_runs(ctx))
+		system(CLUSTER + ' reload </dev/null >/dev/null 2>&1');
+
+	// Both hold the secrets of the configuration.
+	fs.unlink(pairing.shared_file(ctx));
+	fs.unlink(pairing.memory_file(ctx));
+	fs.rmdir(fs.dirname(pairing.memory_file(ctx)));
+}
+
 // Everything whose change makes a look worth while.
 function traces() {
 	let found = [ config.revision(pairing.shared_file(ctx)), config.revision('/etc/config/kea'),
-		service.asked_at(ctx), join(' ', pairing.requested(ctx)) ];
+		sprintf('%J', service.asked(ctx)), join(' ', pairing.requested(ctx)) ];
 
 	for (let name in config.CONFIG_ORDER)
 		push(found, config.revision(config.path(ctx, name)));
@@ -74,10 +89,16 @@ function run() {
 	let returning = just_booted();
 	let seen = null;
 	let next = 0;
-	let open_since = time();
+	let open_since = env.mono();
 	let joining = false;
+	let was_named = pairing.server_name(ctx) != '';
 
 	while (true) {
+		// Left behind by a run of this program that did not come to an end,
+		// or not taken by a Kea that was busy.
+		if (!returning)
+			pairing.release(env);
+
 		// A node that joins a cluster keeps still until it has its files.
 		if (node.joining(ctx)) {
 			joining = true;
@@ -90,27 +111,38 @@ function run() {
 			prepare();
 		}
 
+		// High availability may have been set up in Kea since the start.
+		let named = pairing.server_name(ctx) != '';
+
+		if (named && !was_named)
+			prepare();
+
+		was_named = named;
+
 		let now = traces();
 
-		if (now != seen || time() >= next) {
+		if (now != seen || env.mono() >= next) {
 			if (now != seen)
-				open_since = time();
+				open_since = env.mono();
 
 			seen = now;
 
+			// Once only: when it fails, the DHCP servers are let go above.
+			let first = returning;
 			let found = null;
 
+			returning = false;
+
 			try {
-				found = returning ? pairing.return_to_pair(env, memory) : pairing.step(env, memory);
-				returning = false;
+				found = first ? pairing.return_to_pair(env, memory) : pairing.step(env, memory);
 			}
 			catch (e) {
 				env.log('failed: ' + e.message);
 				memory = pairing.load_memory(ctx);
 			}
 
-			next = time() + (found?.settled ? LOOK_SETTLED :
-				(found && time() - open_since < pair.GRACE ? LOOK : LOOK_OPEN));
+			next = env.mono() + (found?.settled ? LOOK_SETTLED :
+				(found && env.mono() - open_since < pair.GRACE ? LOOK : LOOK_OPEN));
 			gc();
 		}
 
@@ -120,7 +152,7 @@ function run() {
 
 let action = ARGV[0];
 
-if (length(ARGV) != 1 || !(action in [ 'start', 'stop', 'retry', 'status', 'prepare', 'run' ])) {
+if (length(ARGV) != 1 || !(action in [ 'start', 'stop', 'retry', 'status', 'prepare', 'run', 'release', 'leave' ])) {
 	warn(USAGE);
 	exit(2);
 }
@@ -130,6 +162,14 @@ if (action == 'run')
 
 if (action == 'prepare')
 	exit(prepare() ? 0 : 1);
+
+if (action == 'release')
+	exit(pairing.release(node.env(ctx)) ? 0 : 1);
+
+if (action == 'leave') {
+	leave();
+	exit(0);
+}
 
 if (action == 'status') {
 	printf('%.J\n', pairing.report(node.env(ctx)));

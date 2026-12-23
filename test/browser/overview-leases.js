@@ -92,7 +92,7 @@ main(async (page) => {
 			[ "br-lan", "laptop", "192.168.1.101", "02:00:00:00:00:aa", "can reserve" ],
 			[ "-", "<i>printer</i>", "10.20.0.15", "02:00:00:00:00:15", "can reserve" ]
 		]);
-		assert.match(v4[0][4], /^0h 4\dm \d+s$/, "the remaining time of the first lease, as LuCI writes it");
+		assert.match(v4[0][4], /^0h (50m 0s|4\dm \d+s)$/, "the remaining time of the first lease, as LuCI writes it");
 		ok("status overview: the DHCPv4 leases in use, without the declined address; a client Kea reserves cannot be reserved again");
 
 		assert.deepEqual(withoutTime(await rows(page, "", "dhcp6"), 5), [
