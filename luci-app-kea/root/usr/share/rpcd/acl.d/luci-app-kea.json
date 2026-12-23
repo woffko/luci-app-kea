@@ -14,6 +14,7 @@
 					"listBackups",
 					"getLeases",
 					"getLog",
+					"getPair",
 					"importDnsmasqDryRun"
 				],
 				"ha-cluster": [
@@ -33,7 +34,8 @@
 					"reserveLease",
 					"importDnsmasqCommit",
 					"setupFromDnsmasq",
-					"moveDnsmasqLeases"
+					"moveDnsmasqLeases",
+					"setPair"
 				]
 			}
 		}

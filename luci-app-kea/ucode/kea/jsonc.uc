@@ -105,7 +105,16 @@ export function tokens(text) {
 };
 
 // Parse a Kea configuration file. Returns { config, error }.
+//
+// Most files are plain JSON, and going through a text character by
+// character to find comments is a hundred times slower than reading it.
 export function parse(text) {
+	try {
+		return { config: json(text ?? ''), error: null };
+	}
+	catch (e) {
+	}
+
 	try {
 		return { config: json(strip_comments(text ?? '')), error: null };
 	}

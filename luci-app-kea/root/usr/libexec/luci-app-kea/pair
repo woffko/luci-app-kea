@@ -1,0 +1,132 @@
+#!/usr/bin/ucode
+// SPDX-License-Identifier: Apache-2.0
+//
+// One configuration of Kea for the nodes of a high availability pair.
+//
+//   pair start    make the configuration of this node that of the pair
+//   pair stop     let every node keep its own from now on
+//   pair retry    take up again what a node refused
+//   pair status   what the pair looks like from here, as JSON
+//
+// /etc/init.d/kea-pair uses two more: "prepare" has ha-cluster pass on the
+// file of the pair and tells by its exit status whether the service is
+// needed, and "run" is the service.
+//
+// Exit status: 0 done, 1 not done or not needed, 2 wrong arguments.
+
+'use strict';
+
+import * as fs from 'fs';
+import * as config from 'luci.kea.config';
+import * as node from 'luci.kea.node';
+import * as pair from 'luci.kea.pair';
+import * as pairing from 'luci.kea.pairing';
+
+const USAGE = 'usage: pair start|stop|retry|status\n';
+const SERVICE = '/etc/init.d/kea-pair';
+const CLUSTER = '/etc/init.d/ha-cluster';
+const CLUSTER_CONF = '/var/run/ha-cluster/owsync.conf';
+
+// How often the files are looked at, and how often the whole pair is when
+// they did not change: seconds.
+const LOOK = 2;
+const LOOK_OPEN = 10;
+const LOOK_SETTLED = 60;
+
+const ctx = config.context();
+
+function prepare() {
+	// At boot ha-cluster is started after this and reads its configuration
+	// then; a running one has to be told.
+	if (node.enlist(ctx) && fs.access(CLUSTER_CONF))
+		system(CLUSTER + ' reload </dev/null >/dev/null 2>&1');
+
+	return node.wanted(ctx);
+}
+
+// Everything whose change makes a look worth while.
+function traces() {
+	let found = [ config.revision(pairing.shared_file(ctx)), config.revision('/etc/config/kea'),
+		join(' ', pairing.requested(ctx)) ];
+
+	for (let name in config.CONFIG_ORDER)
+		push(found, config.revision(config.path(ctx, name)));
+
+	return join('|', found);
+}
+
+// Whether this is the first run since the system started.
+function just_booted() {
+	let mark = fs.dirname(ctx.lock_file) + '/pair-booted';
+	let first = !fs.access(mark);
+	let uptime = +split(fs.readfile('/proc/uptime') ?? '', ' ')[0];
+
+	config.mkdir_p(fs.dirname(mark), 0o700);
+	config.write_private(mark, '');
+
+	return first && uptime < 300;
+}
+
+function run() {
+	let env = node.env(ctx);
+	let memory = pairing.load_memory(ctx);
+	let returning = just_booted();
+	let seen = null;
+	let next = 0;
+	let open_since = time();
+
+	while (true) {
+		let now = traces();
+
+		if (now != seen || time() >= next) {
+			if (now != seen)
+				open_since = time();
+
+			seen = now;
+
+			let found = null;
+
+			try {
+				found = returning ? pairing.return_to_pair(env, memory) : pairing.step(env, memory);
+				returning = false;
+			}
+			catch (e) {
+				env.log('failed: ' + e.message);
+				memory = pairing.load_memory(ctx);
+			}
+
+			next = time() + (found?.settled ? LOOK_SETTLED :
+				(found && time() - open_since < pair.GRACE ? LOOK : LOOK_OPEN));
+			gc();
+		}
+
+		node.pause(LOOK * 1000);
+	}
+}
+
+let action = ARGV[0];
+
+if (length(ARGV) != 1 || !(action in [ 'start', 'stop', 'retry', 'status', 'prepare', 'run' ])) {
+	warn(USAGE);
+	exit(2);
+}
+
+if (action == 'run')
+	run();
+
+if (action == 'prepare')
+	exit(prepare() ? 0 : 1);
+
+if (action == 'status') {
+	printf('%.J\n', pairing.report(node.env(ctx)));
+	exit(0);
+}
+
+let reply = node.ask(ctx, action);
+
+if (!reply.result) {
+	warn(reply.error + '\n');
+	exit(1);
+}
+
+exit(system(SERVICE + ' start') == 0 ? 0 : 1);

@@ -122,6 +122,15 @@ export function is_dir(path) {
 	return fs.stat(path)?.type == 'directory';
 };
 
+// What tells one state of a file from another without reading it, or ''. A
+// file is replaced as a whole here, which gives it another inode, so even
+// two changes within one second show.
+export function revision(path) {
+	let stat = fs.stat(path);
+
+	return stat ? `${stat.inode}:${stat.mtime}:${stat.size}` : '';
+};
+
 // Create a directory and its missing parents.
 export function mkdir_p(path, mode) {
 	let current = '';
@@ -693,6 +702,9 @@ export function read(ctx, name) {
 	if (!is_file(file))
 		return { result: false, error: 'config file does not exist', path: file };
 
+	// Taken before the text: at worst it is too old, and a save is refused
+	// that would have been good.
+	let base = revision(file);
 	let content = fs.readfile(file);
 
 	if (content == null)
@@ -705,6 +717,7 @@ export function read(ctx, name) {
 		name,
 		path: file,
 		content,
+		revision: base,
 		valid: check.valid,
 		validation: check.output,
 		warnings: check.valid ? warnings(ctx, name, content) : []
@@ -1070,8 +1083,23 @@ function save_unlocked(ctx, name, content) {
 
 // Validate new content, back up the current file and replace it. The file
 // is never replaced by content the Kea binary rejects.
-export function save(ctx, name, content) {
-	return locked(ctx, () => save_unlocked(ctx, name, content));
+//
+// "base" is the revision of the file the content was made from, as read()
+// gave it. When the file is another one by now, nothing is saved: on a node
+// of a pair an edit of the partner may have come in while a page was open,
+// and the content would undo it. Without a base that is not looked at.
+export function save(ctx, name, content, base) {
+	return locked(ctx, () => {
+		if (type(base) == 'string' && base != '' && CONFIGS[name] && revision(path(ctx, name)) != base)
+			return { result: false, error: 'the file was changed meanwhile', changed: true };
+
+		let saved = save_unlocked(ctx, name, content);
+
+		if (saved.result)
+			saved.revision = revision(saved.path);
+
+		return saved;
+	});
 };
 
 function restore_unlocked(ctx, name, id) {

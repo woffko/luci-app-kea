@@ -1,0 +1,34 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: Apache-2.0
+#
+# Keeps the configuration of Kea the same on the nodes of a high
+# availability pair. The service runs on the nodes of an ha-cluster and does
+# nothing until the nodes are made a pair, on the Overview page or with
+# "/usr/libexec/luci-app-kea/pair start".
+
+# Before ha-cluster and Kea (25): what ha-cluster passes on is then complete
+# when it starts, and Kea is asked to wait for the partner's configuration
+# as soon as it is there.
+START=24
+STOP=86
+USE_PROCD=1
+
+PROG=/usr/libexec/luci-app-kea/pair
+LIB=/usr/share/ucode/luci/kea
+
+start_service() {
+	"$PROG" prepare || return 0
+
+	procd_open_instance
+	procd_set_param command "$PROG" run
+	# An update of the package restarts it
+	procd_set_param file "$PROG" "$LIB/pair.uc" "$LIB/pairing.uc" "$LIB/node.uc"
+	procd_set_param respawn
+	procd_set_param stderr 1
+	procd_close_instance
+}
+
+service_triggers() {
+	# An ha-cluster may be set up later than this package
+	procd_add_config_trigger "config.change" "ha-cluster" /etc/init.d/kea-pair start
+}
