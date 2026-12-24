@@ -518,10 +518,18 @@ export const MASK = '********';
 // Members whose value is a secret: "password", "secret" and any name that
 // ends in "-password" or "-secret" (the TSIG keys of kea-dhcp-ddns, the
 // clients of the control agent, the peers of high availability, database
-// connections). A name ending in "-file" is a path and stays.
+// connections). A name ending in "-file" is a path and stays. Kea knows
+// neither "_password" nor "Password", and quotes them when it says so.
 function secret_member(name) {
-	return match(name, /(^|-)(password|secret)$/) != null;
+	return match(name, /(^|[-_])(password|secret)$/i) != null;
 }
+
+// The password in a URL. Kea takes none there and quotes the URL when it
+// refuses it.
+const URL_PASSWORD = /([A-Za-z][A-Za-z0-9+.-]*:\/\/[^\/ \t\r\n:@"]*:)([^\/ \t\r\n@"]+)@/g;
+
+// A secret member whose value somebody forgot to quote
+const UNQUOTED_MEMBER = /"([A-Za-z0-9_-]+)"[ \t\r\n]*:[ \t\r\n]*([^]" \t\r\n,{}[]+)/g;
 
 // What Kea reads from a string token of the text: its escapes decoded.
 function string_value(content, token) {
@@ -610,7 +618,11 @@ export function mask_secrets(content) {
 
 	push(out, substr(text, at));
 
-	return { content: join('', out), masked: length(values) };
+	let result = join('', out);
+	let urls = length(match(result, URL_PASSWORD) ?? []);
+
+	return { content: urls ? replace(result, URL_PASSWORD, '$1' + MASK + '@') : result,
+		masked: length(values) + urls };
 };
 
 // Whether a secret member of the text, also one written out in a comment,
@@ -624,6 +636,10 @@ function holds_mask(content) {
 
 	for (let comment in secret_comments(content, tokens))
 		if (comment.held)
+			return true;
+
+	for (let found in (match(content, URL_PASSWORD) ?? []))
+		if (found[2] == MASK)
 			return true;
 
 	return false;
@@ -640,6 +656,13 @@ function secret_texts(content) {
 		push(found, string_value(content, token));
 	}
 
+	for (let member in (match(content, UNQUOTED_MEMBER) ?? []))
+		if (secret_member(member[1]) && !(member[2] in [ 'null', 'true', 'false' ]))
+			push(found, member[2]);
+
+	for (let url in (match(content, URL_PASSWORD) ?? []))
+		push(found, url[2]);
+
 	return found;
 }
 
@@ -652,6 +675,8 @@ export function mask_known(ctx, text, content) {
 	if (type(text) != 'string' || text == '')
 		return text;
 
+	text = replace(text, URL_PASSWORD, '$1' + MASK + '@');
+
 	let secrets = secret_texts(content ?? '');
 
 	for (let entry in (fs.lsdir(ctx.conf_dir) ?? [])) {
@@ -663,10 +688,26 @@ export function mask_known(ctx, text, content) {
 	}
 
 	// The longest first, so that a secret that holds another one goes whole.
-	for (let secret in sort(uniq(filter(secrets, s => s != '' && s != MASK)), (a, b) => length(b) - length(a)))
-		text = join(MASK, split(text, secret));
+	// What was replaced is not looked at again: a secret may be "*".
+	let parts = [ text ];
 
-	return text;
+	for (let secret in sort(uniq(filter(secrets, s => s != '' && s != MASK)), (a, b) => length(b) - length(a))) {
+		let next = [];
+
+		for (let part in parts) {
+			if (part == null) {
+				push(next, null);
+				continue;
+			}
+
+			for (let i, piece in split(part, secret))
+				push(next, ...(i ? [ null, piece ] : [ piece ]));
+		}
+
+		parts = next;
+	}
+
+	return join('', map(parts, part => part ?? MASK));
 };
 
 // ---- checking and reading the files -----------------------------------------

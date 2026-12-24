@@ -31,6 +31,15 @@ test("every reason the backend can give has words", () => {
 		for (const match of source.matchAll(pattern))
 			codes.add(match[1]);
 
+	/* One of two, and what hindrance() has against a reload */
+	for (const match of source.matchAll(/code: \S+ \? '([a-z-]+)' : '([a-z-]+)'/g))
+		codes.add(match[1]).add(match[2]);
+
+	const hindrance = /function hindrance\([^]*?\n}/.exec(source)[0];
+
+	for (const match of hindrance.matchAll(/return (?:[^;]+ : )?'([a-z-]+)';/g))
+		codes.add(match[1]);
+
 	/* These are about the shared file. describe() has them, see below. */
 	for (const code of [ "newer", "damaged", "ok" ])
 		codes.delete(code);

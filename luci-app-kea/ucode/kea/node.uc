@@ -264,27 +264,43 @@ export function enlist(ctx) {
 	return uci.commit('ha-cluster') == true;
 };
 
-// Remove only an unchanged group created by this application.
-// Returns whether there was one.
+// Take the shared file out of every group: a node without this application
+// would go on getting it from the partner, with the secrets in it. The
+// group made for it goes as a whole, one of somebody else stays with what
+// else it has. Releases before 0.17.1 did not mark theirs. Returns whether
+// anything was changed.
 export function delist(ctx) {
 	let uci = committed(ctx);
 	let ours = [];
+	let others = {};
 
 	uci.foreach('ha-cluster', 'sync_group', section => {
 		let files = type(section.config_files) == 'array' ? section.config_files : split(text(section.config_files), /\s+/);
 
+		if (!(SHARED_NAME in files))
+			return;
+
 		let extra = filter(keys(section), key => index(key, '.') != 0 &&
 			!(key in [ 'enabled', 'managed_by', 'config_files' ]));
+		let marked = section.managed_by == 'luci-app-kea' ||
+			(section.managed_by == null && match(section['.name'], /^kea[0-9]*$/));
 
-		if (section.managed_by == 'luci-app-kea' && section.enabled == '1' && !length(extra) &&
-		    length(files) == 1 && files[0] == SHARED_NAME)
+		if (marked && section.enabled == '1' && !length(extra) && length(files) == 1)
 			push(ours, section['.name']);
+		else
+			others[section['.name']] = filter(files, file => file != SHARED_NAME && file != '');
 	});
 
 	for (let name in ours)
 		uci.delete('ha-cluster', name);
 
-	return length(ours) > 0 && uci.commit('ha-cluster') == true;
+	for (let name, files in others)
+		if (length(files))
+			uci.set('ha-cluster', name, 'config_files', files);
+		else
+			uci.delete('ha-cluster', name, 'config_files');
+
+	return length(ours) + length(others) > 0 && uci.commit('ha-cluster') == true;
 };
 
 // ---- the daemons ---------------------------------------------------------------------
@@ -423,7 +439,17 @@ export function env(ctx) {
 		asked: name => {
 			let note = service.asked(ctx);
 
-			return note ? { at: note.at, ago: uptime() - note.at, sig: note.files[name] } : null;
+			if (!note)
+				return null;
+
+			let sig = note.files[name];
+			let path = config.path(ctx, name);
+
+			// 0.17.0 noted a file without the hash of its contents
+			if (sig && sig == config.stat_revision(path))
+				sig = config.revision(path);
+
+			return { at: note.at, ago: uptime() - note.at, sig };
 		},
 		// What tells one configuration Kea runs with from another
 		hash: name => text(runtime.control(ctx, name, 'config-hash-get')?.arguments?.hash),

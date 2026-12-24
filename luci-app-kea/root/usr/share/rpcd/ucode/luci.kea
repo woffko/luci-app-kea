@@ -197,13 +197,13 @@ const methods = {
 	},
 
 	setInitAction: {
-		args: { action: 'action' },
+		args: { action: 'action', anyway: false },
 		call: function(request) {
-			if (request.args.action == 'reload') {
+			if (request.args.action == 'reload' && !request.args.anyway) {
 				let reason = pairing.apply_objection(node.env(ctx));
 
 				if (reason)
-					return { result: false, error: 'reload deferred', reason };
+					return { result: false, error: 'the partner cannot stand in', reason };
 			}
 
 			return service.init_action(ctx, request.args.action);

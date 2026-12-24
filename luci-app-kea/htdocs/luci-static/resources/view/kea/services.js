@@ -324,7 +324,10 @@ return view.extend({
 	handleInitAction: function(action) {
 		var self = this;
 
-		return callInitAction(action).then(function(result) {
+		return (action === "reload" ? backend.reloadKea() : callInitAction(action)).then(function(result) {
+			if (result && result.later)
+				return;
+
 			if (!result || !result.result) {
 				ui.addNotification(null, E("p", _("Kea init action failed.")), "danger");
 				return;

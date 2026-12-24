@@ -89,13 +89,27 @@ test('a section that has the name for something else stays what it is', () => {
 	ok(!node.delist(ctx));
 });
 
-test('removal preserves operator groups, including a disabled or modified group', () => {
-	for (let extra in [ '', "\toption enabled '0'\n", "\toption managed_by 'luci-app-kea'\n\toption enabled '1'\n\toption custom '1'\n" ]) {
+test('removal leaves the groups of somebody else in place, without the shared file', () => {
+	for (let extra in [ '', "\toption enabled '0'\n", "\toption managed_by 'luci-app-kea'\n\toption enabled '1'\n\toption custom '1'\n",
+	                    "\tlist config_files 'dhcp'\n" ]) {
 		let ctx = with_cluster(PEER + GROUP + "config sync_group 'mine'\n\tlist config_files 'kea-pair'\n" + extra);
 
-		ok(!node.delist(ctx));
+		ok(node.delist(ctx));
 		equal(groups(ctx), [ 'dhcp', 'mine' ]);
+
+		let uci = cursor(ctx.uci_dir, ctx.root + '/none');
+
+		equal(uci.get('ha-cluster', 'mine', 'config_files'), index(extra, 'dhcp') > 0 ? [ 'dhcp' ] : null);
+		equal(uci.get('ha-cluster', 'mine', 'custom'), index(extra, 'custom') > 0 ? '1' : null);
+		ok(!node.delist(ctx));
 	}
+});
+
+test('the group that 0.17.0 made, without a mark, goes as well', () => {
+	let ctx = with_cluster(PEER + GROUP + "config sync_group 'kea'\n\toption enabled '1'\n\tlist config_files 'kea-pair'\n");
+
+	ok(node.delist(ctx));
+	equal(groups(ctx), [ 'dhcp' ]);
 });
 
 test('virtual addresses never count as local regardless of the address source', () => {
@@ -180,6 +194,35 @@ test('a change somebody has not committed is not committed along', () => {
 
 	ok(node.enlist(open));
 	equal(cursor(ctx.uci_dir, root + '/none').get('ha-cluster', 'config', 'enabled'), '1');
+});
+
+test('the note of 0.17.0 on what Kea was told to read is understood', () => {
+	let ctx = with_cluster(PEER + GROUP);
+
+	ctx = { ...ctx, lock_file: ctx.root + '/run/lock' };
+	config.mkdir_p(ctx.root + '/run', 0o755);
+
+	let path = config.path(ctx, 'dhcp4');
+
+	config.mkdir_p(fs.dirname(path), 0o755);
+	fs.writefile(path, '{ "Dhcp4": {} }');
+
+	let note = files => fs.writefile(ctx.root + '/run/kea-asked', sprintf('%J', { at: 1, files }));
+	let asked = () => node.env(ctx).asked('dhcp4');
+
+	equal(asked(), null);
+
+	note({ dhcp4: config.stat_revision(path) });
+	equal(asked().sig, config.revision(path));
+
+	// Of another file it stays another one
+	note({ dhcp4: '1:2:3' });
+	equal(asked().sig, '1:2:3');
+
+	// No file then, and none now
+	fs.unlink(path);
+	note({ dhcp4: '' });
+	equal(asked().sig, '');
 });
 
 rm_rf(root);

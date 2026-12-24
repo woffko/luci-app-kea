@@ -92,8 +92,11 @@ function run() {
 	let open_since = env.mono();
 	let joining = false;
 	let was_named = pairing.server_name(ctx) != '';
+	// After an update or a removal of the package this is the program of a
+	// release that is not there any more.
 	let installed = () => join('|', map([ '/usr/libexec/luci-app-kea/pair', SERVICE,
-		'/usr/share/ucode/luci/kea/pairing.uc' ], config.stat_revision));
+		...map([ 'config', 'node', 'pair', 'pairing' ], name => `/usr/share/ucode/luci/kea/${name}.uc`) ],
+		config.stat_revision));
 	let original = installed();
 
 	env.installed = () => installed() == original && !!fs.access(SERVICE);

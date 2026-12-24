@@ -180,8 +180,9 @@ function replyKey(call) {
  * installed.
  *
  * state.actions may hold what a call that acts on a service is answered
- * with instead of a failure, by method: { setInitAction: {...} }. The
- * call still does not reach the target.
+ * with instead of a failure, by method: { setInitAction: {...} }, or a
+ * function that makes the answer from the arguments. The call still does
+ * not reach the target.
  */
 async function interceptServiceCalls(page, state) {
 	await page.route(/\/ubus\/?(\?.*)?$/, async (route) => {
@@ -201,8 +202,12 @@ async function interceptServiceCalls(page, state) {
 			calls.forEach((call) => state.blocked.push(keaMethod(call)));
 
 			const actions = state.actions || {};
-			const answer = (call) => Object.prototype.hasOwnProperty.call(actions, keaMethod(call)) ?
-				actions[keaMethod(call)] : { result: false };
+			const answer = (call) => {
+				const given = Object.prototype.hasOwnProperty.call(actions, keaMethod(call)) ?
+					actions[keaMethod(call)] : { result: false };
+
+				return typeof given === "function" ? given(call.params[3]) : given;
+			};
 
 			return route.fulfill({
 				contentType: "application/json",

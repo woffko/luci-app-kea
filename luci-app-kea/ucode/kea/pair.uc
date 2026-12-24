@@ -115,20 +115,34 @@ export function servers(name, parsed) {
 		{ library: 'libdhcp_ha.so', parameters: { 'high-availability': found } } ] } } : null;
 };
 
-// Only changes to the endpoint can explain a broken HA connection.
-// A different heartbeat interval, peer order or URL path cannot.
+function sorted(value) {
+	if (type(value) == 'array')
+		return map(value, sorted);
+
+	if (type(value) != 'object')
+		return value;
+
+	let result = {};
+
+	for (let key in sort(keys(value)))
+		result[key] = sorted(value[key]);
+
+	return result;
+}
+
+// What decides whether the servers of a pair reach each other, as a text to
+// compare: where they are and how they prove who they are. The order of the
+// peers and the timers have no part in it.
 export function relations_text(name, parsed) {
-	let endpoints = [];
+	let proof = of => ({ user: of['basic-auth-user'], password: of['basic-auth-password'],
+		file: of['basic-auth-password-file'], anchor: of['trust-anchor'], cert: of['cert-file'], key: of['key-file'] });
 
-	for (let relation in relations(root_of(name, parsed)))
-		for (let peer in list(relation.peers)) {
-			let url = match(text(peer.url), /^[A-Za-z]+:\/\/([^\/]+)/);
-
-			if (url)
-				push(endpoints, lc(url[1]));
-		}
-
-	return sprintf('%J', sort(endpoints));
+	return sprintf('%J', map(relations(root_of(name, parsed)), relation => ({
+		...proof(relation),
+		clients: relation['require-client-certs'],
+		peers: sort(map(filter(list(relation.peers), peer => type(peer) == 'object'), peer =>
+			sprintf('%J', { name: peer.name, url: peer.url, ...proof(peer) })))
+	})));
 };
 
 // The name of this server in a parsed file, or ''.
@@ -401,21 +415,6 @@ export function adopt(name, shared, own, present) {
 };
 
 // ---- comparing ---------------------------------------------------------------
-
-function sorted(value) {
-	if (type(value) == 'array')
-		return map(value, sorted);
-
-	if (type(value) != 'object')
-		return value;
-
-	let result = {};
-
-	for (let key in sort(keys(value)))
-		result[key] = sorted(value[key]);
-
-	return result;
-}
 
 // A shared configuration as a text that is the same for the same meaning:
 // Kea does not look at the order of the keys of an object, nor at the order
@@ -806,6 +805,11 @@ export function verdict(state, now, arrived, names) {
 			else if (said.state == 'off' && !(name in SERVICE_NAMES) && runs_on_other(node, name, item)) {
 				// Of the others the list of enabled daemons tells.
 				problem.code = 'switched-off';
+				problem.level = 'bad';
+			}
+			else if (said.state == 'absent' && !(name in SERVICE_NAMES) && runs_on_other(node, name, item)) {
+				problem.code = 'not-installed';
+				problem.detail = CONFIGS[name].binary;
 				problem.level = 'bad';
 			}
 

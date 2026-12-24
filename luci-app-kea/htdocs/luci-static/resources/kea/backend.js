@@ -123,9 +123,16 @@ var callHaNodes = rpc.declare({
 var callInitAction = rpc.declare({
 	object: "luci.kea",
 	method: "setInitAction",
-	params: [ "action" ],
+	params: [ "action", "anyway" ],
 	expect: { "": {} }
 });
+
+/* Why the partner cannot stand in while Kea reads its files. */
+var RELOAD_REASONS = {
+	"partner-away": _("The other server of the pair cannot stand in for this one at the moment: it is off, starts, or has lost contact."),
+	"maintenance": _("This server is in maintenance. A reload can end that."),
+	"no-status": _("Kea does not say whether the other server of the pair can stand in for this one: its control socket does not answer.")
+};
 
 var callListBackups = rpc.declare({
 	object: "luci.kea",
@@ -607,6 +614,25 @@ return baseclass.extend({
 	},
 
 	/*
+	 * Have Kea read its files. On a node whose partner cannot answer the
+	 * clients meanwhile the user is asked first. Resolves to the reply of
+	 * the backend, or to { later: true } when the user says no.
+	 */
+	reloadKea: function() {
+		return callInitAction("reload", false).then(function(result) {
+			if (!result || !result.reason)
+				return result;
+
+			return dialogs.ask(_("Reload Kea"), [
+				E("p", {}, [ RELOAD_REASONS[result.reason] || RELOAD_REASONS["partner-away"] ]),
+				E("p", {}, _("Clients get no answer until Kea has read its files and is ready again, usually for less than half a minute. Addresses in use stay valid."))
+			], _("Reload anyway")).then(function(confirmed) {
+				return confirmed ? callInitAction("reload", true) : { later: true };
+			});
+		});
+	},
+
+	/*
 	 * Make a running daemon pick up its saved configuration and report
 	 * whether it is still running afterwards. A stopped daemon is left
 	 * stopped: starting DHCP service is a decision for the Services page.
@@ -615,6 +641,7 @@ return baseclass.extend({
 	 * is asked before it is reloaded.
 	 */
 	applyConfig: function(name, warnings) {
+		var self = this;
 		var daemon = this.daemonName(name);
 
 		return L.resolveDefault(callServices(), {}).then(function(services) {
@@ -640,11 +667,14 @@ return baseclass.extend({
 			if (!proceed)
 				return false;
 
-			return callInitAction("reload").then(function(result) {
+			return self.reloadKea().then(function(result) {
+				if (result && result.later) {
+					notify(daemon + ": " + _("configuration saved, not applied. The daemon runs with its previous configuration."));
+					return false;
+				}
+
 				if (!result || !result.result) {
-					notify(daemon + ": " + (result && result.reason ?
-						_("Configuration saved. Reload postponed because the HA partner cannot be confirmed ready. Check both servers and apply again.") :
-						_("configuration saved, but the reload failed.")), "danger");
+					notify(daemon + ": " + _("configuration saved, but the reload failed."), "danger");
 					return false;
 				}
 
