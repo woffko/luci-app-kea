@@ -128,10 +128,25 @@ export function is_dir(path) {
 // What tells one state of a file from another without reading it, or ''. A
 // file is replaced as a whole here, which gives it another inode, so even
 // two changes within one second show.
-export function revision(path) {
+export function stat_revision(path) {
 	let stat = fs.stat(path);
 
 	return stat ? `${stat.inode}:${stat.mtime}:${stat.size}` : '';
+};
+
+// Editors may also rewrite a file in place, within one clock tick. Bind
+// saves, reload receipts and rollback to the bytes as well as the inode.
+// Reserve '' for absence and null for a file we could not fingerprint.
+export function revision(path) {
+	let stamp = stat_revision(path);
+
+	if (!stamp)
+		return '';
+
+	let pipe = fs.popen('sha256sum < ' + shellquote(path), 'r');
+	let digest = match(pipe?.read('line') ?? '', /^[0-9a-f]{64}/)?.[0];
+
+	return pipe?.close() == 0 && digest && stamp == stat_revision(path) ? stamp + ':' + digest : null;
 };
 
 // Create a directory and its missing parents.
@@ -711,7 +726,7 @@ export function read(ctx, name) {
 	let base = revision(file);
 	let content = fs.readfile(file);
 
-	if (content == null)
+	if (content == null || !base)
 		return { result: false, error: 'failed to read the config file', path: file };
 
 	let check = validate_file(ctx, name, file);
@@ -739,6 +754,8 @@ export function read_masked(ctx, name) {
 
 		reply.content = masked.content;
 		reply.masked = masked.masked;
+		// A reader must not get a digest of the original secret values.
+		delete reply.revision;
 		reply.validation = mask_known(ctx, reply.validation);
 	}
 
@@ -892,12 +909,27 @@ export function keep_backups(ctx, kept) {
 	let content = sprintf('%J\n', kept);
 
 	if (sprintf('%J\n', kept_backups(ctx)) == content)
-		return;
+		return true;
 
-	if (length(kept))
-		write_private(kept_file(ctx), content);
-	else
-		fs.unlink(kept_file(ctx));
+	let file = kept_file(ctx);
+
+	if (!length(kept))
+		return fs.unlink(file);
+
+	if (write_private(file + '.new', content) && fs.rename(file + '.new', file))
+		return true;
+
+	fs.unlink(file + '.new');
+	return false;
+};
+
+// Called under the configuration lock before a trial releases it.
+export function pin_backup(ctx, name, id) {
+	let kept = kept_backups(ctx);
+
+	kept[name] = uniq([ ...(kept[name] ?? []), id ]);
+
+	return keep_backups(ctx, kept);
 };
 
 // Copy the current config file into the backup directory and drop the
@@ -935,9 +967,10 @@ export function backup(ctx, name) {
 		return null;
 
 	let kept = kept_backups(ctx)[name] ?? [];
-	let ids = filter(backup_ids(ctx, name), id => !(id in kept));
+	// A clock correction can put this backup behind every earlier one.
+	let ids = filter(backup_ids(ctx, name), old => old != id && !(old in kept));
 
-	for (let i = ctx.backup_keep; i < length(ids); i++)
+	for (let i = max(0, ctx.backup_keep - 1); i < length(ids); i++)
 		fs.unlink(backup_path(ctx, name, ids[i]));
 
 	return id;
@@ -1071,7 +1104,7 @@ export function check(ctx, name, content) {
 	return done.valid == null ? { valid: false, output: done.error } : done;
 };
 
-function save_unlocked(ctx, name, content) {
+function save_unlocked(ctx, name, content, base, prepare) {
 	if (!CONFIGS[name])
 		return { result: false, error: 'invalid config name' };
 
@@ -1107,6 +1140,20 @@ function save_unlocked(ctx, name, content) {
 		return { result: false, error: 'failed to back up the current config' };
 	}
 
+	// The temporary inode and its contents survive rename. Let pairing
+	// journal that exact revision before the replacement can become live.
+	let written = revision(tmp);
+
+	if (!written || (prepare && !prepare(id, written))) {
+		fs.unlink(tmp);
+		return { result: false, error: 'failed to prepare config replacement' };
+	}
+
+	if (base != null && revision(file) != base) {
+		fs.unlink(tmp);
+		return { result: false, error: 'the file was changed meanwhile', changed: true };
+	}
+
 	if (!fs.rename(tmp, file)) {
 		fs.unlink(tmp);
 		return { result: false, error: 'failed to replace config' };
@@ -1116,6 +1163,7 @@ function save_unlocked(ctx, name, content) {
 		result: true,
 		path: file,
 		backup: id,
+		revision: written,
 		validation: check.output,
 		warnings: warnings(ctx, name, content)
 	};
@@ -1128,21 +1176,16 @@ function save_unlocked(ctx, name, content) {
 // gave it. When the file is another one by now, nothing is saved: on a node
 // of a pair an edit of the partner may have come in while a page was open,
 // and the content would undo it. Without a base that is not looked at.
-export function save(ctx, name, content, base) {
+export function save(ctx, name, content, base, prepare) {
 	return locked(ctx, () => {
 		if (type(base) == 'string' && base != '' && CONFIGS[name] && revision(path(ctx, name)) != base)
 			return { result: false, error: 'the file was changed meanwhile', changed: true };
 
-		let saved = save_unlocked(ctx, name, content);
-
-		if (saved.result)
-			saved.revision = revision(saved.path);
-
-		return saved;
+		return save_unlocked(ctx, name, content, base != '' || prepare ? base : null, prepare);
 	});
 };
 
-function restore_unlocked(ctx, name, id) {
+function restore_unlocked(ctx, name, id, base, prepare) {
 	if (!CONFIGS[name])
 		return { result: false, error: 'invalid config name' };
 
@@ -1161,7 +1204,7 @@ function restore_unlocked(ctx, name, id) {
 
 	// save() validates the content and backs up the current file first, so
 	// a restore can itself be undone.
-	let saved = save(ctx, name, content);
+	let saved = save(ctx, name, content, base, prepare);
 
 	if (!saved.result) {
 		if (saved.error == 'validation failed')
@@ -1179,6 +1222,6 @@ function restore_unlocked(ctx, name, id) {
 	};
 }
 
-export function restore(ctx, name, id) {
-	return locked(ctx, () => restore_unlocked(ctx, name, id));
+export function restore(ctx, name, id, base, prepare) {
+	return locked(ctx, () => restore_unlocked(ctx, name, id, base, prepare));
 };

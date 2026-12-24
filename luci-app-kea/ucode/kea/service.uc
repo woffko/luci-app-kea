@@ -244,16 +244,22 @@ function kea_event(ctx, action) {
 // on only when a file differs, and Kea tells when it last read a file but
 // not which one. The time is that since the start of the system, which no
 // setting of the clock moves; the note does not outlive the system either.
-function note_reading(ctx) {
-	let note = fs.dirname(ctx.lock_file) + '/kea-asked';
+function reading(ctx) {
 	let files = {};
 
 	for (let name in config.CONFIG_ORDER)
 		files[name] = config.revision(config.path(ctx, name));
 
+	return { at: clock(true)[0], files };
+}
+
+function note_reading(ctx, captured) {
+	let note = fs.dirname(ctx.lock_file) + '/kea-asked';
+
 	config.mkdir_p(fs.dirname(note), 0o700);
-	config.write_private(note + '.new', sprintf('%J\n', { at: clock(true)[0], files }));
-	fs.rename(note + '.new', note);
+
+	if (!config.write_private(note + '.new', sprintf('%J\n', captured)) || !fs.rename(note + '.new', note))
+		fs.unlink(note + '.new');
 }
 
 // That note as { at, files }, or null.
@@ -285,10 +291,12 @@ export function init_action(ctx, action) {
 	if (reads_files && !ensure_state(ctx))
 		return { result: false, error: 'failed to prepare Kea runtime state' };
 
-	if (reads_files)
-		note_reading(ctx);
+	let captured = reads_files ? reading(ctx) : null;
 
 	let status = run_init(ctx, 'kea', action);
+
+	if (status == 0 && captured)
+		note_reading(ctx, captured);
 
 	if (action in EVENT_ACTIONS)
 		kea_event(ctx, action);

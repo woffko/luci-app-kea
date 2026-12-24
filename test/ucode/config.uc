@@ -748,5 +748,43 @@ test('content made from an older file does not undo what came since', () => {
 	equal(config.save(ctx, 'dhcp4', body(2), '').result, true, 'without a base it is not looked at');
 });
 
+test('a same-size edit in place within one second invalidates a save', () => {
+	let base = config.save(ctx, 'dhcp4', body(11)).revision;
+	let stamp = fs.stat(file).mtime;
+
+	fs.writefile(file, body(22));
+	system('touch -d @' + stamp + ' ' + file);
+	equal(config.save(ctx, 'dhcp4', body(33), base).changed, true);
+	equal(fs.readfile(file), body(22));
+	equal(config.read_masked(ctx, 'dhcp4').revision, null);
+});
+
+test('the backup of the current file survives a backwards clock step', () => {
+	for (let i = 0; i < ctx.backup_keep; i++) {
+		now++;
+		config.save(ctx, 'dhcp4', body(i));
+	}
+
+	now -= 3600;
+
+	let saved = config.save(ctx, 'dhcp4', body(99));
+
+	ok(saved.backup in backups());
+	equal(length(backups()), ctx.backup_keep);
+	equal(config.restore(ctx, 'dhcp4', saved.backup).result, true);
+	equal(fs.readfile(file), body(ctx.backup_keep - 1));
+});
+
+test('an edit during validation is detected before replacement', () => {
+	let base = config.save(ctx, 'dhcp4', body(11)).revision;
+	let changed = { ...ctx, validator: () => {
+		fs.writefile(file, body(22));
+		return { valid: true, output: '' };
+	} };
+
+	equal(config.save(changed, 'dhcp4', body(33), base).changed, true);
+	equal(fs.readfile(file), body(22));
+});
+
 rm_rf(root);
 done();
