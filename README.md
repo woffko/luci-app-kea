@@ -4,7 +4,7 @@
 
 LuCI application for managing the ISC Kea DHCP server on OpenWrt.
 
-> **Status: alpha (0.17.0).** Usable for testing on a lab router. Not ready to
+> **Status: alpha (0.17.1).** Usable for testing on a lab router. Not ready to
 > replace a production dnsmasq/odhcpd setup yet: see
 > [Known limitations](#known-limitations).
 
@@ -292,10 +292,7 @@ where the feed scripts do not find it.
   differences. The system log and detailed diagnostics require write
   access because older messages can quote credentials.
 - Upgrade both nodes together. Before downgrading, end the pair on
-  **Overview** and check both nodes. After removal, check any custom
-  `ha-cluster` groups that still list `kea-pair`. The package leaves
-  operator groups and groups from older versions without an ownership
-  marker in place.
+  **Overview** and check both nodes.
 
 ## Documentation
 

@@ -515,21 +515,39 @@ either until it is applied: it would apply a change its user held back.
 
 **Whether Kea has read a file.** Kea tells how long ago it last read its
 configuration, in whole seconds, and not which one. So the application
-records the revision of each file and the time before calling the init
-script. It publishes the note only when the script succeeds. For an
-external reload in the same or following second, a changed live hash
-requires a further check against `config-get`. Kea may supply defaults.
-Every explicit setting must match and arrays must agree in full. Without
-evidence the page shows a pending edit. Apply again to confirm it.
+leaves a note with every reload that its init script accepted: the revision
+of each file and the time since the start of the system. Kea has read a
+file when it read one after a note on just that file. For a reload from
+elsewhere the file's time decides, except for two seconds in which it
+cannot. Kea also counts by the clock of the system: set back by a minute,
+it said to have read its file in 57 seconds from now. In both cases
+`config-hash-get` has to differ from what it was with the file before, and
+`config-get` has to hold every setting of the file. Kea writes some of them
+in its own way there (a range without spaces, a MAC address in lower case,
+the control socket in a list), which is allowed for. When that does not
+decide either, the edit is shown as not applied, and applying it again
+settles it. A hash that is still the one of another file always means that
+the file was not read.
 
-**When a reload can proceed.** The receiving node checks that its partner
-has loaded the version and can take over. A change to a service switch can
-also reload other daemons. LuCI defers a reload during maintenance or when
-a running DHCP server cannot confirm the HA state. The file stays saved.
-Check both servers and apply again. An explicit administrative start or
-restart remains available. When a new endpoint breaks an existing HA
-connection, the peer can adopt the new address or port after a successful
-transport session. A change to a timer alone cannot use this exception.
+**One node serves all the while.** A node takes a version only after
+another one runs it, and a node whose partner cannot stand in for it does
+not take one: a reload would leave the clients without a server. That is a
+partner that is away, starting, in maintenance, or in the state
+`terminated`, in which Kea has ended high availability, and a server that
+does not answer on its control socket, so that nobody knows. The same is
+looked at for the other DHCP server of the node, which a reload reaches as
+well. A server that is not ready serves nobody and need not wait, and a
+passive backup never stands in, so there is nothing to wait for. One case
+looks the same and is not: when the change is one of the peers themselves,
+such as another port, address or certificate, the servers lose each other
+because only one of them has it. Then the node asks the partner's node
+through `owsync`, and takes it. A timer is no such change. Another password
+would be one, but Kea 3.0.4 stays in touch with a partner that sends a
+wrong one or none, seen with its own listener for high availability.
+
+A user who applies a change on a page is asked instead, with the reason.
+The partner may be off for good, and then the remaining router still has to
+be managed.
 
 **The state and its merge.** `/etc/config/kea-pair` holds a version of
 every item with its time and author, and one section per node with what
@@ -574,17 +592,22 @@ have no such file, and would take the one of the partner. A file the source
 does not have at all is taken from the partner, or stays what the pair had
 before.
 
-**After a boot.** The service gives itself a 30-second budget to reach
-the partner. It sends a timed `dhcp-disable` to each running DHCP daemon
-with local origin ID `1999`. Reserve this ID for the pair. Each family
-has its own marker under `/var/run/luci-app-kea`, written before the
-command. The matching `dhcp-enable` leaves the administrator's hold in
-place. The running service retries failed releases. The stop handler
-makes up to ten attempts. A reload can cancel Kea's timer, so after a
-prolonged control socket failure check both servers and run
-`/usr/libexec/luci-app-kea/pair release` once the sockets answer.
-A legacy unscoped hold cannot be distinguished from an operator hold.
-Check for one before upgrading a node that is still starting.
+**After a boot.** The service starts before Kea. As soon as Kea answers on
+its control socket it gets `dhcp-disable` with a time limit, then the
+partner is asked, the newer files are taken, and Kea is enabled. The wait is
+30 seconds at most: when the partner cannot be reached, Kea serves with the
+configuration it has. Within that time the node also waits for a partner
+that is just starting with a newer version, and for ten seconds at most when
+something that passes keeps it from taking one. If it then serves with its
+former file, the log says why. The command is sent again every second, since
+a reload of Kea, which `ha-cluster` triggers when an interface comes up,
+ends it. It has an origin of its own, `1999` (Kea counts those of high
+availability from 1000), so ending it leaves a `dhcp-disable` of the user or
+of high availability in force; without one, as in `0.17.0`, it ended the
+user's, and a reload took its time limit away. Each server that is held has
+a mark of its own under `/var/run/luci-app-kea`, and whoever comes next lets
+it go, also when the other server does not answer: the service, with every
+look, or its init script when it is stopped, which tries for ten seconds.
 
 **A reload that procd swallows.** procd passes a reload on only when a file
 of the service differs from the one it saw last. When a reload was asked
@@ -634,24 +657,28 @@ rename can still race. The service bounds each outgoing connection to
 five seconds and retries on a later pass. A node with `sync_join` set
 waits until its initial transfer completes.
 
-The shared file, memory and backups are readable by root only. Read-only
-clients get reason codes. Detailed diagnostics and historical log messages
-require the same permission as raw configurations.
+The shared file, the memory and the backups are readable by root only. What
+Kea says about a file may quote a secret, also one that was changed since
+and that no file has any more. So users with read access get the reasons
+without Kea's own words, and not the system log; that needs the permission
+that shows the files as they are.
 
-**Transport side effects.** With `ha-cluster` 2.0.0-r33 the receive
-handler invokes `reload_config` after a changed session. That can activate
-unrelated committed settings, including firewall edits. Avoid leaving
-such changes pending during synchronization. Selective reload needs
-the transport to identify the received paths and skip global reload
-when only `kea-pair` changed. Mixed sessions still need to process their
-other files.
+**Side effects of the transport.** Up to `ha-cluster` 2.0.0-r33 a node that
+receives a file runs `reload_config`. That applies every change in
+`/etc/config` that is not applied yet, also one that has nothing to do with
+Kea and one that was only typed with `uci set`; what a page of LuCI saved
+without applying is not touched. So no such change should be left on a node
+of a pair. The remedy belongs into `ha-cluster`, which has to tell the
+services about the received files only.
 
-**Taking the application off a node** (`apk del`) stops the service,
-reports departure to the partner and removes the local pair files. Only
-an unchanged group marked `managed_by=luci-app-kea` is removed. Review
-remaining groups manually. A service that was only stopped sends no
-departure, so the partner can show an earlier observation until the next
-change.
+**Taking the application off a node** (`apk del`) leaves the partner with a
+last word that says so (tried for ten seconds), takes the shared file out of
+every `sync_group` of `/etc/config/ha-cluster` and deletes the pair's two
+files. A group that was made for the file (`managed_by`, or the name `kea`
+of `0.17.0`) goes with it, one of somebody else stays: left in a group, the
+file would come back from the partner, with the secrets in it. Kea and its
+files stay. A service that was only stopped says nothing: the partner
+notices with the next change, which does not arrive.
 
 **What the partner is trusted with.** Everything: a node that passes files
 of `/etc/config` to this one can already change its firewall and its

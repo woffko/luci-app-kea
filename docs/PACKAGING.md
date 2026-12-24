@@ -3,7 +3,7 @@
 Audit date: 2026-11-11. Audited revision: `b6eedcf` (package version
 `0.1.0-r1`). The findings marked "fixed" below were resolved in `0.1.0-r2`
 (roadmap milestone M0) and re-checked with a real build and install. The
-current version is `0.17.0-r1`.
+current version is `0.17.1-r1`.
 
 ## References
 
@@ -58,7 +58,7 @@ time.
 ```text
 Package: luci-app-kea
 Submenu: 3. Applications
-Version: 0.17.0-r1
+Version: 0.17.1-r1
 Depends: +libc +luci-base +kea-uci +kea-lfc +ucode-mod-socket
 Section: luci
 Category: LuCI
@@ -184,8 +184,8 @@ to `/etc/config/ha-cluster` and has a running `ha-cluster` reload. That
 happens before the choice, since a node does not take a file it does not
 list itself; no Kea configuration is passed on until then. The secrets that
 Kea quotes in a message are masked before the message is passed on. `apk del`
-stops the service and runs `pair leave` from `prerm`. It removes only
-an unchanged, application-managed section and deletes
+stops the service and runs `pair leave` from `prerm`. It takes the
+shared file out of every section, removes the one it made and deletes
 `/etc/config/kea-pair` and `/etc/kea/pair`, while an upgrade of the package
 leaves them alone. `/lib/upgrade/keep.d/luci-app-kea` keeps `/etc/kea/pair`
 through an upgrade of the system. The shared file
@@ -208,9 +208,10 @@ router's DNS with it (CA-LUCIKEA-02). And `saveConfig` refuses include
 directives and run_script paths that would make Kea's check, which runs as
 root, report on other files.
 
-`getLeases` and `getLog`, added in `0.7.0`, are read-level as well. They
-return the addresses, MAC addresses and host names of DHCP clients, which
-LuCI read access already shows for dnsmasq and odhcpd on its status pages.
+`getLeases` and `getLog` were added in `0.7.0`, both read-level; `getLog` is
+write-level since `0.17.1`. They return the addresses, MAC addresses and
+host names of DHCP clients, which LuCI read access already shows for dnsmasq
+and odhcpd on its status pages.
 
 `0.13.0` added no method and changed no ACL. `getStatus` also says whether
 the run_script hook of Kea and the script of `kea-dnsmasq-hosts` are

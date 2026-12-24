@@ -1,6 +1,6 @@
 # Project Status
 
-Status date: 2026-12-23. Package version `0.17.0-r1`, alpha.
+Status date: 2026-12-24. Package version `0.17.1-r1`, alpha.
 
 This is a code-level inventory of what exists and what is missing. The work
 needed to close the gaps is ordered in [ROADMAP.md](ROADMAP.md). Packaging
@@ -263,6 +263,31 @@ the router and six browser tests. By hand on that machine:
   and not after "enable". The call of the application returned in 0.01
   seconds each time.
 
+`0.17.1-r1`, in its pull request, passed the 336 backend tests and nine
+browser tests on OpenWrt 25.12.6 under QEMU with Kea 3.0.4, and the 52
+cases of `test/run-pair-tests.sh` on two such machines with `ha-cluster`
+2.0.0-r33 and `owsync` 1.3.0-r8. By hand on such machines:
+
+- A running pair was upgraded from `0.17.0`, one node after the other: both
+  Kea servers kept their process, each node had one service of the pair
+  afterwards, and edits got to the other node in both directions with the
+  two versions side by side.
+- The second node was switched off 40 times, and the first one changed 6 to
+  12 seconds later. Each time the second one had the change when it was
+  back, and never answered with its former file, watched every 0.1 seconds.
+  With 17 machines on the host at once, Kea took 38 seconds to read its file
+  in one of them, longer than the node waits; it answered nobody meanwhile.
+  In two more cases in that minute an Apply on the first node got no answer
+  within 30 seconds. Twelve repeats with six machines took 0.3 seconds at
+  most.
+- Kea 3.0.4 stays in touch with a partner that sends another password for
+  high availability, or none, with its own listener.
+- A `dhcp-disable` with an origin of its own does not touch one of the
+  user, and a reload of Kea ends it; one without an origin outlives the
+  reload and loses its time limit.
+
+It is not on the owner's routers yet.
+
 The package file of `v0.17.0` was built by the release workflow from the
 tagged commit and passed the 286 backend tests and nine browser tests in
 that run, on OpenWrt 25.12.6 under QEMU with Kea 3.0.4. It holds the same
@@ -272,8 +297,8 @@ availability pair (OpenWrt 25.12.7, Kea 3.0.4 in hot standby), the standby
 first: Kea kept running through the upgrade and the pair stayed in hot
 standby. The pair was started there from the primary: a reservation that
 differed was the same on both within seconds, the primary served without a
-break, and both nodes say that the pair is identical. No edit was made and
-no router switched off there since.
+break, and both nodes say that the pair is identical. Two edits made there
+on the primary were on the standby after 4 and 7 seconds.
 
 `0.17.0-r1`, in its pull request, passed the 286 backend tests and nine
 browser tests on OpenWrt 25.12.6 under QEMU with Kea 3.0.4, and the 30
@@ -414,7 +439,7 @@ the `luci.kea.*` ucode modules:
 | `restoreBackup` | write | Validate a backup, back up the current file, replace it; returns the warnings as well |
 | `reserveLease` | write | Reserve the address of a lease for its client, through the checks of the import; returns the warnings of the file. Does not reload Kea |
 | `setService` | write | Enable or disable a Kea component in UCI |
-| `setInitAction` | write | `enable`, `disable`, `start`, `stop`, `restart`, `reload` for `/etc/init.d/kea`. A paired node may defer `reload` and return a reason before calling the script. After `start`, `restart`, `reload` and `stop` it sends the procd event `kea.service` with the action, whether the script succeeded or not. After `start`, `restart` and `reload` it runs `/etc/init.d/ha-cluster firewall` for an enabled `ha-cluster` that has Kea as its DHCP server, and the reply then has `cluster_firewall`, true when that command succeeded |
+| `setInitAction` | write | `enable`, `disable`, `start`, `stop`, `restart`, `reload` for `/etc/init.d/kea`. Where the partner cannot stand in for this node, `reload` does nothing and returns the `reason` unless `anyway` is true: the pages ask the user then. After `start`, `restart`, `reload` and `stop` it sends the procd event `kea.service` with the action, whether the script succeeded or not. After `start`, `restart` and `reload` it runs `/etc/init.d/ha-cluster firewall` for an enabled `ha-cluster` that has Kea as its DHCP server, and the reply then has `cluster_firewall`, true when that command succeeded |
 | `setPair` | write | `start` (the configuration of this node becomes that of the pair), `stop`, `retry`, `seen`; carried out by the service `kea-pair` |
 | `setConflictAction` | write | `start`, `restart`, `reload` and `enable` for `dnsmasq` and `odhcpd`; not `stop` or `disable` |
 | `importDnsmasqCommit` | write | Write the selected entries (or all ready ones) to `kea-dhcp4.conf` and `kea-dhcp6.conf` |
