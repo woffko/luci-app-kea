@@ -51,14 +51,12 @@ Menu location: **Services > Kea DHCP**.
   bring its firewall rules up to date when Kea takes a new configuration,
   so that the ports of the peer URLs stay open between the nodes.
 - **One configuration for the pair**: with `ha-cluster` on both routers of
-  a high availability pair, the whole Kea configuration is kept the same on
-  both. Choose on **Overview** the node whose configuration is right; from
-  then on a change applied on either node changes both, each checked by the
-  Kea of its own node and with a backup. Only the name of the server and
-  its own addresses stay different, and each node fills those in itself. A
-  router that was switched off takes the present configuration before it
-  answers clients. When the nodes differ, the pages of both say so in red,
-  with the reason.
+  a high availability pair, choose the source on **Overview**. Each node
+  keeps its own server name and local addresses. Each checks incoming
+  changes with Kea and backs up the file it replaces. The pages show the
+  last reported state of each node, pending changes and conflicts.
+  [How the pair works](docs/DESIGN.md#one-configuration-for-a-pair)
+  explains when a node waits or restores its previous file.
 - **Leases**: the DHCPv4 and DHCPv6 leases in use, with remaining time,
   read from the lease files of Kea; also on the Overview page and on the
   status overview of LuCI, where the leases of dnsmasq are shown otherwise,
@@ -290,6 +288,14 @@ where the feed scripts do not find it.
 - A LuCI login other than root needs the ACL groups `unauthenticated`,
   `luci-base` and `luci-app-kea` in `/etc/config/rpcd`. With
   `luci-app-kea` alone, LuCI says that the login session expired.
+  Read access shows the state of the pair and the reasons for any
+  differences. The system log and detailed diagnostics require write
+  access because older messages can quote credentials.
+- Upgrade both nodes together. Before downgrading, end the pair on
+  **Overview** and check both nodes. After removal, check any custom
+  `ha-cluster` groups that still list `kea-pair`. The package leaves
+  operator groups and groups from older versions without an ownership
+  marker in place.
 
 ## Documentation
 

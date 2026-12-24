@@ -172,20 +172,20 @@ database connections); the write-level `getConfigRaw` returns them as they
 are, for the pages that edit the files. Before, `getConfig` returned them
 to every reader, which an external audit found (CA-LUCIKEA-01).
 
-`0.17.0` added `getPair` to the read group and `setPair` to the write
-group. `getPair` says how far the nodes of a high availability pair are the
-same: names of nodes and files, times, and the reason a node gives for not
-taking a file, which may hold a line of Kea's own output; nothing else of
-the configuration. `setPair` passes a wish of the user on to the service
-(make this node's configuration that of the pair, try again, the notes were
-read). The package now has a service, `/etc/init.d/kea-pair`, which runs as
+`getPair` returns the state of a pair and structured reasons for a
+difference. Only the write group has `getPairDetails` and `getLog`.
+`setPair` also requires write access. Acknowledgements include the most
+recent conflict shown for each node.
+
+The package now has a service, `/etc/init.d/kea-pair`, which runs as
 root on the nodes of an `ha-cluster` and does nothing until a user makes
 the nodes a pair. On such a node it adds one section, `sync_group 'kea'`,
 to `/etc/config/ha-cluster` and has a running `ha-cluster` reload. That
 happens before the choice, since a node does not take a file it does not
 list itself; no Kea configuration is passed on until then. The secrets that
 Kea quotes in a message are masked before the message is passed on. `apk del`
-runs `pair leave` from `prerm`: it takes the section out and deletes
+stops the service and runs `pair leave` from `prerm`. It removes only
+an unchanged, application-managed section and deletes
 `/etc/config/kea-pair` and `/etc/kea/pair`, while an upgrade of the package
 leaves them alone. `/lib/upgrade/keep.d/luci-app-kea` keeps `/etc/kea/pair`
 through an upgrade of the system. The shared file
