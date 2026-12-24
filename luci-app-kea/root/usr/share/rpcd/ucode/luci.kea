@@ -121,13 +121,21 @@ const methods = {
 		}
 	},
 
+	// Only callers allowed to read raw configuration may see older
+	// validator messages and the system log.
+	getPairDetails: {
+		call: function() {
+			return { pair: pairing.report(node.env(ctx), true) };
+		}
+	},
+
 	// "start", "stop", "retry" or "seen": see pairing.request(). The service
 	// does it; it is started in the background, since that may have
 	// ha-cluster reload, which takes longer than a page should wait.
 	setPair: {
-		args: { action: 'action' },
+		args: { action: 'action', seen: '' },
 		call: function(request) {
-			let reply = node.ask(ctx, request.args.action);
+			let reply = node.ask(ctx, request.args.action, request.args.seen);
 
 			if (reply.result)
 				system('/etc/init.d/kea-pair start </dev/null >/dev/null 2>&1 &');
@@ -191,6 +199,13 @@ const methods = {
 	setInitAction: {
 		args: { action: 'action' },
 		call: function(request) {
+			if (request.args.action == 'reload') {
+				let reason = pairing.apply_objection(node.env(ctx));
+
+				if (reason)
+					return { result: false, error: 'reload deferred', reason };
+			}
+
 			return service.init_action(ctx, request.args.action);
 		}
 	},

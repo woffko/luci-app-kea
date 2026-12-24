@@ -89,6 +89,23 @@ test('a section that has the name for something else stays what it is', () => {
 	ok(!node.delist(ctx));
 });
 
+test('removal preserves operator groups, including a disabled or modified group', () => {
+	for (let extra in [ '', "\toption enabled '0'\n", "\toption managed_by 'luci-app-kea'\n\toption enabled '1'\n\toption custom '1'\n" ]) {
+		let ctx = with_cluster(PEER + GROUP + "config sync_group 'mine'\n\tlist config_files 'kea-pair'\n" + extra);
+
+		ok(!node.delist(ctx));
+		equal(groups(ctx), [ 'dhcp', 'mine' ]);
+	}
+});
+
+test('virtual addresses never count as local regardless of the address source', () => {
+	let ctx = with_cluster(PEER + "config vip\n\toption address '10.0.0.1/24'\n\toption address6 'fd00:1:0::1/60'\n");
+
+	fs.writefile(ctx.uci_dir + '/network', "config interface 'lan'\n\toption proto 'static'\n" +
+		"\toption device 'br-lan'\n\toption ipaddr '10.0.0.1/24'\n");
+	equal(node.env(ctx).own().addresses, []);
+});
+
 test('a cluster that was stopped is not taken for a running one', () => {
 	let ctx = with_cluster(PEER + GROUP);
 

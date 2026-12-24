@@ -68,7 +68,7 @@ return baseclass.extend({
 						button.disabled = true;
 					});
 
-					return backend.setPair(action).then(function(reply) {
+					return backend.setPair(action, state.lost).then(function(reply) {
 						if (!reply.result) {
 							backend.notify(pair.refusal(state, reply), "danger");
 							shown = null;

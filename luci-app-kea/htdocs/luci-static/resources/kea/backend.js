@@ -88,6 +88,12 @@ var callDaemonState = rpc.declare({
 	expect: { daemons: {} }
 });
 
+var callGetPairDetails = rpc.declare({
+	object: "luci.kea",
+	method: "getPairDetails",
+	expect: { pair: {} }
+});
+
 var callGetPair = rpc.declare({
 	object: "luci.kea",
 	method: "getPair",
@@ -97,7 +103,7 @@ var callGetPair = rpc.declare({
 var callSetPair = rpc.declare({
 	object: "luci.kea",
 	method: "setPair",
-	params: [ "action" ],
+	params: [ "action", "seen" ],
 	expect: { "": {} }
 });
 
@@ -360,8 +366,10 @@ return baseclass.extend({
 	 * and where each daemon is configured to write its log, as "outputs".
 	 */
 	getLog: function(lines) {
-		return L.resolveDefault(callLog(lines), {}).then(function(result) {
+		return callLog(lines).then(function(result) {
 			return { lines: result.lines || [], outputs: result.outputs || {} };
+		}).catch(function() {
+			return { unavailable: true };
 		});
 	},
 
@@ -380,12 +388,20 @@ return baseclass.extend({
 
 	/* The nodes of a high availability pair; kea.pair puts it in words. */
 	getPair: function() {
-		return L.resolveDefault(callGetPair(), {});
+		return callGetPairDetails().catch(function() {
+			return L.resolveDefault(callGetPair(), {});
+		});
 	},
 
 	/* "start", "stop", "retry" or "seen", see setPair in the backend. */
-	setPair: function(action) {
-		return L.resolveDefault(callSetPair(action), {});
+	setPair: function(action, lost) {
+		var seen = Object.create(null);
+
+		(lost || []).forEach(function(entry) {
+			seen[entry.node] = Math.max(seen[entry.node] || 0, entry.at);
+		});
+
+		return L.resolveDefault(callSetPair(action, action === "seen" ? JSON.stringify(seen) : ""), {});
 	},
 
 	describeDaemon: describeDaemon,
@@ -626,7 +642,9 @@ return baseclass.extend({
 
 			return callInitAction("reload").then(function(result) {
 				if (!result || !result.result) {
-					notify(daemon + ": " + _("configuration saved, but the reload failed."), "danger");
+					notify(daemon + ": " + (result && result.reason ?
+						_("Configuration saved. Reload postponed because the HA partner cannot be confirmed ready. Check both servers and apply again.") :
+						_("configuration saved, but the reload failed.")), "danger");
 					return false;
 				}
 

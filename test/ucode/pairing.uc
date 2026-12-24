@@ -157,6 +157,9 @@ function make(id, name) {
 			push(node.commands, command.command);
 			push(node.orders, command);
 
+			if (command.command == 'config-get')
+				return { result: 0, arguments: json(node.seen) };
+
 			if (command.command != 'config-reload')
 				return { result: 0 };
 
@@ -239,7 +242,7 @@ function rounds(one, two, times) {
 }
 
 function verdict(node) {
-	return pairing.report(node.env);
+	return pairing.report(node.env, true);
 }
 
 function codes(found) {
@@ -496,6 +499,7 @@ test('a node that was away asks its partner before it serves', () => {
 
 	two.memory = pairing.load_memory(two.ctx);
 	two.up = two.starting = true;
+	two.passes = () => { two.starting = lease_of(two) != 200; };
 	two.commands = [];
 	two.env.push = () => {
 		carry(one, two);
@@ -959,7 +963,7 @@ test('waiting for the partner at the start goes by time and not by the clock', (
 
 test('a server that was told to wait is let go, also when the service ends meanwhile', () => {
 	let nodes = joined(), two = nodes[1];
-	let held = fs.dirname(two.ctx.lock_file) + '/pair-held';
+	let held = fs.dirname(two.ctx.lock_file) + '/pair-held-dhcp4';
 	let sections = two.env.sections;
 
 	two.commands = [];
@@ -1021,6 +1025,7 @@ test('daemons switched on and off on both nodes apart: the replaced choice is to
 	rounds(one, two, 4);
 	equal(one.services, two.services);
 	equal(one.services.dhcp6, false);
+	equal(verdict(two).lost[0].services, { dhcp6: true, ctrl_agent: false, dhcp_ddns: false });
 	equal(map(verdict(two).lost, entry => [ entry.node, entry.item, entry.backup ]), [ [ 'one', 'services', '' ] ]);
 });
 
@@ -1062,6 +1067,10 @@ test('taking one file does not apply a saved change of another daemon', () => {
 	equal([ two.reloads, lease_of(one) ], [ before, 100 ]);
 	ok('two:dhcp6:unapplied:wait' in codes(verdict(one)), join(' ', codes(verdict(one))));
 
+	two.mute = true;
+	rounds(one, two, 2);
+	equal(two.reloads, before, 'a silent control socket cannot release another pending file');
+	two.mute = false;
 	apply(two);
 	rounds(one, two, 4);
 	equal(json(fs.readfile(config.path(two.ctx, 'dhcp6'))).Dhcp6['valid-lifetime'], 2);
@@ -1207,13 +1216,13 @@ test('an edit a node went back to is not told as replaced', () => {
 	equal([ codes(verdict(two)), verdict(two).lost ], [ [ 'one:dhcp4:does-not-run:bad' ], [] ]);
 });
 
-test('a control socket that was silent before does not make a version bad', () => {
+test('a silent DHCP socket cannot confirm the availability of the partner', () => {
 	let nodes = joined(), one = nodes[0], two = nodes[1];
 
 	two.mute = true;
 	send(one, two, 200);
 	rounds(one, two, 2);
-	equal([ lease_of(two), codes(verdict(one)) ], [ 200, [ 'two:dhcp4:no-answer:bad' ] ]);
+	equal([ lease_of(two), codes(verdict(one)) ], [ 100, [ 'two:dhcp4:partner-away:wait' ] ]);
 	two.mute = false;
 	rounds(one, two, 2);
 	equal(verdict(one).level, 'ok');
@@ -1271,6 +1280,269 @@ test('a node that is taken out of the pair says so', () => {
 	two.memory = pairing.load_memory(two.ctx);
 	rounds(one, two, 3);
 	equal(verdict(one).level, 'ok');
+});
+
+test('a trial requires a writable journal before replacing the file', () => {
+	let nodes = joined(), one = nodes[0], two = nodes[1];
+	let before = two.reloads;
+
+	send(one, two, 222);
+	fs.mkdir(pairing.memory_file(two.ctx) + '.new');
+	step(two);
+	equal([ lease_of(two), two.reloads, two.memory.trial ], [ 100, before, null ]);
+});
+
+test('a server stuck in waiting after a reload rolls back', () => {
+	let nodes = joined(), one = nodes[0], two = nodes[1];
+	let reload = two.env.reload;
+
+	two.env.reload = () => {
+		reload();
+		two.starting = lease_of(two) == 222;
+	};
+	send(one, two, 222);
+	step(two);
+	equal([ lease_of(two), two.memory.words.dhcp4.code ], [ 100, 'does-not-run' ]);
+});
+
+test('a same-size in-place repair supersedes an interrupted trial', () => {
+	let nodes = joined(), one = nodes[0], two = nodes[1];
+	let sleep = two.env.sleep;
+
+	two.crashes = 222;
+	send(one, two, 222);
+	two.env.sleep = () => die('killed');
+
+	try {
+		step(two);
+	}
+	catch (e) {
+	}
+
+	two.env.sleep = sleep;
+	two.memory = pairing.load_memory(two.ctx);
+	ok(two.memory.trial?.backup);
+
+	let stamp = fs.stat(two.file).mtime;
+	let sig = config.stat_revision(two.file);
+
+	fs.writefile(two.file, replace(fs.readfile(two.file), '222', '333'));
+	system(`touch -d @${stamp} ${two.file}`);
+	equal(config.stat_revision(two.file), sig);
+	step(two);
+	equal(lease_of(two), 333);
+});
+
+test('a failed restore is visible and retried after a restart', () => {
+	let nodes = joined(), one = nodes[0], two = nodes[1];
+
+	two.crashes = 222;
+	send(one, two, 222);
+	two.passes = () => { two.refuses = 100; };
+	step(two);
+	equal([ lease_of(two), two.memory.words.dhcp4.code ], [ 222, 'rollback-failed' ]);
+	two.memory = pairing.load_memory(two.ctx);
+	ok(two.memory.trial?.failure);
+	two.refuses = null;
+	two.passes = null;
+	step(two);
+	equal([ lease_of(two), two.memory.trial, two.up ], [ 100, null, true ]);
+});
+
+test('a same-second save requires proof after a restart or loss of the live hash', () => {
+	for (let cold in [ true, false ]) {
+		let nodes = joined(), one = nodes[0], two = nodes[1];
+
+		one.asked = null;
+		one.read();
+		fs.writefile(one.file, kea_file(one, 222));
+		system('touch -d @' + now + ' ' + one.file);
+
+		if (cold)
+			one.memory = pairing.load_memory(one.ctx);
+		else
+			one.hashes = false;
+
+		rounds(one, two, 3);
+		equal([ lease_of(two), codes(verdict(two)) ], [ 100, [ 'one:dhcp4:not-applied:wait' ] ]);
+		apply(one);
+		rounds(one, two, 3);
+		equal(lease_of(two), 222);
+	}
+});
+
+test('a different live hash cannot confirm a later save in the same second', () => {
+	let nodes = joined(), one = nodes[0], two = nodes[1];
+
+	edit(one, kea_file(one, 111));
+	one.read();
+	one.asked = null;
+	fs.writefile(one.file, kea_file(one, 222));
+	system('touch -d @' + now + ' ' + one.file);
+	rounds(one, two, 3);
+	equal([ lease_of(two), codes(verdict(two)) ], [ 100, [ 'one:dhcp4:not-applied:wait' ] ]);
+});
+
+test('readiness follows a running daemon even when its file is unchanged', () => {
+	let nodes = joined(), one = nodes[0], two = nodes[1];
+	let status = one.env.status;
+
+	one.deaf = 'failed';
+	rounds(one, two, 2);
+	equal(codes(verdict(two)), [ 'one:dhcp4:sockets:bad' ]);
+	one.deaf = null;
+	one.env.status = name => ({ ...status(name), serving: false });
+	rounds(one, two, 2);
+	equal(codes(verdict(two)), [ 'one:dhcp4:disabled:bad' ]);
+	one.env.status = status;
+	rounds(one, two, 2);
+	equal(verdict(two).level, 'ok');
+	one.mute = true;
+	step(one);
+	now += 31;
+	rounds(one, two, 2);
+	equal(codes(verdict(two)), [ 'one:dhcp4:no-answer:bad' ]);
+});
+
+test('unknown socket history cannot authorize a new version', () => {
+	let nodes = joined(), one = nodes[0], two = nodes[1];
+
+	one.memory = pairing.load_memory(one.ctx);
+	one.deaf = 'failed';
+	send(one, two, 222);
+	rounds(one, two, 2);
+	equal(lease_of(two), 100);
+});
+
+test('release is scoped to the held families and a failure does not starve IPv6', () => {
+	let nodes = joined(), two = nodes[1];
+	let called = [];
+
+	two.installed = two.running = [ 'dhcp6' ];
+	two.env.command = (name, order) => {
+		push(called, [ name, order.command, order.arguments?.['origin-id'] ]);
+		return { result: name == 'dhcp4' && order.command == 'dhcp-enable' ? 1 : 0 };
+	};
+	pairing.return_to_pair(two.env, two.memory);
+	equal(slice(called, -2), [ [ 'dhcp4', 'dhcp-enable', pairing.HOLD_ORIGIN ],
+		[ 'dhcp6', 'dhcp-enable', pairing.HOLD_ORIGIN ] ]);
+	equal(called[0], [ 'dhcp4', 'dhcp-disable', pairing.HOLD_ORIGIN ]);
+	called = [];
+	ok(!pairing.release(two.env));
+	equal(called, [ [ 'dhcp4', 'dhcp-enable', pairing.HOLD_ORIGIN ] ]);
+});
+
+test('a heartbeat change cannot bypass maintenance and service switches wait too', () => {
+	let nodes = joined(), one = nodes[0], two = nodes[1];
+	let file = json(kea_file(one, 222));
+	let before = two.reloads;
+
+	file.Dhcp4['hooks-libraries'][0].parameters['high-availability'][0]['heartbeat-delay'] = 9999;
+	edit(one, jsonc.stringify(file));
+	apply(one);
+	step(one);
+	carry(one, two);
+	one.local = 'in-maintenance';
+	two.local = 'partner-in-maintenance';
+	step(two);
+	equal([ two.reloads, lease_of(two), pairing.apply_objection(two.env) ], [ before, 100, 'partner-away' ]);
+	two.local = 'in-maintenance';
+	one.installed = two.installed = [ 'dhcp6' ];
+	one.services = { ...one.services, dhcp6: true };
+	rounds(one, two, 2);
+	equal([ two.reloads, two.services.dhcp6, pairing.apply_objection(two.env) ], [ before, false, 'maintenance' ]);
+});
+
+test('a lost baseline with a newer version on each side requires a deliberate choice', () => {
+	let nodes = joined(), one = nodes[0], two = nodes[1];
+
+	send(one, two, 222);
+	edit(two, kea_file(two, 333));
+	apply(two);
+	fs.unlink(pairing.memory_file(two.ctx));
+	two.memory = pairing.load_memory(two.ctx);
+	rounds(one, two, 3);
+	equal([ lease_of(one), lease_of(two), codes(verdict(one)) ], [ 222, 333, [ 'two:dhcp4:base-lost:bad' ] ]);
+	two.memory = pairing.load_memory(two.ctx);
+	step(two);
+	equal(lease_of(two), 333);
+	pairing.request(two.ctx, 'stop');
+	rounds(two, one, 2);
+	pairing.request(two.ctx, 'start');
+	rounds(two, one, 3);
+	equal([ lease_of(one), lease_of(two) ], [ 333, 333 ]);
+});
+
+test('six unread conflicts keep their backups and an earlier acknowledgement has a limit', () => {
+	let nodes = joined(), one = nodes[0], two = nodes[1];
+
+	for (let i = 0; i < 6; i++) {
+		edit(one, kea_file(one, 210 + i));
+		apply(one);
+		step(one);
+		edit(two, kea_file(two, 310 + i));
+		apply(two);
+		step(two);
+		rounds(one, two, 3);
+	}
+
+	let lost = verdict(two).lost;
+
+	equal(length(lost), 6);
+
+	for (let entry in lost)
+		ok(fs.access(one.ctx.backup_dir + '/kea-dhcp4.' + entry.backup + '.conf'));
+
+	pairing.request(two.ctx, 'seen', slice(lost, 1));
+	rounds(two, one, 3);
+	equal(verdict(one).lost, [ lost[0] ]);
+});
+
+test('a disappearing address is not a new edit to distribute', () => {
+	let nodes = joined(), one = nodes[0], two = nodes[1];
+	let current = one.memory.state.items.dhcp4.version;
+	let own = one.env.own;
+
+	one.env.own = () => ({ name: 'one', addresses: [] });
+	rounds(one, two, 2);
+	equal([ one.memory.state.items.dhcp4.version, codes(verdict(two)) ],
+		[ current, [ 'one:dhcp4:address-changed:bad' ] ]);
+	one.env.own = own;
+	rounds(one, two, 2);
+	equal(verdict(two).level, 'ok');
+});
+
+test('a delivery while dating the shared file survives the local write', () => {
+	let nodes = joined(), one = nodes[0], two = nodes[1];
+	let date = two.env.date;
+	let arrived = false;
+
+	edit(one, kea_file(one, 207));
+	apply(one);
+	step(one);
+	two.clock = -1000;
+	two.env.date = (file, stamp) => {
+		carry(one, two);
+		arrived = true;
+		return date(file, stamp);
+	};
+	system('touch -d @' + now + ' ' + pairing.shared_file(two.ctx));
+	pairing.request(two.ctx, 'retry');
+	ok(!step(two).settled);
+	ok(arrived);
+	equal(pair.decode(two.env.sections()).state.items.dhcp4.version, one.memory.state.items.dhcp4.version);
+});
+
+test('read-only reports omit diagnostic text from older peers', () => {
+	let nodes = joined(), one = nodes[0], two = nodes[1];
+	let state = one.memory.state;
+
+	state.nodes.two.seq++;
+	state.nodes.two.items.dhcp4 = { version: state.items.dhcp4.version, state: 'failed',
+		code: 'not-loaded', detail: 'previous credential' };
+	fs.writefile(pairing.shared_file(one.ctx), pair.encode(state));
+	equal(verdict(one).problems[0].detail, 'previous credential');
+	equal(index(sprintf('%J', pairing.report(one.env)), 'previous credential'), -1);
 });
 
 rm_rf(root);

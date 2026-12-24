@@ -110,7 +110,7 @@ function object(value) {
 //   silent, down: { ITEM: }   since when it does not answer or is gone
 // }
 
-const PASSING = { checked: {}, pressed: {}, loaded: {}, heard: {}, silent: {}, down: {} };
+const PASSING = { returning: false, pending: false, checked: {}, pressed: {}, loaded: {}, heard: {}, silent: {}, down: {} };
 
 function item_text(name, item) {
 	return name == pair.SERVICES ? item.content : pair.comparable(name, jsonc.parse(item.content).config);
@@ -133,6 +133,7 @@ function read_memory(ctx) {
 	return {
 		state: { ...state, items: object(state.items), nodes: object(state.nodes) },
 		known: object(read.known),
+		uncertain: object(read.uncertain),
 		refused: object(read.refused),
 		words: object(read.words),
 		lost: type(read.lost) == 'array' ? read.lost : [],
@@ -183,13 +184,24 @@ function save_memory(ctx, memory) {
 // Leave a word for the service. "start" makes the configuration of this
 // node that of the pair, "stop" ends it for all nodes, "retry" takes up
 // again what was refused, "seen" puts the notes on replaced edits away.
-export function request(ctx, action) {
+export function request(ctx, action, displayed) {
 	if (!(action in ACTIONS))
 		return { result: false, error: 'invalid action' };
 
 	config.mkdir_p(fs.dirname(ctx.lock_file), 0o700);
 
-	return config.write_private(request_file(ctx, action), '') ?
+	let content = '';
+
+	if (action == 'seen') {
+		let marks = {};
+
+		for (let entry in (displayed ?? pair.verdict(read_memory(ctx).state, 0).lost))
+			marks[entry.node] = max(marks[entry.node] ?? 0, +entry.at || 0);
+
+		content = sprintf('%J', marks);
+	}
+
+	return config.write_private(request_file(ctx, action), content) ?
 		{ result: true } : { result: false, error: 'cannot leave the request' };
 };
 
@@ -209,11 +221,20 @@ function local(env, name, own) {
 	}
 
 	let file = config.path(env.ctx, name);
-	let sig = config.revision(file);
-	let content = sig != '' ? fs.readfile(file) : null;
+	let stamp = config.stat_revision(file);
 
-	if (content == null)
+	if (!stamp)
 		return { exists: false };
+
+	let content = fs.readfile(file);
+	let last = env.files?.[name];
+	let sig = last && last.stamp == stamp && last.raw == content ? last.sig : config.revision(file);
+
+	if (!sig || content == null || (last?.sig != sig && content != fs.readfile(file)))
+		return { exists: true, code: 'busy' };
+
+	env.files ??= {};
+	env.files[name] = { stamp, raw: content, sig };
 
 	let found = { exists: true, mtime: fs.stat(file)?.mtime ?? 0, sig, raw: content };
 	let part = pair.share(name, content, own);
@@ -259,7 +280,7 @@ function remember(item, comparable, ha) {
 }
 
 // The first line that says something in what Kea said, without the secrets
-// it quotes: it goes to the partner and to everybody who may see the pages.
+// it quotes. Only administrators receive the text in a report.
 // "content" is the configuration it is about, when no file has it.
 function reason(ctx, output, content) {
 	for (let line in split(text(output), '\n'))
@@ -270,6 +291,35 @@ function reason(ctx, output, content) {
 }
 
 // ---- the daemons -----------------------------------------------------------------
+
+// Kea adds defaults to config-get. Check all explicit settings and
+// require arrays to match in full. An inconclusive reply leaves the
+// edit pending instead of treating an unrelated reload as proof.
+function matches_live(expected, live) {
+	if (type(expected) != type(live))
+		return false;
+
+	if (type(expected) == 'array') {
+		if (length(expected) != length(live))
+			return false;
+
+		for (let i = 0; i < length(expected); i++)
+			if (!matches_live(expected[i], live[i]))
+				return false;
+
+		return true;
+	}
+
+	if (type(expected) == 'object') {
+		for (let key, value in expected)
+			if (!(key in live) || !matches_live(value, live[key]))
+				return false;
+
+		return true;
+	}
+
+	return expected === live;
+}
 
 // Whether a daemon has read its file as it is now, by the times. "here" is
 // the file, with its revision, time and comparable text.
@@ -282,7 +332,7 @@ function reason(ctx, output, content) {
 function read_since(env, memory, name, here, status) {
 	let asked = env.asked(name);
 
-	if (asked && asked.sig == here.sig && status.reload <= asked.ago)
+	if (asked?.sig && asked.sig == here.sig && status.reload <= asked.ago)
 		return true;
 
 	let read_at = env.now() - status.reload;
@@ -298,7 +348,19 @@ function read_since(env, memory, name, here, status) {
 	    !(last?.at >= asked.at))
 		return false;
 
-	return (last?.hash ?? '') == '' || env.hash(name) != last.hash;
+	// No previous observation (including after a service restart), or
+	// no answer from config-hash-get, is not evidence of a reload.
+	if (!last?.hash)
+		return false;
+
+	let current = env.hash(name);
+
+	if (!current || current == last.hash || !here.parsed)
+		return false;
+
+	let live = env.command(name, { command: 'config-get' });
+
+	return live?.result === 0 && matches_live(here.parsed, live.arguments);
 }
 
 // The same, also for a file that was changed and changed back: Kea has not
@@ -373,7 +435,7 @@ function activity(env, memory, name, here) {
 	if (!status.reachable) {
 		// Without a control socket nobody can ask it.
 		if (status.reason in [ 'no-control-socket', 'no-socket-module' ])
-			return { state: 'runs' };
+			return name in DHCP ? { state: 'failed', code: 'no-answer' } : { state: 'runs' };
 
 		memory.silent[name] ??= env.mono();
 
@@ -382,7 +444,7 @@ function activity(env, memory, name, here) {
 
 	delete memory.silent[name];
 
-	if (!has_read(env, memory, name, here, status))
+	if (memory.loaded[name]?.sig != here.sig && !has_read(env, memory, name, here, status))
 		return unread(env, memory, name, here);
 
 	note_loaded(env, memory, name, here);
@@ -397,6 +459,9 @@ function activity(env, memory, name, here) {
 		if (!(relation.local.state in SETTLED))
 			return { state: 'starting', errors };
 
+	if (name in DHCP && status.serving === false && !(memory.returning && status.pair_hold))
+		return { state: 'failed', code: 'disabled', errors };
+
 	// Kea tries again to open a socket, as often as its file says.
 	if (length(errors))
 		return { state: 'starting', ...deaf };
@@ -406,7 +471,17 @@ function activity(env, memory, name, here) {
 
 // The errors of "now" that were not there before.
 function added(now, before) {
-	return filter(now ?? [], error => !(error in (before ?? [])));
+	let remaining = slice(before ?? []);
+
+	return filter(now ?? [], error => {
+		let at = index(remaining, error);
+
+		if (at < 0)
+			return true;
+
+		splice(remaining, at, 1);
+		return false;
+	});
 }
 
 function note_sockets(memory, name, version, errors) {
@@ -431,7 +506,7 @@ function word_of(memory, name, version, found) {
 		note_sockets(memory, name, version, found.errors);
 
 	if (found.code == 'sockets')
-		word.old = memory.heard[name].before == null || !length(added(found.errors, memory.heard[name].before));
+		word.old = memory.heard[name].before != null && !length(added(found.errors, memory.heard[name].before));
 
 	return word;
 }
@@ -439,19 +514,33 @@ function word_of(memory, name, version, found) {
 // Whether this node has to go on serving because the partner cannot stand
 // in for it.
 function alone(status) {
-	for (let relation in (status.reachable ? status.ha : [])) {
-		if (relation.mode == 'passive-backup' || !(relation.local.state in SETTLED))
-			continue;
+	if (!status.reachable)
+		return true;
 
-		if (!relation.remote.in_touch || relation.remote.interrupted || !(relation.remote.state in STANDS_IN))
+	for (let relation in (status.ha ?? []))
+		if (relation.mode == 'passive-backup' || !(relation.local.state in SETTLED) ||
+		    !relation.remote.in_touch || relation.remote.interrupted || !(relation.remote.state in STANDS_IN))
 			return true;
-	}
 
 	return false;
 }
 
+// Changing an endpoint can itself break HA communication. Only attempt
+// repair when the old connection is actually down, never in maintenance.
+function reconnecting(status) {
+	if (!status.reachable || length(status.ha ?? []) != 1)
+		return false;
+
+	let relation = status.ha[0];
+
+	return relation.mode in [ 'hot-standby', 'load-balancing' ] &&
+		relation.local.state in STANDS_IN && relation.local.state != 'partner-in-maintenance' &&
+		(!relation.remote.in_touch || relation.remote.interrupted) &&
+		(relation.remote.state in [ '', 'unavailable', 'unknown' ] || relation.remote.state in STANDS_IN);
+}
+
 function in_maintenance(status) {
-	return length(filter(status.reachable ? status.ha : [], relation => relation.local.state == 'in-maintenance')) > 0;
+	return length(filter(status.reachable ? (status.ha ?? []) : [], relation => relation.local.state == 'in-maintenance')) > 0;
 }
 
 // Whether a server and its partner reach each other.
@@ -472,7 +561,8 @@ function runs_elsewhere(state, me, name, version) {
 		let said = word.items[name];
 
 		if (node != me && said?.version == version &&
-		    (said.state in pair.IN_FORCE || (said.code == 'sockets' && said.old)))
+		    (said.state == 'runs' || (!(name in DHCP) && said.state in pair.IN_FORCE) ||
+		     (said.code == 'sockets' && said.old)))
 			return true;
 	}
 
@@ -490,12 +580,30 @@ function held_back(env, memory, name, own, words) {
 		let here = local(env, other, own);
 		let status = here.exists ? env.status(other) : {};
 
-		if (!status.reachable || has_read(env, memory, other, here, status))
+		if (!here.exists || (status.reachable && has_read(env, memory, other, here, status)))
 			continue;
 
 		if (here.code || here.text != memory.known[other]?.text ||
 		    (words[other] ?? memory.words[other])?.state == 'written')
 			return other;
+	}
+
+	return null;
+}
+
+// A service switch or a change to any one file can reload every daemon.
+function reload_objection(env, except) {
+	for (let name in DHCP) {
+		if (name == except || !env.daemon(name).running)
+			continue;
+
+		let status = env.status(name);
+
+		if (in_maintenance(status))
+			return 'maintenance';
+
+		if (alone(status))
+			return 'partner-away';
 	}
 
 	return null;
@@ -532,7 +640,7 @@ function meets_partner(env, name) {
 	for (let waited = 0; waited < COME_UP; waited++) {
 		let status = env.status(name);
 
-		if (!status.reachable || in_contact(status))
+		if (status.reachable && in_contact(status))
 			return true;
 
 		env.sleep(1000);
@@ -553,9 +661,13 @@ function refuse(memory, name, item, code, detail) {
 
 // The note on an edit of this node that does not count, or null. "edit" is
 // the version the node had, or its edit.
-function replaced(env, me, name, item, edit, backup) {
-	return edit && edit.author == me && !pair.follows(item, edit.version) ?
-		{ item: name, time: edit.time, by: item.author, backup, at: max(env.now(), item.time) } : null;
+function replaced(env, memory, me, name, item, edit, backup) {
+	if (!edit || edit.author != me || pair.follows(item, edit.version))
+		return null;
+
+	let at = max(env.now(), item.time, pair.seen(memory.state, me) + 1, (memory.lost[0]?.at ?? 0) + 1);
+
+	return { item: name, time: edit.time, by: item.author, backup, at };
 }
 
 function take_services(env, memory, me, name, item, own, edit, words) {
@@ -585,6 +697,11 @@ function take_services(env, memory, me, name, item, own, edit, words) {
 	if (other)
 		return { version: item.version, state: 'waits', code: 'unapplied', detail: config.CONFIGS[other].binary };
 
+	let objection = kea_runs ? reload_objection(env, null) : null;
+
+	if (objection)
+		return { version: item.version, state: 'waits', code: objection };
+
 	for (let daemon in differ)
 		if (!env.set_service(daemon, wanted[daemon]))
 			return refuse(memory, name, item, 'not-written');
@@ -592,90 +709,122 @@ function take_services(env, memory, me, name, item, own, edit, words) {
 	if (kea_runs)
 		env.reload();
 
-	let note = replaced(env, me, name, item, edit, '');
+	let note = replaced(env, memory, me, name, item, edit, '');
 
 	if (note)
-		unshift(memory.lost, note);
+		unshift(memory.lost, { ...note, services: now });
 
 	memory.known[name] = remember(item, item.content, false);
 
 	return { version: item.version, state: 'runs' };
 }
 
-// See whether Kea runs with the version of memory.trial, whose file is in
-// place, and go back to the former file when it does not. Returns the word
-// of the node on it.
-//
-// memory.trial is { name, version, author, backup, written, former, errors,
-// silent, dead, contact, lost }: the backup to go back to, the revision of
-// the file, the version known before, how the daemon was with that, whether
-// it should reach its partner, and the note on an edit that was replaced.
-function try_out(env, memory) {
-	let ctx = env.ctx;
+// A rollback is also a replacement. Remember its target inode before
+// rename so a restart between restoring the file and reloading Kea can
+// complete the same operation.
+function roll_back(env, memory) {
 	let trial = memory.trial;
 	let name = trial.name;
-	let file = config.path(ctx, name);
-	let here = { sig: trial.written, mtime: fs.stat(file)?.mtime ?? 0, text: memory.known[name]?.text };
-	let found = come_up(env, memory, name, here, trial.errors);
-	let fresh = added(found.errors, trial.errors);
-	let code = 'does-not-run';
-	let worse = found.code == 'sockets' ? length(fresh) > 0 :
-		(found.code == 'no-answer' ? !trial.silent : found.state in [ 'failed', 'written' ]);
+	let file = config.path(env.ctx, name);
+	let current = config.revision(file);
 
-	if (!worse && trial.contact && found.state in [ 'runs', 'starting' ] && !meets_partner(env, name)) {
-		worse = true;
-		code = 'no-contact';
+	if (current != null && current != trial.written && current != trial.restoring) {
+		// A separate edit superseded the trial. Never restore over it.
+		memory.trial = null;
+		return { version: trial.version, state: 'waits', code: 'busy' };
 	}
 
-	memory.trial = null;
+	if (current == null || current == trial.written) {
+		let restored = current != null && config.restore(env.ctx, name, trial.backup, trial.written, (id, sig) => {
+			trial.restoring = sig;
+			return save_memory(env.ctx, memory);
+		});
 
-	// Back to what this node ran with, unless somebody changed the file
-	// meanwhile: that is an edit then, and the next look takes care of it.
-	let back = worse && trial.backup != '' && !trial.dead ?
-		config.locked(ctx, () => config.revision(file) == trial.written ?
-			config.restore(ctx, name, trial.backup) : { result: false }) : null;
-
-	if (!back?.result) {
-		if (trial.lost)
-			unshift(memory.lost, trial.lost);
-
-		return word_of(memory, name, trial.version, found);
+		if (!restored?.result)
+			return { version: trial.version, state: 'failed', code: 'rollback-failed' };
 	}
-
-	env.log(`${name}: did not come up with the version of ${trial.author}, back to the former file`);
 
 	if (trial.former)
 		memory.known[name] = trial.former;
 	else
 		delete memory.known[name];
 
-	let word = refuse(memory, name, trial, code, fresh[0] ?? (code == 'no-contact' ? '' : found.detail));
+	let word = refuse(memory, name, trial, trial.failure.code, trial.failure.detail);
 
-	save_memory(ctx, memory);
-	env.reload();
+	if (env.reload()?.result === false)
+		return { version: trial.version, state: 'failed', code: 'rollback-failed' };
+
+	env.log(`${name}: did not come up with the version of ${trial.author}, back to the former file`);
+	memory.trial = null;
+	save_memory(env.ctx, memory);
 
 	return word;
 }
 
+function try_out(env, memory) {
+	let trial = memory.trial;
+	let name = trial.name;
+	let file = config.path(env.ctx, name);
+	let here = { sig: trial.written, mtime: fs.stat(file)?.mtime ?? 0, text: memory.known[name]?.text };
+	let found = come_up(env, memory, name, here, trial.errors);
+	let fresh = added(found.errors, trial.errors);
+	let code = 'does-not-run';
+	let worse = found.code == 'sockets' ? length(fresh) > 0 :
+		(found.code == 'no-answer' ? !trial.silent : found.state in [ 'failed', 'written', 'starting' ]);
+
+	if (!worse && trial.contact && found.state == 'runs' && !meets_partner(env, name)) {
+		worse = true;
+		code = 'no-contact';
+	}
+
+	if (worse && trial.backup != '' && !trial.dead) {
+		trial.failure = { code, detail: fresh[0] ?? (code == 'no-contact' ? '' : found.detail) };
+		return roll_back(env, memory);
+	}
+
+	memory.trial = null;
+
+	if (trial.lost)
+		unshift(memory.lost, trial.lost);
+
+	return word_of(memory, name, trial.version, found);
+}
+
 // A trial this program did not see the end of.
 function resume(env, memory) {
-	let name = memory.trial.name;
+	let trial = memory.trial;
+	let name = trial.name;
 	let file = config.path(env.ctx, name);
 
-	if (config.revision(file) != memory.trial.written) {
+	if (trial.failure)
+		return roll_back(env, memory);
+
+	let current = config.revision(file);
+
+	if (current == null)
+		return { version: trial.version, state: 'failed', code: 'busy' };
+
+	if (current != trial.written) {
+		// The journal can also precede the initial rename.
+		if (current != trial.base && trial.next)
+			memory.known[name] = trial.next;
+
 		memory.trial = null;
-		return;
+		return null;
 	}
+
+	if (trial.next)
+		memory.known[name] = { ...trial.next, sig: trial.written };
 
 	let status = env.daemon(name).running ? env.status(name) : {};
 
-	env.log(`${name}: looking after the version of ${memory.trial.author} that was put in place before`);
+	env.log(`${name}: looking after the version of ${trial.author} that was put in place before`);
 
 	if (status.reachable &&
-	    !has_read(env, memory, name, { sig: memory.trial.written, mtime: fs.stat(file)?.mtime ?? 0 }, status))
+	    !has_read(env, memory, name, { sig: trial.written, mtime: fs.stat(file)?.mtime ?? 0 }, status))
 		env.reload();
 
-	try_out(env, memory);
+	return try_out(env, memory);
 }
 
 // Put a version of the pair in place on this node. "here" is the node's
@@ -688,6 +837,9 @@ function take(env, memory, me, name, item, here, own, edit, words) {
 
 	if (memory.refused[name]?.version == item.version)
 		return memory.refused[name];
+
+	if (length(memory.lost) >= pair.LOST_MAX && replaced(env, memory, me, name, item, edit, ''))
+		return waits('conflicts-full');
 
 	if (name == pair.SERVICES)
 		return take_services(env, memory, me, name, item, own, edit, words);
@@ -717,11 +869,16 @@ function take(env, memory, me, name, item, here, own, edit, words) {
 		if (in_maintenance(status))
 			return waits('maintenance');
 
-		if (name in DHCP && alone(status)) {
+		let joining = memory.returning && status.reachable && length(status.ha ?? []) &&
+			!length(filter(status.ha, relation => relation.local.state in SETTLED));
+
+		if (name in DHCP && alone(status) && !joining) {
 			// The servers may have lost each other because the partner has
 			// another port or address for this by now. Then they find each
 			// other again when this node has it too.
-			if (pair.relations_text(name, made.config) == pair.relations_text(name, here.parsed) || !env.push(SESSION))
+			if (!reconnecting(status) ||
+			    pair.relations_text(name, made.config) == pair.relations_text(name, here.parsed) ||
+			    !env.push(SESSION))
 				return waits('partner-away');
 
 			contact = true;
@@ -733,11 +890,40 @@ function take(env, memory, me, name, item, here, own, edit, words) {
 	if (other)
 		return waits('unapplied', config.CONFIGS[other].binary);
 
-	let file = config.path(ctx, name);
-	let saved = config.locked(ctx, () => config.revision(file) == (here.sig ?? '') ?
-		config.save(ctx, name, content) : { result: false, busy: true });
+	let objection = reads ? reload_objection(env, name) : null;
+
+	if (objection)
+		return waits(objection);
+
+	let former = memory.known[name];
+	let next = remember(item, item_text(name, item), length(pair.peer_names(name, made.config)) > 0);
+	let base = here.sig ?? '';
+	let saved = config.save(ctx, name, content, base, (backup, written) => {
+		let lost = replaced(env, memory, me, name, item, edit, backup);
+
+		if (env.installed && !env.installed())
+			return false;
+
+		if ((reads || lost) && backup && !config.pin_backup(ctx, name, backup))
+			return false;
+
+		if (!reads)
+			return true;
+
+		memory.trial = {
+			name, version: item.version, author: item.author, base, backup, written, former, next,
+			errors: status.reachable ? socket_errors(status) : [],
+			silent: daemon.running && !status.reachable,
+			dead: daemon.died,
+			contact, lost
+		};
+
+		return save_memory(ctx, memory);
+	});
 
 	if (!saved.result) {
+		memory.trial = null;
+
 		if (saved.busy || !(saved.validation || match(text(saved.error), /^refused: /)))
 			return waits('busy', text(saved.error));
 
@@ -745,31 +931,22 @@ function take(env, memory, me, name, item, here, own, edit, words) {
 			reason(ctx, saved.validation, content) || reason(ctx, saved.error, content));
 	}
 
-	let note = replaced(env, me, name, item, edit, saved.backup);
-	let former = memory.known[name];
-	let written = config.revision(file);
-
-	memory.known[name] = remember(item, item_text(name, item), length(pair.peer_names(name, made.config)) > 0);
+	memory.known[name] = next;
+	memory.known[name].sig = saved.revision;
+	delete memory.uncertain[name];
 
 	if (!reads) {
+		let note = replaced(env, memory, me, name, item, edit, saved.backup);
+
 		if (note)
 			unshift(memory.lost, note);
 
-		return word_of(memory, name, item.version, activity(env, memory, name, { sig: written, mtime: 0 }));
+		return word_of(memory, name, item.version, activity(env, memory, name, { sig: saved.revision, mtime: 0 }));
 	}
-
-	memory.trial = {
-		name, version: item.version, author: item.author, backup: saved.backup, written, former,
-		errors: status.reachable ? socket_errors(status) : [],
-		silent: daemon.running && !status.reachable,
-		dead: daemon.died,
-		contact, lost: note
-	};
 
 	if (status.reachable)
 		note_sockets(memory, name, former?.version ?? '', memory.trial.errors);
 
-	save_memory(ctx, memory);
 	env.log(`${name}: taking the version of ${item.author}`);
 	env.reload();
 
@@ -811,6 +988,7 @@ function publish(env, memory, me, name, here, known, at) {
 
 	memory.state.items[name] = made;
 	memory.known[name] = remember(made, here.text, length(pair.peer_names(name, here.parsed)) > 0);
+	memory.known[name].sig = here.sig;
 	delete memory.refused[name];
 
 	return made;
@@ -823,20 +1001,10 @@ function in_file(env, memory, name, item, here) {
 	if (before?.version != item.version || before.state != 'runs' || name == pair.SERVICES)
 		return word_of(memory, name, item.version, activity(env, memory, name, here));
 
-	// Kea has read this version, and reads it again whenever it starts. How
-	// high availability is doing is told elsewhere, and need not be written
-	// to flash. That it does not run at all is told, once it is no restart.
+	// A confirmed file does not establish current service readiness.
 	if (env.daemon(name).running) {
-		let status = env.status(name);
-
 		delete memory.down[name];
-
-		if (status.reachable) {
-			note_loaded(env, memory, name, here);
-			note_sockets(memory, name, item.version, socket_errors(status));
-		}
-
-		return before;
+		return word_of(memory, name, item.version, activity(env, memory, name, here));
 	}
 
 	memory.down[name] ??= env.mono();
@@ -864,8 +1032,13 @@ function settle(env, memory, me, name, own, words) {
 
 	let here = local(env, name, own);
 
+	if (here.code == 'busy')
+		return { version: item?.version, state: 'blocked', code: 'busy' };
+
 	if (item && here.exists && !here.code && here.text == item_text(name, item)) {
 		memory.known[name] = remember(item, here.text, length(pair.peer_names(name, here.parsed)) > 0);
+		memory.known[name].sig = here.sig;
+		delete memory.uncertain[name];
 		delete memory.refused[name];
 
 		return in_file(env, memory, name, item, here);
@@ -873,6 +1046,14 @@ function settle(env, memory, me, name, own, words) {
 
 	let known = memory.known[name];
 	let edit = known;
+
+	if (here.exists && name in memory.uncertain && memory.uncertain[name] != (here.sig || here.content))
+		return { version: item?.version, state: 'blocked', code: 'base-lost' };
+
+	// An unchanged file can look different when an interface or a
+	// delegated prefix disappears. Do not publish a literal in its place.
+	if (known?.sig && known.sig == here.sig && known.text != here.text)
+		return { version: known.version, state: 'blocked', code: 'address-changed' };
 
 	// A node that has not been in the pair takes what the pair has. It adds
 	// only what the pair does not have.
@@ -1005,15 +1186,19 @@ function recall(memory, me) {
 		return;
 
 	memory.since = word.since;
+	memory.lost = word.lost ?? [];
 
-	for (let name, item in memory.state.items)
+	for (let name, item in memory.state.items) {
 		if (word.items[name]?.version == item.version &&
 		    !(word.items[name].state in [ 'refused', 'waits', 'blocked', 'absent' ]))
 			memory.known[name] = remember(item, item_text(name, item),
 				length(pair.peer_names(name, jsonc.parse(item.content).config)) > 0);
+		else if (word.items[name])
+			memory.uncertain[name] = word.items[name].base ?? '';
+	}
 }
 
-function write_shared(env, content) {
+function write_shared(env, content, seen) {
 	let file = shared_file(env.ctx);
 	let former = fs.stat(file)?.mtime ?? 0;
 	let next = fs.dirname(file) + '/.kea-pair.new';
@@ -1028,7 +1213,9 @@ function write_shared(env, content) {
 	if (former >= env.now())
 		env.date(next, former + 1);
 
-	if (!fs.rename(next, file)) {
+	// The transport can deliver another generation while the file is
+	// being encoded, written or dated. Leave it intact for the next merge.
+	if (fs.readfile(file) != seen || !fs.rename(next, file)) {
 		fs.unlink(next);
 		return false;
 	}
@@ -1043,13 +1230,32 @@ function read_shared(env) {
 	return sections ? pair.decode(sections) : {};
 }
 
+// Manual Apply through LuCI. Keep explicit start/stop and recovery by
+// the administrator available even when both nodes are down.
+export function apply_objection(env) {
+	let read = read_shared(env);
+	let state = pair.merge(read_memory(env.ctx).state, read.state);
+
+	return state.enabled ? reload_objection(env, null) : null;
+};
+
 // Look once at the pair and at the files of this node, and do what is to be
 // done. Returns { enabled, code, settled }: "code" when the shared file is
 // of a later release and was left alone, "settled" when nothing is open.
 export function step(env, memory) {
 	let ctx = env.ctx;
 	let actions = requested(ctx);
-	let seen = config.revision(shared_file(ctx));
+	let marks = {};
+
+	if ('seen' in actions) {
+		try {
+			marks = object(json(fs.readfile(request_file(ctx, 'seen')) ?? ''));
+		}
+		catch (e) {
+		}
+	}
+
+	let seen = fs.readfile(shared_file(ctx));
 	let read = read_shared(env);
 
 	for (let action in actions)
@@ -1060,8 +1266,13 @@ export function step(env, memory) {
 
 	memory.state = pair.merge(memory.state, read.state);
 
-	if (memory.trial)
-		resume(env, memory);
+	if (memory.trial) {
+		let name = memory.trial.name;
+		let result = resume(env, memory);
+
+		if (memory.trial)
+			memory.words[name] = result;
+	}
 
 	let own = identity(env, memory);
 	let me = own.name;
@@ -1073,9 +1284,10 @@ export function step(env, memory) {
 		memory.state.changed = max(env.now(), memory.state.changed + 1);
 	}
 
-	if ('seen' in actions)
-		memory.state.seen = max(env.now(), memory.state.seen,
-			...map(pair.verdict(memory.state, env.now()).lost, entry => entry.at));
+	for (let node, at in marks)
+		memory.state.ack[node] = max(pair.seen(memory.state, node), +at || 0);
+
+	memory.lost = filter(memory.lost, entry => entry.at > pair.seen(memory.state, me));
 
 	if ('retry' in actions)
 		memory.state.retry = max(env.now(), memory.state.retry + 1);
@@ -1106,25 +1318,37 @@ export function step(env, memory) {
 		if (!('start' in actions))
 			memory.known = {};
 
+		memory.uncertain = {};
 		memory.since = memory.state.changed;
 		memory.arrived = {};
 	}
 
 	if (memory.state.enabled) {
-		let words = {};
+		let words = memory.trial ? memory.words : {};
 
 		for (let name in pair.ITEMS) {
+			if (memory.trial || (env.installed && !env.installed()))
+				break;
+
 			let word = settle(env, memory, me, name, own, words);
 
-			if (word)
+			if (word) {
+				let known = memory.known[name];
+
+				if (known && known.version == word.version && word.state in pair.IN_FORCE)
+					word.base = name == pair.SERVICES ? known.text : known.sig;
+
 				words[name] = word;
+			}
 		}
 
+		if (env.installed && !env.installed())
+			return { enabled: memory.state.enabled, settled: false };
+
 		memory.words = words;
-		memory.lost = slice(filter(memory.lost, entry => entry.at > memory.state.seen), 0, 5);
 		pair.speak(memory.state, me, env.label(), words, memory.lost);
 
-		let kept = {};
+		let kept = memory.trial?.backup ? { [memory.trial.name]: [ memory.trial.backup ] } : {};
 
 		for (let entry in memory.lost)
 			if (text(entry.backup) != '')
@@ -1134,7 +1358,10 @@ export function step(env, memory) {
 	}
 
 	// This may have taken a minute, and the partner said something meanwhile.
-	if (config.revision(shared_file(ctx)) != seen) {
+	let incoming = fs.readfile(shared_file(ctx));
+
+	if (incoming != seen) {
+		seen = incoming;
 		read = read_shared(env);
 
 		if (read.code == 'newer')
@@ -1154,19 +1381,27 @@ export function step(env, memory) {
 		let content = pair.encode(memory.state);
 
 		if (!read.state || content != pair.encode(read.state)) {
-			if (write_shared(env, content))
-				env.push();
+			if (!write_shared(env, content, seen))
+				return { enabled: memory.state.enabled, settled: false };
+
+			memory.pending = true;
 		}
+
+		// A busy transport must not hold up the next observation of Kea.
+		// Retry in another pass, with the newest state of both nodes.
+		if (memory.pending)
+			memory.pending = !env.push(SESSION);
 	}
 
 	let open = filter(keys(memory.words), name => !(memory.words[name].state in pair.IN_FORCE));
 
-	return { enabled: memory.state.enabled, settled: !length(open) && !length(memory.down) };
+	return { enabled: memory.state.enabled, settled: !memory.pending && !length(open) && !length(memory.down) };
 };
 
 // The application is being removed from this node: tell the partner, which
 // would otherwise go on calling the pair identical.
 export function leave(env, memory) {
+	let seen = fs.readfile(shared_file(env.ctx));
 	let read = read_shared(env);
 
 	if (!read.state && !memory.state.changed || read.code == 'newer')
@@ -1175,7 +1410,7 @@ export function leave(env, memory) {
 	memory.state = pair.merge(memory.state, read.state);
 	pair.say_goodbye(memory.state, identity(env, memory).name);
 
-	if (write_shared(env, pair.encode(memory.state)))
+	if (write_shared(env, pair.encode(memory.state), seen))
 		env.push(SESSION);
 };
 
@@ -1193,8 +1428,12 @@ export function leave(env, memory) {
 // or its init script when the service is stopped.
 const HOLD = 30;
 
-function held_file(ctx) {
-	return fs.dirname(ctx.lock_file) + '/pair-held';
+// Kea 3 reports this ID in disabled-by-local-command. A plain enable
+// would instead release an independent administrator's dhcp-disable.
+export const HOLD_ORIGIN = 1999;
+
+function held_file(ctx, name) {
+	return fs.dirname(ctx.lock_file) + '/pair-held-' + name;
 }
 
 function hold(env, seconds) {
@@ -1202,32 +1441,53 @@ function hold(env, seconds) {
 		if (!env.daemon(name).running)
 			continue;
 
-		config.mkdir_p(fs.dirname(held_file(env.ctx)), 0o700);
-		config.write_private(held_file(env.ctx), '');
-		env.command(name, { command: 'dhcp-disable', arguments: { 'max-period': seconds } });
+		let file = held_file(env.ctx, name);
+
+		config.mkdir_p(fs.dirname(file), 0o700);
+
+		if (!config.is_file(file) && !config.write_private(file, '')) {
+			env.log(name + ': cannot record the DHCP hold');
+			continue;
+		}
+
+		// Keep the marker even on a lost reply. The command can have
+		// reached Kea, and release is scoped to this origin.
+		let reply = env.command(name, { command: 'dhcp-disable',
+			arguments: { 'origin-id': HOLD_ORIGIN, 'max-period': seconds } });
+
+		if (reply?.result !== 0)
+			env.log(name + ': DHCP hold not confirmed');
 	}
 }
 
-// Let the DHCP servers answer again. Returns false when one of them could
-// not be told: it has to be tried again then.
 export function release(env) {
-	if (!fs.access(held_file(env.ctx)))
-		return true;
+	let done = true;
 
-	for (let name in DHCP)
-		if (env.daemon(name).running && env.command(name, { command: 'dhcp-enable' })?.result != 0)
-			return false;
+	for (let name in DHCP) {
+		let file = held_file(env.ctx, name);
 
-	fs.unlink(held_file(env.ctx));
+		if (!config.is_file(file))
+			continue;
 
-	return true;
+		if (env.daemon(name).running && env.command(name, { command: 'dhcp-enable',
+		    arguments: { 'origin-id': HOLD_ORIGIN } })?.result !== 0) {
+			done = false;
+			continue;
+		}
+
+		fs.unlink(file);
+	}
+
+	return done;
 };
 
 export function return_to_pair(env, memory) {
 	let deadline = env.mono() + HOLD;
 
-	if (!memory.state.enabled)
+	if (!memory.state.enabled) {
+		release(env);
 		return step(env, memory);
+	}
 
 	memory.refused = {};
 
@@ -1258,8 +1518,14 @@ export function return_to_pair(env, memory) {
 	env.log(reached ? 'back in the pair, the partner was asked for its configuration' :
 		'the partner cannot be reached, serving with the configuration of this node');
 
+	if (!reached)
+		release(env);
+
+	memory.returning = true;
+
 	let found = step(env, memory);
 
+	memory.returning = false;
 	release(env);
 
 	return found;
@@ -1275,9 +1541,9 @@ let last_read = null;
 function read_all(env) {
 	let ctx = env.ctx;
 	let files = [ shared_file(ctx), memory_file(ctx), ...map(DHCP, name => config.path(ctx, name)) ];
-	let key = join('|', map(files, file => file + ' ' + config.revision(file)));
+	let key = join('|', map(files, file => file + ' ' + config.stat_revision(file)));
 
-	if (last_read?.key == key)
+	if (last_read?.key == key && env.mono() - last_read.at < 10)
 		return last_read;
 
 	let memory = read_memory(ctx);
@@ -1301,17 +1567,24 @@ function read_all(env) {
 	for (let name, item in state.items)
 		item.content = '';
 
-	last_read = { key, file: read.code ?? 'ok', arrived: memory.arrived, state, here, shared, peers, members };
+	last_read = { key, at: env.mono(), file: read.code ?? 'ok', arrived: memory.arrived, state, here, shared, peers, members };
 
 	return last_read;
 }
 
 // What the pages show. Nothing of the configuration itself is in it.
-export function report(env) {
+export function report(env, details) {
 	let all = read_all(env);
 	let state = all.state;
 	let me = own_name(env, all.here, all.shared, env.own());
 	let found = pair.verdict(state, env.now(), all.arrived, all.members);
+
+	// Diagnostic text may predate a secret rotation or have come from
+	// an older peer. No current configuration can safely redact it.
+	if (!details)
+		for (let problem in found.problems)
+			problem.detail = '';
+
 	let names = length(all.peers) ? all.peers : all.members;
 	let items = {};
 

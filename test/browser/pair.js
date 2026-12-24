@@ -42,13 +42,13 @@ const refused = pair({ level: "bad", problems: [
 ] });
 
 main(async (page) => {
-	const state = { blocked: [], replies: { getPair: pair({ pair: false }) }, actions: { setPair: { result: true } } };
+	const state = { blocked: [], replies: { getPairDetails: pair({ pair: false }) }, actions: { setPair: { result: true } } };
 	const original = await readRawConfig(page, "dhcp4");
 	const asked = [];
 
 	await interceptServiceCalls(page, state);
 	page.on("request", (request) => {
-		const match = /"setPair",\{"action":"(\w+)"\}/.exec(request.postData() || "");
+		const match = /"setPair",\{"action":"(\w+)"/.exec(request.postData() || "");
 
 		if (match)
 			asked.push(match[1]);
@@ -64,7 +64,7 @@ main(async (page) => {
 
 		/* ---- making the nodes a pair ---- */
 
-		state.replies.getPair = pair({ enabled: false });
+		state.replies.getPairDetails = pair({ enabled: false });
 		await openPage(page, "overview", "Kea DHCP");
 		await box("apart").waitFor();
 		assert.match(await box("apart").textContent(), /This server and <b>node2<\/b> stand in for each other/);
@@ -93,7 +93,7 @@ main(async (page) => {
 		await page.locator("#view .kea-pair-start[disabled]").waitFor();
 
 		/* The next look finds the pair at work. */
-		state.replies.getPair = pair({ level: "wait", problems: [
+		state.replies.getPairDetails = pair({ level: "wait", problems: [
 			{ node: "two", item: "dhcp4", code: "silent", detail: "", level: "wait" } ] });
 		await box("wait").waitFor({ timeout: 15000 });
 		assert.deepEqual(asked, [ "start" ]);
@@ -101,7 +101,7 @@ main(async (page) => {
 
 		/* ---- the other states ---- */
 
-		state.replies.getPair = refused;
+		state.replies.getPairDetails = refused;
 		await box("bad").waitFor({ timeout: 15000 });
 		assert.match(await box("bad").textContent(), /The pair is not identical.*<b>node2<\/b> refused.*cannot load <i>hook<\/i>/);
 		assert.equal(await box("bad").locator("b, i").count(), 0);
@@ -112,10 +112,10 @@ main(async (page) => {
 		assert.deepEqual(asked, [ "start", "retry" ]);
 		ok("a refusal is shown with its reason as text, and can be tried again");
 
-		state.replies.getPair = pair({ lost: [
+		state.replies.getPairDetails = pair({ lost: [
 			{ node: "one", item: "dhcp4", time: NOW - 90, by: "two", backup: "20260101T000000Z", at: NOW - 60 } ] });
 		await box("ok").waitFor({ timeout: 15000 });
-		assert.match(await box("ok").textContent(), /The pair is identical/);
+		assert.match(await box("ok").textContent(), /The last reported configurations match/);
 		assert.match(await box("replaced").textContent(), /backup 20260101T000000Z on node1/);
 		await screenshot(page, "pair-identical");
 		await page.locator("#view .kea-pair-seen").click();
@@ -123,7 +123,7 @@ main(async (page) => {
 		assert.deepEqual(asked, [ "start", "retry", "seen" ]);
 		ok("an identical pair says so, and names a change that was replaced");
 
-		state.replies.getPair = pair();
+		state.replies.getPairDetails = pair();
 		await openPage(page, "overview", "Kea DHCP");
 		await page.locator("#view .kea-pair-stop").click();
 		await waitForModal(page);
@@ -132,7 +132,7 @@ main(async (page) => {
 		assert.deepEqual(asked, [ "start", "retry", "seen", "stop" ]);
 		ok("a pair can be ended, after a question");
 
-		state.replies.getPair = refused;
+		state.replies.getPairDetails = refused;
 		await openPage(page, "services", "Kea Services");
 		await box("bad").waitFor();
 		assert.equal(await page.locator("#view .kea-pair-stop").count(), 0);
@@ -141,17 +141,17 @@ main(async (page) => {
 		/* ---- the pages that change a configuration ---- */
 
 		await writeRawConfig(page, "dhcp4", FIXTURE);
-		state.replies.getPair = pair();
+		state.replies.getPairDetails = pair();
 		await openPage(page, "dhcp4", "Kea DHCPv4");
 		await page.waitForTimeout(1000);
 		assert.equal(await page.locator("#view .kea-pair").count(), 0);
-		state.replies.getPair = refused;
+		state.replies.getPairDetails = refused;
 		await box("bad").waitFor({ timeout: 15000 });
 		ok("the editor warns only when the nodes differ");
 
 		/* ---- an edit that came in meanwhile ---- */
 
-		state.replies.getPair = pair();
+		state.replies.getPairDetails = pair();
 		await openPage(page, "dhcp4", "Kea DHCPv4");
 		await fieldInput(page, "Domain Name").fill("mine.example");
 

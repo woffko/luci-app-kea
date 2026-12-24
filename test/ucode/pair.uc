@@ -100,7 +100,7 @@ test('of two addresses in the network the one in use is kept', () => {
 	let common = shared(file('one', '10.0.0.1'), one);
 
 	equal(marked(pair.adopt('dhcp4', common, node, json(file('two', '10.0.0.2'))).config), [ 'br-lan/10.0.0.2' ]);
-	equal(marked(pair.adopt('dhcp4', common, node, null).config), [ 'br-lan/10.0.0.9' ]);
+	equal(pair.adopt('dhcp4', common, node, null).code, 'ambiguous-address');
 });
 
 test('an address that is not the node\'s own stays as it is', () => {
