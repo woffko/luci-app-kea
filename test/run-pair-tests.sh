@@ -13,7 +13,10 @@
 # keepalived: OpenWrt's own feeds do not have all of them, which is why this
 # test is run by hand and not in the CI.
 #
-# With KEEP=1 the machines stay up for "--running".
+# With KEEP=1 the machines stay up for "--running". PAIR_TESTS names the tests
+# to run, "start" first; the default is all of them. With other machines
+# (KEA_PAIR_DIR, KEA_PAIR_NET, KEA_PAIR_PORT_ONE and _TWO) several parts can
+# run at the same time.
 
 # What is in single quotes here is expanded on the machines, not on this host.
 # shellcheck disable=SC2016
@@ -86,8 +89,11 @@ apply() {
 	return 1
 }
 
-# What a page is told before it applies anything: a reason to ask, or "".
-objection() { ubus call luci.kea setInitAction '{"action":"reload"}' | jsonfilter -e '@.reason'; }
+# What a page is told before it applies anything: a reason to ask, or "". Then
+# it is done.
+objection() { ubus call luci.kea setInitAction "{\"action\":\"${1:-reload}\"}" | jsonfilter -e '@.reason'; }
+
+ha_says() { ubus call luci.kea getDaemonState | grep -q "$1"; }
 
 # A command for Kea, as text of ucode: tell "{ command: 'dhcp-enable' }"
 tell() {
@@ -316,9 +322,10 @@ test_unapplied() {
 test_refused() {
 	# A node that lacks something the configuration needs
 	on two 'mv /usr/lib/kea/hooks/libdhcp_lease_cmds.so /tmp/'
+	former="$(on two lifetime)"
 	on one 'edit 3620; apply'
 	check "a node that cannot take the configuration says so" says one 'ha-10-77-0-2:invalid'
-	check "and goes on with its own" on two '[ "$(lifetime)" = 3610 ] && serves'
+	check "and goes on with its own" on two "[ \"\$(lifetime)\" = $former ] && serves"
 	on two 'mv /tmp/libdhcp_lease_cmds.so /usr/lib/kea/hooks/; $PAIR retry'
 	check "it takes it when asked again" same 3620
 }
@@ -326,10 +333,11 @@ test_refused() {
 test_rollback() {
 	# Kea accepts the file and does not start with it, on this node only
 	on two 'mkdir -p /var/lib/kea/pair-test.csv'
+	former="$(on two lifetime)"
 	on one 'write "s/\"lfc-interval\": *3600/\"name\": \"pair-test.csv\", &/"; edit 3630; apply'
 	check "a node whose Kea does not come up goes back" says one 'ha-10-77-0-2:does-not-run' 90
 	check "and serves with its former file" \
-		on two 'until_true 30 "[ \"\$(lifetime)\" = 3620 ] && serves"'
+		on two "until_true 30 '[ \"\$(lifetime)\" = $former ] && serves'"
 	on two 'rmdir /var/lib/kea/pair-test.csv'
 	on one 'write "s/\"name\": \"pair-test.csv\", //"; edit 3631; apply'
 	check "the next version is taken" same 3631 60
@@ -384,7 +392,8 @@ test_maintenance() {
 	check "a server in maintenance is no fault of the pair" on one \
 		'until_true 15 "ubus call luci.kea getDaemonState | grep -q in-maintenance"; sleep 8
 			"$PAIR" status > /tmp/said; [ "$(status @.level)" = ok ]'
-	check "a page asks before it ends the maintenance" on one '[ "$(objection)" = maintenance ]'
+	check "a reload with nothing to read leaves it alone" on one '[ -z "$(objection)" ] && sleep 2 && ha_says in-maintenance'
+	check "a page asks before it ends the maintenance" on one '[ "$(objection restart)" = maintenance ] && ha_says in-maintenance'
 	on two 'edit 3647; apply'
 	sleep 5
 	on two 'tell "{ command: \"ha-maintenance-cancel\" }" >/dev/null'
@@ -395,12 +404,15 @@ test_maintenance() {
 test_away() {
 	on two '/etc/init.d/kea stop'
 	check "a page asks before a reload that leaves the clients alone" on one \
-		'until_true 60 "[ \"\$(objection)\" = partner-away ]"'
-	on one 'edit 3648; apply'
+		'until_true 60 "ha_says partner-down"; edit 3648; [ "$(objection)" = partner-away ] && [ "$(live_lifetime)" != 3648 ]'
+	on one apply
 	check "and does it when the user wants it" on one 'until_true 30 "[ \"\$(live_lifetime)\" = 3648 ]"'
 	on two '/etc/init.d/kea start'
 	check "the partner has the change when it is back" same 3648 120
-	check "and nothing is asked any more" on one 'until_true 60 "[ -z \"\$(objection)\" ]"'
+	# This Kea learns with its next heartbeat that the other one is ready again
+	check "and nothing is asked any more" on one \
+		'until_true 60 serves; edit 3649; until_true 15 "[ -z \"\$(objection)\" ]"'
+	check "since the partner stands in" same 3649 60
 }
 
 test_cold() {
@@ -415,6 +427,85 @@ test_cold() {
 	on one apply
 	check "an explicit Apply clears the pending change" same "$next"
 	check "Kea reports the new lifetime on the partner" on two "[ \"\$(live_lifetime)\" = $next ]"
+}
+
+# What a change of the file does not tell by itself: a default written out is
+# the same to Kea, which then has the same hash; and a script writes the file
+# and reloads Kea within one second.
+test_script() {
+	on one 'write "s/\"valid-lifetime\"/\"match-client-id\": true, &/"; apply'
+	check "an edit that is all the same to Kea reaches the partner" on two \
+		'until_true 60 "grep -q match-client-id $CONF && [ \"\$(status @.level)\" = ok ]"'
+	on one 'write "s/\"match-client-id\": true, //"; /etc/init.d/kea reload'
+	check "the same from a script" on two \
+		'until_true 60 "! grep -q match-client-id $CONF && [ \"\$(status @.level)\" = ok ]"'
+	for next in 3660 3661 3662; do
+		on one "edit $next; /etc/init.d/kea reload"
+		check "a script writes the file and reloads Kea: $next" same "$next" 60
+	done
+}
+
+six_file() {
+	cat <<E
+{ "Dhcp6": {
+	"interfaces-config": { "interfaces": [ "br-pair/fd77::$1" ], "service-sockets-max-retries": 60, "service-sockets-retry-wait-time": 2000 },
+	"control-socket": { "socket-type": "unix", "socket-name": "kea6-ctrl-socket" },
+	"lease-database": { "type": "memfile", "persist": true, "lfc-interval": 3600 },
+	"hooks-libraries": [
+		{ "library": "/usr/lib/kea/hooks/libdhcp_lease_cmds.so" },
+		{ "library": "/usr/lib/kea/hooks/libdhcp_ha.so", "parameters": { "high-availability": [ {
+			"this-server-name": "six-$1", "mode": "hot-standby", "heartbeat-delay": 2000, "max-response-delay": 10000,
+			"max-ack-delay": 5000, "max-unacked-clients": 0,
+			"peers": [
+				{ "name": "six-1", "url": "http://10.77.0.1:$2/", "role": "primary" },
+				{ "name": "six-2", "url": "http://10.77.0.2:$2/", "role": "standby" }
+			] } ] } }
+	],
+	"valid-lifetime": $3,
+	"subnet6": [ { "id": 1, "subnet": "fd77::/64", "interface": "br-pair", "pools": [ { "pool": "fd77::1000-fd77::1fff" } ] } ]
+} }
+E
+}
+
+put_six() {
+	six_file "$@" | vm one ssh 'cat > /etc/kea/six.new && chmod 600 /etc/kea/six.new && mv /etc/kea/six.new /etc/kea/kea-dhcp6.conf'
+}
+
+# Both servers do their part on both nodes, and that file is in force.
+same_six() {
+	for node in one two; do
+		on "$node" "until_true ${2:-90} 'grep -q \"\\\"valid-lifetime\\\": $1\" /etc/kea/kea-dhcp6.conf &&
+			[ \"\$(status @.level)\" = ok ] &&
+			[ \"\$(ubus call luci.kea getDaemonState | grep -c \"\\\"state\\\": \\\"hot-standby\\\"\")\" = 4 ]'" || return 1
+	done
+}
+
+test_dual() {
+	for node in one two; do
+		if [ "$node" = one ]; then id=1; else id=2; fi
+		on "$node" "uci set network.pair.ip6addr=fd77::$id/64; uci commit network; /etc/init.d/network reload; sleep 3"
+	done
+
+	put_six 1 8005 4000
+	on one 'uci set kea.dhcp6.disabled=0; uci commit kea; apply'
+	check "a DHCPv6 server switched on one node runs on both" same_six 4000 120
+
+	six="$(on two 'pidof kea-dhcp6')"
+	on one 'edit 3670; apply'
+	check "a change for DHCPv4 gets to the partner" same 3670 60
+	check "and leaves its DHCPv6 server alone" on two "[ \"\$(pidof kea-dhcp6)\" = $six ]"
+
+	# Neither pair of servers is in touch until both have the new ports
+	put_six 1 8015 4001
+	on one 'write "s/:800\([0-9]\)\//:801\1\//"; edit 3671; apply'
+	check "other ports for both servers at once get to the partner" same_six 4001 180
+	check "with the file for DHCPv4" same 3671 60
+
+	four="$(on two 'pidof kea-dhcp4')"
+	on one 'uci set kea.dhcp6.disabled=1; uci commit kea; apply'
+	check "a DHCPv6 server switched off on one node goes on the other" on two \
+		'until_true 60 "! pidof kea-dhcp6 >/dev/null && [ \"\$(status @.level)\" = ok ]"'
+	check "and the DHCPv4 server there goes on" on two "[ \"\$(pidof kea-dhcp4)\" = $four ]"
 }
 
 test_cluster() {
@@ -506,7 +597,7 @@ run_tests() {
 }
 
 # "leave" is the last: it takes the application off one machine.
-TESTS="start edits pages unapplied refused rollback apart port password maintenance away cold cluster return leave"
+TESTS="${PAIR_TESTS:-start edits pages unapplied refused rollback apart port password maintenance away cold script dual cluster return leave}"
 
 if [ "${1:-}" = "--running" ]; then
 	shift

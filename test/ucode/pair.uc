@@ -361,6 +361,12 @@ test('numbers and lists of a damaged file have their limits', () => {
 
 	equal(read.state.changed, 0);
 	equal(length(read.state.items.dhcp4.history), 64);
+
+	// What a node says was replaced may be any number of entries
+	let lost = map(history, name => ({ item: 'dhcp4', at: 1, by: name }));
+
+	read = pair.decode([ head, { '.type': 'node', '.name': 'n', name: 'one', seq: '1', state: sprintf('%J', { lost }) } ]);
+	equal(length(read.state.nodes.one.lost), pair.LOST_MAX);
 });
 
 test('relations_text ignores peer order and timer changes, detects endpoint changes', () => {

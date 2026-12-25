@@ -312,7 +312,7 @@ return view.extend({
 				return self.refresh();
 			}
 
-			return self.handleInitAction("restart");
+			return self.handleInitAction("restart", _("Kea service settings saved. Restart Kea to apply changed components."));
 		});
 	},
 
@@ -321,12 +321,18 @@ return view.extend({
 		return this.refresh();
 	},
 
-	handleInitAction: function(action) {
+	/* "later" is what to say when the user does not want it done now. */
+	handleInitAction: function(action, later) {
 		var self = this;
+		var asks = action === "reload" || action === "restart";
 
-		return (action === "reload" ? backend.reloadKea() : callInitAction(action)).then(function(result) {
-			if (result && result.later)
-				return;
+		return (asks ? backend.reloadKea(action === "restart") : callInitAction(action)).then(function(result) {
+			if (result && result.later) {
+				if (typeof later === "string")
+					ui.addNotification(null, E("p", later), "info");
+
+				return self.refresh();
+			}
 
 			if (!result || !result.result) {
 				ui.addNotification(null, E("p", _("Kea init action failed.")), "danger");

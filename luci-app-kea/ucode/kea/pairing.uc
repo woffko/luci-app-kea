@@ -45,6 +45,11 @@ const RESTART = 30;
 // for it.
 const SESSION = 5000;
 
+// The same while the DHCP servers are held at the start of the system. A
+// reload of Kea from elsewhere ends the hold, which is renewed after each
+// session.
+const SESSION_HELD = 2000;
+
 // Seconds in which a node that is taken out of the pair tries to say so
 const FAREWELL = 10;
 
@@ -67,6 +72,9 @@ const DHCP = [ 'dhcp4', 'dhcp6' ];
 
 // Why a daemon can never be asked, unlike one that does not answer now
 const NO_SOCKET = [ 'no-control-socket', 'no-socket-module' ];
+
+// What a node says of a server that nobody can reach there
+const GONE = [ 'stopped', 'off', 'absent' ];
 
 const ACTIONS = [ 'start', 'stop', 'retry', 'seen' ];
 
@@ -98,25 +106,29 @@ function object(value) {
 //   state,                    the state of the pair as last known
 //   known: { ITEM: ... },     the version this node had in force, with its
 //                             comparable text: what the file is compared to
+//   loaded: { ITEM: ... },    the last file Kea was seen to have read, with
+//                             the hash of what it had then
+//   heard: { ITEM: ... },     the sockets Kea could not open, with this
+//                             version and with the one before, and whether
+//                             this one ran with all of them
 //   refused: { ITEM: word },  versions this node could not take
 //   words, lost               what this node says: see pair.uc
 //   since                     the start of the pair this node takes part in
 //   retried                   the last request to try again it followed
 //   arrived: { ITEM: ... },   when each version was first seen here
+//   me, spoke                 the name of this node by its addresses, and the
+//                             one it last spoke by in the pair
+//   unnamed                   since when it does not know its name
 //   trial                     the version Kea is being tried with, and what
 //                             to go back to: see try_out()
 //
 // and for as long as the program runs
 //   checked: { ITEM: ... },   the last file Kea was asked about
 //   pressed: { ITEM: ... },   the last file Kea was told to read
-//   loaded: { ITEM: ... },    the last file Kea was seen to have read, with
-//                             the hash of what it had then
-//   heard: { ITEM: ... },     the sockets it could not open, with this
-//                             version and with the one before
 //   silent, down: { ITEM: }   since when it does not answer or is gone
 // }
 
-const PASSING = { returning: false, pending: false, checked: {}, pressed: {}, loaded: {}, heard: {}, silent: {}, down: {} };
+const PASSING = { returning: false, pending: false, checked: {}, pressed: {}, silent: {}, down: {} };
 
 // What a version of the pair says, as a text to compare, and what it says
 // about high availability. Every look needs both, and they change only with
@@ -162,7 +174,11 @@ function read_memory(ctx) {
 		since: +read.since || 0,
 		retried: +read.retried || 0,
 		arrived: object(read.arrived),
+		heard: object(read.heard),
+		loaded: object(read.loaded),
 		me: text(read.me),
+		spoke: text(read.spoke),
+		unnamed: +read.unnamed || 0,
 		trial: type(read.trial) == 'object' ? read.trial : null
 	};
 }
@@ -184,6 +200,12 @@ function save_memory(ctx, memory) {
 		delete saved[name];
 
 	// The text of the version that is in the state is not written twice.
+	// The number of the process is of no use after a restart of the system.
+	saved.loaded = {};
+
+	for (let name, last in memory.loaded)
+		saved.loaded[name] = { sig: last.sig, hash: last.hash };
+
 	for (let name, known in memory.known)
 		saved.known[name] = known.version == memory.state.items[name]?.version ? { ...known, text: null } : known;
 
@@ -288,18 +310,18 @@ function local(env, name, own) {
 
 // What the files of the DHCP servers say about high availability, parsed,
 // and the name of this server in them. The service asks every two seconds
-// and rpcd for every page, so this is read again only when a file changed.
+// and rpcd for every page, so they are parsed again only when one changed,
+// which the text tells and its time and size may not.
 let last_files = null;
 
 function dhcp_files(ctx) {
-	let files = map(DHCP, name => config.path(ctx, name));
-	let key = join('|', map(files, file => file + ' ' + config.stat_revision(file)));
+	let texts = map(DHCP, name => fs.readfile(config.path(ctx, name)) ?? '');
 
-	if (last_files?.key != key) {
-		last_files = { key, name: '', servers: {} };
+	if (!last_files || length(filter(texts, (content, i) => content != last_files.texts[i]))) {
+		last_files = { texts, name: '', servers: {} };
 
 		for (let i, name in DHCP) {
-			let parsed = jsonc.parse(fs.readfile(files[i]) ?? '').config;
+			let parsed = jsonc.parse(texts[i]).config;
 
 			last_files.servers[name] = pair.servers(name, parsed);
 
@@ -338,131 +360,185 @@ function reason(ctx, output, content) {
 	return '';
 }
 
+// The name of this node in the pair. Its addresses tell best: the name in
+// its file may be that of the partner, when the file was copied from there.
+// "files" are those of the DHCP servers, "shared" those of the pair.
+function name_by_address(files, shared, own) {
+	for (let from in [ files, shared ])
+		for (let name in DHCP) {
+			let found = pair.name_here(name, from[name], own);
+
+			if (found != '')
+				return found;
+		}
+
+	return '';
+}
+
+// Whether what a node of this name said was said by this one. It remembers
+// that. Without a memory, or with that of a former release, its host name
+// has to do: not the one every router comes with, unless it is known that
+// this node took part.
+function is_own_word(env, memory, name) {
+	let label = env.label();
+
+	return memory.spoke == name || (memory.state.nodes[name].label == label && (memory.since > 0 ||
+		(label != 'OpenWrt' && length(filter(values(memory.state.nodes), node => node.label == label)) == 1)));
+}
+
+// While the interfaces come up a node has no addresses yet. Then it goes by
+// the name they told before, if a server still has it. '' when only the name
+// in the file is left and another node goes by that one.
+function own_name(env, memory, files, shared, own) {
+	let found = name_by_address(files, shared, own);
+
+	if (found != '')
+		return found;
+
+	if (memory.me != '')
+		for (let from in [ files, shared ])
+			for (let name in DHCP)
+				if (memory.me in pair.peer_names(name, from[name]))
+					return memory.me;
+
+	let other = memory.state.nodes[own.name];
+
+	if (other && !other.left && !is_own_word(env, memory, own.name))
+		return '';
+
+	return own.name != '' ? own.name : env.label();
+}
+
+function dhcp_items(state) {
+	let found = {};
+
+	for (let name in DHCP)
+		found[name] = state.items[name] ? parsed_item(name, state.items[name]).servers : null;
+
+	return found;
+}
+
+function identity(env, memory) {
+	let own = env.own();
+	let files = dhcp_files(env.ctx).servers;
+	let shared = dhcp_items(memory.state);
+
+	memory.me = name_by_address(files, shared, own) || (memory.me ?? '');
+	own.name = own_name(env, memory, files, shared, own);
+
+	return own;
+}
+
 // ---- the daemons -----------------------------------------------------------------
 
-// Whether Kea runs with a parsed file, by what config-get says. Kea adds the
-// defaults there, writes addresses in lower case and ranges without spaces,
-// and lists the control socket among several (measured with 3.0.4). So every
-// setting of the file has to be there, and a list has to be as long. What
-// is written in yet another way counts as different: the edit is then shown
-// as not applied until it is applied again.
-function matches_live(expected, live) {
-	if (type(expected) != type(live))
-		return false;
+// Whether a daemon was started after it was asked for, by the kernel's time.
+function started_since(env, name, asked) {
+	let age = env.daemon(name).age;
 
-	if (type(expected) == 'array') {
-		if (length(expected) != length(live))
-			return false;
-
-		for (let i = 0; i < length(expected); i++)
-			if (!matches_live(expected[i], live[i]))
-				return false;
-
-		return true;
-	}
-
-	if (type(expected) == 'object') {
-		for (let key, value in expected)
-			if (!(key in live)) {
-				if (key != 'control-socket' || !matches_live([ value ], live['control-sockets']))
-					return false;
-			}
-			else if (!matches_live(value, live[key])) {
-				return false;
-			}
-
-		return true;
-	}
-
-	return expected === live || (type(live) == 'string' &&
-		lc(replace(expected, /[ \t]+/g, '')) == lc(replace(live, /[ \t]+/g, '')));
+	return age != null && age <= asked.ago;
 }
 
-// Whether a daemon has read its file as it is now, by the times. "here" is
-// the file, with its revision, time and comparable text.
+// Whether a daemon has read its file as it is now, or null when nobody can
+// tell. "here" is the file, with its revision, time and comparable text.
 //
-// Kea tells how long ago it last read a file, in whole seconds. When this
-// application told it to since, the note on that says which file it was. A
-// reload from elsewhere is known by the time alone, and two seconds remain
-// in which that does not decide. Then it is looked at whether Kea still has
-// what it had when it last ran with a known file.
+// What Kea runs with has a hash. It is the same after every start with a
+// file, and the same for two files that mean the same to Kea: another order
+// of the reservations, a default that is written out (measured with 3.0.4).
+// So the hash Kea had with this file proves it, and the one it had with
+// another file proves the contrary only while the process is the same.
 //
-// Kea counts by the clock of the system. Set back meanwhile, that gives a
-// time in the future (measured: -57 after a step of a minute), which says
-// nothing about any file.
-function read_since(env, memory, name, here, status) {
+// Otherwise the time has to tell. When this application had Kea read this
+// very file, a process that was started since has read it. Kea also says how
+// long ago it last read a file, in whole seconds. A reload from elsewhere
+// about the second of the edit may have come before it or after it: that is
+// what nobody can tell. Kea counts by the clock of the system. Set back
+// meanwhile, that gives a time in the future (measured: -57 after a step of
+// a minute), which says nothing either.
+function has_read(env, memory, name, here, status) {
 	let asked = env.asked(name);
 	let last = memory.loaded[name];
+	let same = last != null && (last.sig == here.sig || (here.text != null && last.text == here.text));
 
-	// It still has what it had with another file. Whole seconds make a
-	// reload that did not happen look like one when that file was read in
-	// the very second in which this one was applied.
-	if (last?.hash && last.sig != here.sig && last.text != here.text && env.hash(name) == last.hash)
+	if (same && last.sig == here.sig && last.pid != null)
+		return true;
+
+	let hash = text(last?.hash) != '' ? env.hash(name) : '';
+	let kept = hash != '' && hash == last.hash;
+
+	if (same && kept)
+		return true;
+
+	if (last && !same && kept && last.pid == status.pid)
 		return false;
+
+	if (asked?.sig == here.sig && started_since(env, name, asked))
+		return true;
 
 	if (status.reload >= 0) {
-		if (asked?.sig && asked.sig == here.sig && status.reload <= asked.ago)
+		let at = env.now() - status.reload;
+
+		if ((asked?.sig == here.sig && status.reload <= asked.ago) || at > here.mtime + 1)
 			return true;
 
-		let read_at = env.now() - status.reload;
-
-		if (read_at < here.mtime || read_at > here.mtime + 1)
-			return read_at > here.mtime;
-
-		// The reload was one for another state of the file, and nobody
-		// looked since what Kea had then.
-		if (asked && asked.sig != here.sig && status.reload <= asked.ago && asked.ago - status.reload <= FOLLOW &&
-		    !(last?.at >= asked.at))
+		if (at < here.mtime - 1)
 			return false;
 	}
 
-	// No previous observation (including after a service restart), or
-	// no answer from config-hash-get, is not evidence of a reload.
-	if (!last?.hash)
-		return false;
-
-	let current = env.hash(name);
-
-	if (!current || current == last.hash || !here.parsed)
-		return false;
-
-	let live = env.command(name, { command: 'config-get' });
-
-	return live?.result === 0 && matches_live(here.parsed, live.arguments);
+	// Only when it is known to have read a file since the last one seen
+	return (last?.pid != null && last.pid != status.pid) || (hash != '' && !kept) ? null : false;
 }
 
-// The same, also for a file that was changed and changed back: Kea has not
-// read it again, and runs with just that.
-function has_read(env, memory, name, here, status) {
+// The same for a daemon without a control socket in its file, which nobody
+// can ask. A change of the file has procd start it again.
+function has_started_with(env, memory, name, here) {
+	let asked = env.asked(name);
+	let last = memory.loaded[name];
+	let daemon = env.daemon(name);
+
+	if (last?.sig == here.sig || (last?.pid != null && last.pid == daemon.pid && here.text != null && last.text == here.text))
+		return true;
+
+	return (asked?.sig == here.sig && started_since(env, name, asked)) ||
+		(daemon.age != null && env.now() - daemon.age > here.mtime + 1);
+}
+
+function note_loaded(memory, name, here, pid, hash) {
 	let last = memory.loaded[name];
 
-	return read_since(env, memory, name, here, status) ||
-		(here.text != null && last?.text == here.text && last.hash != '' && env.hash(name) == last.hash);
+	if (last?.sig != here.sig || last.pid == null)
+		memory.loaded[name] = last = { sig: here.sig, hash: hash(), text: here.text };
+
+	last.pid = pid;
 }
 
-function note_loaded(env, memory, name, here) {
-	if (memory.loaded[name]?.sig != here.sig)
-		memory.loaded[name] = { sig: here.sig, at: env.mono(), hash: env.hash(name), text: here.text };
-}
-
-// The state of a daemon that has not read its file since it was written.
+// The state of a daemon that is not known to have read its file, or null
+// when it has by now.
 //
-// A reload does not always reach it: procd sends its signal only when the
-// file differs from the one it saw last. A file that was written again as
-// it was could stay "not applied" for ever. So when somebody asked for a reload of this very file and nothing
-// came of it, Kea itself is told to read it, once for each time it was
-// asked for. Its answer also says why it does not load a file.
-function unread(env, memory, name, here) {
+// A reload does not always reach it: procd starts it again only when the
+// file differs from the one it saw last. And it is not always seen: Kea may
+// have the same hash as before, and a time that does not tell. So when
+// somebody asked for a reload of this very file and nothing shows that it
+// came to pass, Kea itself is told to read it, once for each time it was
+// asked for. Its answer proves it, and says why it does not load a file.
+//
+// The same with "doubt", after a reload from elsewhere about the second of
+// the edit, as from a script that writes the file and reloads Kea. Most
+// likely Kea has the file already, and then nothing changes by it.
+function unread(env, memory, name, here, doubt) {
 	let asked = env.asked(name);
+	let wish = asked?.sig == here.sig ? asked.at : null;
 
-	if (!asked || asked.sig != here.sig || asked.ago < FOLLOW)
+	if (wish != null ? asked.ago < FOLLOW : !doubt)
 		return { state: 'written' };
 
-	if (memory.pressed[name]?.asked != asked.at || memory.pressed[name].sig != here.sig) {
+	if (memory.pressed[name]?.sig != here.sig || memory.pressed[name].wish != wish) {
 		let reply = env.command(name, { command: 'config-reload' });
 
-		memory.pressed[name] = { asked: asked.at, sig: here.sig,
+		memory.pressed[name] = { wish, sig: here.sig,
 			error: reply?.result > 0 ? (reason(env.ctx, reply.text) || 'config-reload') : '' };
+
+		if (reply?.result === 0 && config.revision(config.path(env.ctx, name)) == here.sig)
+			return null;
 	}
 
 	return memory.pressed[name].error == '' ? { state: 'written' } :
@@ -479,6 +555,25 @@ function socket_errors(status) {
 
 function in_maintenance(status) {
 	return length(filter(status.reachable ? (status.ha ?? []) : [], relation => relation.local.state == 'in-maintenance')) > 0;
+}
+
+// Why a DHCP server should not be reloaded now, or null: it has to go on
+// serving because the partner cannot stand in for it, or cannot be asked. A
+// server that is not ready yet serves nobody. A passive backup never stands
+// in, so there is nothing to wait for.
+function hindrance(status) {
+	if (!status.reachable)
+		return status.reason in NO_SOCKET ? null : 'no-status';
+
+	if (in_maintenance(status))
+		return 'maintenance';
+
+	for (let relation in (status.ha ?? []))
+		if (relation.mode != 'passive-backup' && relation.local.state in SETTLED &&
+		    (!relation.remote.in_touch || relation.remote.interrupted || !(relation.remote.state in STANDS_IN)))
+			return 'partner-away';
+
+	return null;
 }
 
 // Whether a daemon runs with its file: { state, code, detail, errors }.
@@ -505,9 +600,15 @@ function activity(env, memory, name, here) {
 	let status = env.status(name);
 
 	if (!status.reachable) {
-		// Without a control socket nobody can ask it.
-		if (status.reason in NO_SOCKET)
+		// The file it was started with may have had a control socket.
+		if (status.reason in NO_SOCKET) {
+			if (!has_started_with(env, memory, name, here))
+				return { state: 'written' };
+
+			note_loaded(memory, name, here, daemon.pid, () => '');
+
 			return { state: 'runs' };
+		}
 
 		memory.silent[name] ??= env.mono();
 
@@ -516,10 +617,16 @@ function activity(env, memory, name, here) {
 
 	delete memory.silent[name];
 
-	if (memory.loaded[name]?.sig != here.sig && !has_read(env, memory, name, here, status))
-		return unread(env, memory, name, here);
+	let read = has_read(env, memory, name, here, status);
 
-	note_loaded(env, memory, name, here);
+	if (!read) {
+		let pending = unread(env, memory, name, here, read == null && !hindrance(status));
+
+		if (pending)
+			return pending;
+	}
+
+	note_loaded(memory, name, here, status.pid, () => env.hash(name));
 
 	let errors = socket_errors(status);
 	let deaf = { code: 'sockets', detail: errors[0], errors };
@@ -545,12 +652,18 @@ function activity(env, memory, name, here) {
 	return { state: 'runs', errors };
 }
 
+// Kea may name the number of the socket in an error, which is another one at
+// each try. It is no part of what is compared, nor of what is kept.
+function plain(error) {
+	return replace(error, /socket [0-9]+/g, 'socket');
+}
+
 // The errors of "now" that were not there before.
 function added(now, before) {
-	let remaining = slice(before ?? []);
+	let remaining = map(before ?? [], plain);
 
 	return filter(now ?? [], error => {
-		let at = index(remaining, error);
+		let at = index(remaining, plain(error));
 
 		if (at < 0)
 			return true;
@@ -560,57 +673,45 @@ function added(now, before) {
 	});
 }
 
-function note_sockets(memory, name, version, errors) {
+function note_sockets(memory, name, version, errors, runs) {
 	let last = memory.heard[name];
 
+	errors = map(errors, plain);
 	memory.heard[name] = last?.version == version ? { ...last, errors } : { version, errors, before: last?.errors };
+
+	// Which it does only with all of its sockets
+	if (runs)
+		memory.heard[name].whole = true;
 }
 
 // What a node says of an item, from what activity() found. "old" tells
-// that the sockets it cannot open were lost before this version: that is a
-// fault of the node, such as an interface without an address or another
-// DHCP server on it, and not one of the version.
-function word_of(memory, name, version, found) {
+// that the sockets it cannot open were lost before this version, or after
+// this version ran with all of them: that is a fault of the node, such as an
+// interface without an address or another DHCP server on it, and not one of
+// the version.
+function word_of(env, memory, name, version, found) {
 	let word = { version, state: found.state };
+	let said = memory.words[name];
 
 	if (found.code) {
 		word.code = found.code;
 		word.detail = text(found.detail);
 	}
 
+	// How long it lasts is no matter of the age of the version.
+	if (found.code == 'disabled')
+		word.at = said?.code == 'disabled' && said.at ? said.at : env.now();
+
 	if (found.errors)
-		note_sockets(memory, name, version, found.errors);
+		note_sockets(memory, name, version, found.errors, found.state == 'runs');
 
-	// The same goes for a version that ran here with all of its sockets, and
-	// it stays so when this program is started again.
 	if (found.code == 'sockets') {
-		let before = memory.heard[name].before;
-		let said = memory.words[name];
+		let heard = memory.heard[name];
 
-		word.old = (said?.version == version && (said.state == 'runs' || said.old == true)) ||
-			(before != null && !length(added(found.errors, before)));
+		word.old = heard.whole == true || (heard.before != null && !length(added(found.errors, heard.before)));
 	}
 
 	return word;
-}
-
-// Why a DHCP server should not be reloaded now, or null: it has to go on
-// serving because the partner cannot stand in for it, or cannot be asked. A
-// server that is not ready yet serves nobody. A passive backup never stands
-// in, so there is nothing to wait for.
-function hindrance(status) {
-	if (!status.reachable)
-		return status.reason in NO_SOCKET ? null : 'no-status';
-
-	if (in_maintenance(status))
-		return 'maintenance';
-
-	for (let relation in (status.ha ?? []))
-		if (relation.mode != 'passive-backup' && relation.local.state in SETTLED &&
-		    (!relation.remote.in_touch || relation.remote.interrupted || !(relation.remote.state in STANDS_IN)))
-			return 'partner-away';
-
-	return null;
 }
 
 // Changing an endpoint can itself break HA communication. Only attempt
@@ -687,15 +788,29 @@ function held_word(version, held) {
 		detail: config.CONFIGS[held.name].binary };
 }
 
-// A service switch or a change to any one file can reload every daemon.
-function reload_objection(env, except) {
+// Whether /etc/init.d/kea leaves a running daemon alone when it is told to
+// reload: procd starts those again whose file is another one than at their
+// start, and no others (measured). One that was told over its socket to read a
+// file since then would be started again.
+function spared(env, memory, name, own, status) {
+	let here = local(env, name, own);
+
+	return here.exists == true && !here.code && status.reachable && status.uptime - status.reload <= 1 &&
+		has_read(env, memory, name, here, status);
+}
+
+// Why a reload would leave clients without an answer, or null: it reaches a
+// DHCP server for which the partner cannot stand in. Those in "except" are
+// looked after elsewhere. With "all" every server is started again.
+function reload_objection(env, memory, own, except, all) {
 	for (let name in DHCP) {
-		if (name == except || !env.daemon(name).running)
+		if (name in except || !env.daemon(name).running)
 			continue;
 
-		let found = hindrance(env.status(name));
+		let status = env.status(name);
+		let found = hindrance(status);
 
-		if (found)
+		if (found && (all || !spared(env, memory, name, own, status)))
 			return found;
 	}
 
@@ -726,20 +841,42 @@ function come_up(env, memory, name, here, before) {
 	return found;
 }
 
+// The state in the shared file: { state }, { code }, or {} without a file.
+function read_shared(env) {
+	let sections = env.sections();
+
+	return sections ? pair.decode(sections) : {};
+}
+
+// Whether another node says that its server for an item does not run.
+function partner_gone(state, me, name) {
+	for (let node, word in state.nodes) {
+		let said = word.items[name];
+
+		if (node != me && (said?.state in GONE || said?.code == 'not-running'))
+			return true;
+	}
+
+	return false;
+}
+
 // Whether a server finds its partner with the file it runs with. When it
-// does not, the partner's node is asked: one that is away is no fault of the
-// file.
-function meets_partner(env, name) {
+// does not, the partner's node is asked: one that is away, or whose server
+// does not run, is no fault of the file.
+function meets_partner(env, memory, name) {
 	for (let waited = 0; waited < COME_UP; waited++) {
 		let status = env.status(name);
 
-		if (status.reachable && in_contact(status))
+		if (status.reachable ? in_contact(status) : status.reason in NO_SOCKET)
 			return true;
 
 		env.sleep(1000);
 	}
 
-	return !env.push(SESSION);
+	if (!env.push(SESSION))
+		return true;
+
+	return partner_gone(pair.merge(memory.state, read_shared(env).state), memory.me, name);
 }
 
 // ---- taking a version ------------------------------------------------------------
@@ -790,7 +927,9 @@ function take_services(env, memory, me, name, item, own, edit, words) {
 	if (other)
 		return held_word(item.version, other);
 
-	let objection = kea_runs ? reload_objection(env, null) : null;
+	// One that is to be switched off has no partner left when the other node
+	// was first.
+	let objection = kea_runs ? reload_objection(env, memory, own, filter(differ, daemon => !wanted[daemon])) : null;
 
 	if (objection)
 		return { version: item.version, state: 'waits', code: objection };
@@ -862,13 +1001,15 @@ function try_out(env, memory) {
 	let found = come_up(env, memory, name, here, trial.errors);
 	let fresh = added(found.errors, trial.errors);
 	let code = 'does-not-run';
-	// A server that is still not ready is waiting for the partner when that
-	// one went away meanwhile, and otherwise does not get on.
+	// A server that is still not ready does not get on, or it waits for the
+	// partner: because that one went away meanwhile, or because it does not
+	// find it with this file.
+	let waits = found.state == 'starting' && !found.code;
 	let stuck = found.state == 'starting' && found.code != 'disabled' && in_touch(env.status(name));
 	let worse = found.code == 'sockets' ? length(fresh) > 0 :
 		(found.code == 'no-answer' ? !trial.silent : stuck || found.state in [ 'failed', 'written' ]);
 
-	if (!worse && trial.contact && found.state == 'runs' && !meets_partner(env, name)) {
+	if (!worse && trial.contact && (found.state == 'runs' || waits) && !meets_partner(env, memory, name)) {
 		worse = true;
 		code = 'no-contact';
 	}
@@ -883,7 +1024,7 @@ function try_out(env, memory) {
 	if (trial.lost)
 		unshift(memory.lost, trial.lost);
 
-	return word_of(memory, name, trial.version, found);
+	return word_of(env, memory, name, trial.version, found);
 }
 
 // A trial this program did not see the end of.
@@ -899,6 +1040,13 @@ function resume(env, memory) {
 
 	if (current == null)
 		return { version: trial.version, state: 'failed', code: 'busy' };
+
+	// Left by 0.17.0 in an upgrade: without the hash of the contents, and with
+	// the version in "known" already. So the file has to say the same.
+	if (length(split(text(trial.written), ':')) == 3 && index(current, trial.written + ':') == 0 &&
+	    memory.known[name]?.version == trial.version &&
+	    local(env, name, identity(env, memory)).text == memory.known[name].text)
+		trial.written = current;
 
 	if (current != trial.written) {
 		// The journal can also precede the initial rename.
@@ -982,7 +1130,7 @@ function take(env, memory, me, name, item, here, own, edit, words) {
 	if (other)
 		return held_word(item.version, other);
 
-	let objection = reads ? reload_objection(env, name) : null;
+	let objection = reads ? reload_objection(env, memory, own, [ name ]) : null;
 
 	if (objection)
 		return waits(objection);
@@ -1005,7 +1153,7 @@ function take(env, memory, me, name, item, here, own, edit, words) {
 		memory.trial = {
 			name, version: item.version, author: item.author, base, backup, written, former, next,
 			errors: status.reachable ? socket_errors(status) : [],
-			silent: daemon.running && !status.reachable,
+			silent: daemon.running && !status.reachable && !(status.reason in NO_SOCKET),
 			dead: daemon.died,
 			contact, lost
 		};
@@ -1033,7 +1181,7 @@ function take(env, memory, me, name, item, here, own, edit, words) {
 		if (note)
 			unshift(memory.lost, note);
 
-		return word_of(memory, name, item.version, activity(env, memory, name, { sig: saved.revision, mtime: 0 }));
+		return word_of(env, memory, name, item.version, activity(env, memory, name, { sig: saved.revision, mtime: 0 }));
 	}
 
 	if (status.reachable)
@@ -1091,12 +1239,12 @@ function in_file(env, memory, name, item, here) {
 	let before = memory.words[name];
 
 	if (before?.version != item.version || before.state != 'runs' || name == pair.SERVICES)
-		return word_of(memory, name, item.version, activity(env, memory, name, here));
+		return word_of(env, memory, name, item.version, activity(env, memory, name, here));
 
 	// A confirmed file does not establish current service readiness.
 	if (env.daemon(name).running) {
 		delete memory.down[name];
-		return word_of(memory, name, item.version, activity(env, memory, name, here));
+		return word_of(env, memory, name, item.version, activity(env, memory, name, here));
 	}
 
 	memory.down[name] ??= env.mono();
@@ -1106,7 +1254,7 @@ function in_file(env, memory, name, item, here) {
 
 	delete memory.down[name];
 
-	return word_of(memory, name, item.version, activity(env, memory, name, here));
+	return word_of(env, memory, name, item.version, activity(env, memory, name, here));
 }
 
 function settle(env, memory, me, name, own, words) {
@@ -1177,64 +1325,6 @@ function settle(env, memory, me, name, own, words) {
 
 // ---- one look -----------------------------------------------------------------------
 
-// The name of this node in the pair. Its addresses tell best: the name in
-// its file may be that of the partner, when the file was copied from there.
-// "files" are those of the DHCP servers, "shared" those of the pair.
-function name_by_address(files, shared, own) {
-	for (let from in [ files, shared ])
-		for (let name in DHCP) {
-			let found = pair.name_here(name, from[name], own);
-
-			if (found != '')
-				return found;
-		}
-
-	return '';
-}
-
-// While the interfaces come up a node has no addresses yet. Then it goes by
-// the name they told before, "me", if a server still has it. '' when only
-// the name in the file is left and another node goes by that one.
-function own_name(env, files, shared, own, me, state) {
-	let found = name_by_address(files, shared, own);
-
-	if (found != '')
-		return found;
-
-	if (me != '')
-		for (let from in [ files, shared ])
-			for (let name in DHCP)
-				if (me in pair.peer_names(name, from[name]))
-					return me;
-
-	let other = state.nodes[own.name];
-
-	if (other && !other.left && other.label != env.label() && !length(own.addresses))
-		return '';
-
-	return own.name != '' ? own.name : env.label();
-}
-
-function dhcp_items(state) {
-	let found = {};
-
-	for (let name in DHCP)
-		found[name] = state.items[name] ? parsed_item(name, state.items[name]).servers : null;
-
-	return found;
-}
-
-function identity(env, memory) {
-	let own = env.own();
-	let files = dhcp_files(env.ctx).servers;
-	let shared = dhcp_items(memory.state);
-
-	memory.me = name_by_address(files, shared, own) || (memory.me ?? '');
-	own.name = own_name(env, files, shared, own, memory.me, memory.state);
-
-	return own;
-}
-
 // What keeps the files of this node from being those of a pair: null, or
 // { item, code, detail }. Without a file that cannot be shared a pair would
 // be started that has none, and take that of the partner.
@@ -1242,6 +1332,9 @@ export function start_objection(env, memory) {
 	memory ??= load_memory(env.ctx);
 
 	let own = identity(env, memory);
+
+	if (own.name == '')
+		return { item: 'dhcp4', code: 'unknown-name', detail: dhcp_files(env.ctx).name };
 
 	for (let name in config.CONFIG_ORDER) {
 		let daemon = env.daemon(name);
@@ -1333,21 +1426,15 @@ function write_shared(env, content, seen) {
 	return true;
 }
 
-// The state in the shared file: { state }, { code }, or {} without a file.
-function read_shared(env) {
-	let sections = env.sections();
-
-	return sections ? pair.decode(sections) : {};
-}
-
 // Why clients would be left without an answer for some seconds if this node
 // of a pair had Kea read its files now, or null. The pages ask the user
 // then: with a partner that is gone for good there is no better moment.
-export function apply_objection(env) {
-	let read = read_shared(env);
-	let state = pair.merge(read_memory(env.ctx).state, read.state);
+export function apply_objection(env, action) {
+	let memory = load_memory(env.ctx);
 
-	return state.enabled ? reload_objection(env, null) : null;
+	memory.state = pair.merge(memory.state, read_shared(env).state);
+
+	return memory.state.enabled ? reload_objection(env, memory, identity(env, memory), [], action == 'restart') : null;
 };
 
 // Look once at the pair and at the files of this node, and do what is to be
@@ -1422,10 +1509,16 @@ export function step(env, memory) {
 		}
 	}
 
+	// Without a name nothing is said or done, see own_name(). What the user
+	// asked for is kept all the same.
+	let named = me != '';
+
+	memory.unnamed = memory.state.enabled && !named ? (memory.unnamed || env.now()) : 0;
+
 	// Where a pair is started, on which node, says whose configuration it
 	// is to have. The other node joins with nothing of its own, also when
 	// it was in the pair before and was changed since.
-	if (memory.state.enabled && memory.since != memory.state.changed) {
+	if (memory.state.enabled && named && memory.since != memory.state.changed) {
 		if (!('start' in actions))
 			memory.known = {};
 
@@ -1434,16 +1527,15 @@ export function step(env, memory) {
 		memory.arrived = {};
 	}
 
-	// Not known yet which node this is: see own_name().
-	if (memory.state.enabled && me == '')
-		return { enabled: true, settled: false };
-
-	if (memory.state.enabled) {
+	if (memory.state.enabled && named) {
 		let words = memory.trial ? memory.words : {};
 
 		for (let name in pair.ITEMS) {
-			if (memory.trial || (env.installed && !env.installed()))
+			if (memory.trial || (env.installed && !env.installed())) {
+				// What was not looked at is as it was.
+				words = { ...memory.words, ...words };
 				break;
+			}
 
 			let word = settle(env, memory, me, name, own, words);
 
@@ -1461,6 +1553,7 @@ export function step(env, memory) {
 			return { enabled: memory.state.enabled, settled: false };
 
 		memory.words = words;
+		memory.spoke = me;
 		pair.speak(memory.state, me, env.label(), words, memory.lost);
 
 		let kept = memory.trial?.backup ? { [memory.trial.name]: [ memory.trial.backup ] } : {};
@@ -1510,7 +1603,7 @@ export function step(env, memory) {
 
 	let open = filter(keys(memory.words), name => !(memory.words[name].state in pair.IN_FORCE));
 
-	return { enabled: memory.state.enabled, settled: !memory.pending && !length(open) && !length(memory.down) };
+	return { enabled: memory.state.enabled, settled: !memory.unnamed && !memory.pending && !length(open) && !length(memory.down) };
 };
 
 // The application is being removed from this node: tell the partner, which
@@ -1563,6 +1656,9 @@ function held_file(ctx, name) {
 }
 
 function hold(env, seconds) {
+	if (seconds < 1)
+		return;
+
 	for (let name in DHCP) {
 		if (!env.daemon(name).running || env.status(name).reason in NO_SOCKET)
 			continue;
@@ -1590,13 +1686,17 @@ export function release(env) {
 	let done = true;
 	let former = fs.dirname(env.ctx.lock_file) + '/pair-held';
 
-	// Left by 0.17.0, which held both servers without a name for it
+	// Left by 0.17.0, which held both servers without a name for it. Each is
+	// let go once: later that would end a dhcp-disable of the user.
 	if (config.is_file(former)) {
-		for (let name in DHCP)
-			if (env.daemon(name).running && env.command(name, { command: 'dhcp-enable' })?.result !== 0)
-				done = false;
+		let names = filter(split(fs.readfile(former) ?? '', ' '), name => name in DHCP);
+		let held = filter(length(names) ? names : DHCP, name => env.daemon(name).running &&
+			!(env.status(name).reason in NO_SOCKET) && env.command(name, { command: 'dhcp-enable' })?.result !== 0);
 
-		if (done)
+		if (length(held))
+			done = false;
+
+		if (!length(held) || !config.write_private(former, join(' ', held)))
 			fs.unlink(former);
 	}
 
@@ -1652,6 +1752,9 @@ function about_to_take(memory, lately) {
 
 export function return_to_pair(env, memory) {
 	let deadline = env.mono() + HOLD;
+	let left = () => deadline - env.mono();
+	// Short at first, for the reason given at SESSION_HELD
+	let ask = () => env.push(min(left() > HOLD / 2 ? SESSION_HELD : SESSION, max(1, left()) * 1000));
 
 	if (!memory.state.enabled) {
 		release(env);
@@ -1664,9 +1767,9 @@ export function return_to_pair(env, memory) {
 
 	// Told again and again: Kea may only just have come up, and may have
 	// read its files since.
-	while (!reached && env.mono() < deadline) {
-		hold(env, deadline - env.mono());
-		reached = env.push(SESSION);
+	while (!reached && left() > 0) {
+		hold(env, left());
+		reached = ask();
 
 		if (!reached)
 			env.sleep(1000);
@@ -1675,13 +1778,13 @@ export function return_to_pair(env, memory) {
 	// The partner may have had to put its newer state over an older file of
 	// this node first.
 	if (reached) {
-		for (let i = 0; i < 3; i++) {
-			hold(env, HOLD);
+		for (let i = 0; i < 3 && left() > 0; i++) {
+			hold(env, left());
 			env.sleep(1000);
 		}
 
-		env.push(SESSION);
-		hold(env, HOLD);
+		ask();
+		hold(env, left());
 	}
 
 	env.log(reached ? 'back in the pair, the partner was asked for its configuration' :
@@ -1700,10 +1803,10 @@ export function return_to_pair(env, memory) {
 	// applied is not waited for long: the partner serves without it as well.
 	let since = env.mono();
 
-	while (reached && env.mono() < deadline && about_to_take(memory, env.mono() - since < 2 * FOLLOW)) {
-		hold(env, HOLD);
+	while (reached && left() > 0 && about_to_take(memory, env.mono() - since < 2 * FOLLOW)) {
+		hold(env, left());
 		env.sleep(1000);
-		env.push(SESSION);
+		ask();
 		found = step(env, memory);
 	}
 
@@ -1749,7 +1852,7 @@ function read_all(env) {
 	for (let name, item in state.items)
 		item.content = '';
 
-	last_read = { key, at: env.mono(), file: read.code ?? 'ok', arrived: memory.arrived, me: memory.me,
+	last_read = { key, at: env.mono(), file: read.code ?? 'ok', memory: { ...memory, state },
 		state, here, shared, peers, members };
 
 	return last_read;
@@ -1759,8 +1862,16 @@ function read_all(env) {
 export function report(env, details) {
 	let all = read_all(env);
 	let state = all.state;
-	let me = own_name(env, all.here, all.shared, env.own(), all.me, state);
-	let found = pair.verdict(state, env.now(), all.arrived, all.members);
+	let me = own_name(env, all.memory, all.here, all.shared, env.own());
+	let found = pair.verdict(state, env.now(), all.memory.arrived, all.members);
+
+	if (state.enabled && me == '') {
+		let bad = all.memory.unnamed && env.now() - all.memory.unnamed > pair.GRACE;
+
+		unshift(found.problems, { node: '', item: 'dhcp4', code: 'unknown-name', detail: dhcp_files(env.ctx).name,
+			level: bad ? 'bad' : 'wait' });
+		found.level = bad || found.level == 'bad' ? 'bad' : 'wait';
+	}
 
 	// Diagnostic text may predate a secret rotation or have come from
 	// an older peer. No current configuration can safely redact it.

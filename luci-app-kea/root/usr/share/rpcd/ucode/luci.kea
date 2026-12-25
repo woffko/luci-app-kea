@@ -199,8 +199,8 @@ const methods = {
 	setInitAction: {
 		args: { action: 'action', anyway: false },
 		call: function(request) {
-			if (request.args.action == 'reload' && !request.args.anyway) {
-				let reason = pairing.apply_objection(node.env(ctx));
+			if (request.args.action in [ 'reload', 'restart' ] && !request.args.anyway) {
+				let reason = pairing.apply_objection(node.env(ctx), request.args.action);
 
 				if (reason)
 					return { result: false, error: 'the partner cannot stand in', reason };

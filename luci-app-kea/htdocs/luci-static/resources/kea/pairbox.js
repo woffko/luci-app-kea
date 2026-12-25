@@ -96,11 +96,12 @@ return baseclass.extend({
 	render: function(state, said, always, act) {
 		var nodes = [];
 		var buttons = [];
+		var may = L.hasViewPermission() !== false;
 
 		if (said.kind === "none" || (said.kind === "ok" && !always && !said.replaced.length))
 			return nodes;
 
-		if (said.canStart)
+		if (may && said.canStart)
 			buttons.push(button("kea-pair-start", "action", _("Use the configuration of this node for both"), function() {
 				dialogs.confirm(_("One configuration for the pair"), [
 					_("The configuration of Kea on this node becomes the one of the pair. %s checks it, keeps a backup of its own files and takes it over; its Kea reads the new files while this node goes on serving. Only the name of the server and its own addresses stay different.").format(pair.partners(state))
@@ -109,13 +110,13 @@ return baseclass.extend({
 				}, "positive");
 			}));
 
-		if (said.canRetry)
+		if (may && said.canRetry)
 			buttons.push(button("kea-pair-retry", "action", _("Try again"), function() {
 				return act("retry");
 			}));
 
 		/* Where the pair was started. */
-		if (said.canStop && always)
+		if (may && said.canStop && always)
 			buttons.push(button("kea-pair-stop", "neutral", _("End the pair…"), function() {
 				dialogs.confirm(_("Separate configurations"), [
 					_("Every node keeps the configuration of Kea it has now, and a change stays on the node it is made on. The nodes go on standing in for each other, so this is only for taking a node out, or for a change that must not reach %s yet.").format(pair.partners(state))
@@ -133,11 +134,11 @@ return baseclass.extend({
 					}, [])) ] : [])));
 
 		if (said.replaced.length)
-			nodes.push(widgets.notice("warning kea-pair-replaced", paragraphs(said.replaced).concat([
+			nodes.push(widgets.notice("warning kea-pair-replaced", paragraphs(said.replaced).concat(may ? [
 				E("p", {}, button("kea-pair-seen", "neutral", _("Do not show this again"), function() {
 					return act("seen");
 				}))
-			])));
+			] : [])));
 
 		return nodes;
 	}

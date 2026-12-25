@@ -231,6 +231,24 @@ main(async (page) => {
 		assert.deepEqual(said, [ false, false, true ]);
 		ok("where the partner cannot stand in the page asks, and does what the user says");
 
+		/* A restart reaches every daemon, whether its file changed or not. */
+		await openPage(page, "services", "Kea Services");
+		said.length = 0;
+
+		const restart = page.locator("#view .cbi-section", { hasText: "Init Service" }).locator("button", { hasText: /^Restart$/ });
+
+		await restart.click();
+		await alone.waitFor();
+		await alone.locator("button", { hasText: /^Cancel$/ }).click();
+		await alone.waitFor({ state: "hidden" });
+		assert.deepEqual(said, [ false ]);
+		await restart.click();
+		await alone.waitFor();
+		await alone.locator("button", { hasText: /^Restart anyway$/ }).click();
+		await expectNotification(page, "Kea init action completed.");
+		assert.deepEqual(said, [ false, false, true ]);
+		ok("the same before a restart on the Services page");
+
 		state.actions = {};
 
 		state.running = false;

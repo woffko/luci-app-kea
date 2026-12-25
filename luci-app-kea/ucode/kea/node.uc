@@ -60,6 +60,9 @@ function virtual_addresses(ctx) {
 	let found = [];
 
 	committed(ctx).foreach('ha-cluster', 'vip', section => {
+		if (!uci_bool(section.enabled, true))
+			return;
+
 		for (let key in [ 'address', 'address6' ])
 			for (let address in split(text(section[key]), /[ \t]+/))
 				if (address != '')
@@ -283,7 +286,7 @@ export function delist(ctx) {
 		let extra = filter(keys(section), key => index(key, '.') != 0 &&
 			!(key in [ 'enabled', 'managed_by', 'config_files' ]));
 		let marked = section.managed_by == 'luci-app-kea' ||
-			(section.managed_by == null && match(section['.name'], /^kea[0-9]*$/));
+			(section.managed_by == null && section['.name'] == GROUP);
 
 		if (marked && section.enabled == '1' && !length(extra) && length(files) == 1)
 			push(ours, section['.name']);
@@ -325,6 +328,15 @@ export function cluster_runs(ctx) {
 	return has_running(instances_of(ctx, 'ha-cluster'));
 };
 
+// Seconds since a process was started. The kernel counts that in hundredths
+// since the start of the system; it is the 20th word after the name, which
+// is in brackets and may have blanks.
+function age(pid) {
+	let words = split(split(fs.readfile(`/proc/${pid}/stat`) ?? '', ') ')[-1] ?? '', ' ');
+
+	return pid && length(words) > 19 ? int(clock(true)[0] - words[19] / 100) : null;
+}
+
 function daemon(ctx, name) {
 	let known = config.CONFIGS[name];
 	let state = instances_of(ctx, 'kea')[known.instance];
@@ -335,7 +347,9 @@ function daemon(ctx, name) {
 		running: state?.running == true,
 		// procd keeps an instance that ended by itself, and drops one that
 		// was stopped.
-		died: state != null && state.running != true
+		died: state != null && state.running != true,
+		pid: state?.pid,
+		age: age(state?.pid)
 	};
 }
 
@@ -346,6 +360,7 @@ function daemon_status(ctx, name) {
 	// Seconds since it last read its file
 	if (found.reachable) {
 		found.reload = +reply.arguments.reload || 0;
+		found.pid = +reply.arguments.pid || 0;
 
 		let disabled = reply.arguments['dhcp-state'];
 
@@ -442,14 +457,7 @@ export function env(ctx) {
 			if (!note)
 				return null;
 
-			let sig = note.files[name];
-			let path = config.path(ctx, name);
-
-			// 0.17.0 noted a file without the hash of its contents
-			if (sig && sig == config.stat_revision(path))
-				sig = config.revision(path);
-
-			return { at: note.at, ago: uptime() - note.at, sig };
+			return { at: note.at, ago: uptime() - note.at, sig: note.files[name] };
 		},
 		// What tells one configuration Kea runs with from another
 		hash: name => text(runtime.control(ctx, name, 'config-hash-get')?.arguments?.hash),

@@ -121,6 +121,15 @@ test("a file of a later version is told before anything else, and nothing can be
 	assert.match(said.lines[0], /later version/);
 });
 
+test("a node that does not know its name says what to check", () => {
+	const problems = [ { node: "", item: "dhcp4", code: "unknown-name", detail: "one", level: "wait" } ];
+	const said = pair.describe(state({ me: "", level: "wait", problems }));
+
+	assert.match(said.lines[0], /does not know which server of the pair it is.*\(one\)/);
+	problems[0].detail = "";
+	assert.doesNotMatch(pair.describe(state({ me: "", level: "wait", problems })).lines[0], /\(\)|%/);
+});
+
 test("a pair can be ended, nodes that are apart cannot", () => {
 	assert.equal(pair.describe(state()).canStop, true);
 	assert.equal(pair.describe(state({ enabled: false })).canStop, false);

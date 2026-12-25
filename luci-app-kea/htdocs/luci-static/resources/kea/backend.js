@@ -129,8 +129,8 @@ var callInitAction = rpc.declare({
 
 /* Why the partner cannot stand in while Kea reads its files. */
 var RELOAD_REASONS = {
-	"partner-away": _("The other server of the pair cannot stand in for this one at the moment: it is off, starts, or has lost contact."),
-	"maintenance": _("This server is in maintenance. A reload can end that."),
+	"partner-away": _("The other server of the pair cannot stand in for this one at the moment: it is off, starting, in maintenance or has ended high availability, or the two have lost contact."),
+	"maintenance": _("This server is in maintenance. Reading its files can end that."),
 	"no-status": _("Kea does not say whether the other server of the pair can stand in for this one: its control socket does not answer.")
 };
 
@@ -614,20 +614,23 @@ return baseclass.extend({
 	},
 
 	/*
-	 * Have Kea read its files. On a node whose partner cannot answer the
-	 * clients meanwhile the user is asked first. Resolves to the reply of
-	 * the backend, or to { later: true } when the user says no.
+	 * Have Kea read its files, with "restart" by starting every daemon
+	 * again. On a node whose partner cannot answer the clients meanwhile
+	 * the user is asked first. Resolves to the reply of the backend, or to
+	 * { later: true } when the user says no.
 	 */
-	reloadKea: function() {
-		return callInitAction("reload", false).then(function(result) {
+	reloadKea: function(restart) {
+		var action = restart ? "restart" : "reload";
+
+		return callInitAction(action, false).then(function(result) {
 			if (!result || !result.reason)
 				return result;
 
-			return dialogs.ask(_("Reload Kea"), [
+			return dialogs.ask(restart ? _("Restart Kea") : _("Reload Kea"), [
 				E("p", {}, [ RELOAD_REASONS[result.reason] || RELOAD_REASONS["partner-away"] ]),
-				E("p", {}, _("Clients get no answer until Kea has read its files and is ready again, usually for less than half a minute. Addresses in use stay valid."))
-			], _("Reload anyway")).then(function(confirmed) {
-				return confirmed ? callInitAction("reload", true) : { later: true };
+				E("p", {}, _("Clients may get no answer until Kea has read its files and is ready again, usually for less than half a minute. Addresses in use stay valid."))
+			], restart ? _("Restart anyway") : _("Reload anyway")).then(function(confirmed) {
+				return confirmed ? callInitAction(action, true) : { later: true };
 			});
 		});
 	},

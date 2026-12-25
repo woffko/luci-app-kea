@@ -694,7 +694,7 @@ export function decode(sections) {
 				since: +said.since || 0,
 				left: said.left == true,
 				items: object(said.items),
-				lost: list(said.lost)
+				lost: slice(list(said.lost), 0, LOST_MAX)
 			};
 		}
 	}
@@ -796,6 +796,11 @@ export function verdict(state, now, arrived, names) {
 			}
 			else if (said.state == 'starting') {
 				problem.code = text(said.code) || 'starting';
+
+				// Told not to answer: that lasts as long as it does, whatever
+				// the age of the version.
+				if (problem.code == 'disabled' && +said.at)
+					problem.level = now - said.at > GRACE || said.at - now > GRACE ? 'bad' : 'wait';
 			}
 			else if (said.state == 'stopped' && runs_on_other(node, name, item)) {
 				// It has the file, and is no stand-in all the same.
