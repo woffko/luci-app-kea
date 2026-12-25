@@ -5,8 +5,9 @@ repository as configuration. The pictures of the leases, the raw editor and
 the import are from version `0.7.0`, where these pages look the same; those
 of the DHCP pages and the warning are from `0.8.0`, the Overview page as a
 whole and the leases on the status overview of LuCI from `0.12.0`, the
-Services page from `0.14.0`, the others from `0.9.0`. `test/browser/screenshots.js` regenerates them; see
-[DEVELOPMENT.md](DEVELOPMENT.md#screenshots).
+Services page from `0.14.0`, those of a pair with one configuration from
+`0.17.1`, the others from `0.9.0`. `test/browser/screenshots.js` regenerates
+them; see [DEVELOPMENT.md](DEVELOPMENT.md#screenshots).
 
 ## Overview
 
@@ -81,6 +82,33 @@ peers can be taken from the nodes of the cluster. The picture shows the
 form after **Fill in from ha-cluster**; nothing is saved yet.
 
 ![High availability tab filled in from the nodes of a cluster](images/ha-fill.png)
+
+## One configuration for a pair
+
+On two routers with `ha-cluster` whose Kea servers stand in for each other,
+Overview says at the top how the two configurations compare. Before a pair
+is started each node keeps its own. The button is pressed once, on the node
+whose configuration is right.
+
+![Overview of a node whose pair has not been started](images/pair-start.png)
+
+From then on a change applied on either node changes both, and the notice
+says when and where the last one was made.
+
+![Overview of a pair with the same configuration on both nodes](images/pair.png)
+
+When a node cannot take a change, both nodes say so, with the node, the file
+and the reason. Here the other router lacks a hook library.
+
+![Overview of a pair whose other node refused a change](images/pair-refused.png)
+
+**Reload**, and **Save & Apply** on the editor pages, ask first when the
+other server cannot stand in.
+
+![Question before a reload while the other server is away](images/pair-question.png)
+
+For these pictures the page was told the state of the pair instead of
+asking a second router.
 
 ## Changes before saving
 

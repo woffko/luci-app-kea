@@ -51,12 +51,8 @@ Menu location: **Services > Kea DHCP**.
   bring its firewall rules up to date when Kea takes a new configuration,
   so that the ports of the peer URLs stay open between the nodes.
 - **One configuration for the pair**: with `ha-cluster` on both routers of
-  a high availability pair, choose the source on **Overview**. Each node
-  keeps its own server name and local addresses. Each checks incoming
-  changes with Kea and backs up the file it replaces. The pages show the
-  last reported state of each node, pending changes and conflicts.
-  [How the pair works](docs/DESIGN.md#one-configuration-for-a-pair)
-  explains when a node waits or restores its previous file.
+  a high availability pair, a change applied on either router changes both.
+  See [One configuration for two routers](#one-configuration-for-two-routers).
 - **Leases**: the DHCPv4 and DHCPv6 leases in use, with remaining time,
   read from the lease files of Kea; also on the Overview page and on the
   status overview of LuCI, where the leases of dnsmasq are shown otherwise,
@@ -101,6 +97,48 @@ its interface is ready, Kea opens no socket and stays that way unless it is
 told to retry. The pages write those retries when they make Kea listen on
 an interface, warn about a file without them, and show on Overview and
 Services whether a running daemon has its sockets open.
+
+## One configuration for two routers
+
+The two servers of a high availability pair exchange their leases. Kea does
+not exchange their configuration, so a reservation added on one router would
+be missing when the other takes over. With `ha-cluster` and this application
+on both routers, the application keeps the two the same.
+
+1. Set up high availability on both routers and install the same version of
+   the application on them.
+2. Open **Overview** on the router whose configuration is right and press
+   **Use the configuration of this node for both**. Nothing is passed on
+   before that.
+3. From then on make a change on either router, with **Save & Apply**. The
+   other one follows within seconds.
+
+<img src="docs/images/pair.png" alt="Overview with the notice that the configurations of both nodes match" width="820">
+
+What to expect:
+
+- Subnets, pools, options, reservations, hooks and loggers are shared, and
+  which daemons are switched on, except for the switch of `kea-dhcp4`, which
+  `ha-cluster` sets. A router keeps only its server name and its own
+  interface addresses.
+- Each router checks a change with its own Kea and backs up the file it
+  replaces. If Kea does not come up with the new one, the router goes back
+  to the former file and both say so.
+- The routers read a change one after the other. While the partner cannot
+  stand in, a router does not take a change from it, and **Save & Apply**
+  and **Reload** on the pages ask before they interrupt DHCP.
+- A router that was switched off asks its partner for a newer configuration
+  before it answers clients. It waits 30 seconds at most.
+- When both were changed while they could not reach each other, the later
+  change counts. The other one is in the backups, and the page says so until
+  you have read it.
+- With `ha-cluster` up to 2.0.0-r33, a change that arrives also makes the
+  router apply every other change in its `/etc/config` that is still
+  waiting, even one only typed with `uci set`. Leave none there. What a
+  LuCI page saved without applying is not affected.
+
+[How the pair works](docs/DESIGN.md#one-configuration-for-a-pair) has the
+details.
 
 ## Screenshots
 
@@ -169,7 +207,7 @@ The full list is in [docs/STATUS.md](docs/STATUS.md).
 because the configuration files shipped with Kea enable lease file cleanup,
 and the DHCP daemons do not start without it.
 
-Tested on OpenWrt 25.12.6 and 25.12.5 x86-64 with Kea 3.0.4 (November 2026).
+Tested on OpenWrt 25.12.6 and 25.12.5 x86-64 with Kea 3.0.4 (December 2026).
 Earlier versions were tested on OpenWrt 25.12.3 with Kea 3.0.2.
 
 ## Installation

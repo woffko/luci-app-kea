@@ -1,6 +1,6 @@
 # Project Status
 
-Status date: 2026-12-24. Package version `0.17.1-r1`, alpha.
+Status date: 2026-12-25. Package version `0.17.1-r1`, alpha.
 
 This is a code-level inventory of what exists and what is missing. The work
 needed to close the gaps is ordered in [ROADMAP.md](ROADMAP.md). Packaging
@@ -263,6 +263,17 @@ the router and six browser tests. By hand on that machine:
   and not after "enable". The call of the application returned in 0.01
   seconds each time.
 
+The package file of `v0.17.1` was built by the release workflow from the
+tagged commit and passed the 336 backend tests and nine browser tests in
+that run, on OpenWrt 25.12.6 under QEMU with Kea 3.0.4. It holds the same
+files as the package that passed the 52 cases on two machines. With the
+owner's go it was installed on both routers of the owner's high
+availability pair, the standby first: both Kea servers kept their process
+and their file, the pair stayed in hot standby, the virtual addresses
+answered every one of 60 pings while the primary was upgraded, and both
+nodes say that the pair is identical. No edit was made there with this
+version yet.
+
 `0.17.1-r1`, in its pull request, passed the 336 backend tests and nine
 browser tests on OpenWrt 25.12.6 under QEMU with Kea 3.0.4, and the 52
 cases of `test/run-pair-tests.sh` on two such machines with `ha-cluster`
@@ -285,8 +296,6 @@ cases of `test/run-pair-tests.sh` on two such machines with `ha-cluster`
 - A `dhcp-disable` with an origin of its own does not touch one of the
   user, and a reload of Kea ends it; one without an origin outlives the
   reload and loses its time limit.
-
-It is not on the owner's routers yet.
 
 The package file of `v0.17.0` was built by the release workflow from the
 tagged commit and passed the 286 backend tests and nine browser tests in
@@ -698,7 +707,7 @@ Kea, on OpenWrt.
 | `test/browser/warnings.js` | Node.js + Playwright against a test target | The warnings for a file Kea does not start with on three pages, the question before a reload, the log file note and the Log Output field, the warning and the fields for the socket retries, what Overview and Services show for a daemon that does not listen and for a pair, and what the Services page says about dnsmasq. It answers the calls that would act on a service itself, and those for the state of a daemon |
 | `test/browser/import.js` | Node.js + Playwright against a test target that has the fixture static leases | The import page end to end for both protocols, including a second import |
 | `test/run-target-tests.sh` | A machine with Node.js and Playwright, against a test target; CI, against OpenWrt in QEMU | The on-target cases against the installed library and the nine browser tests in one run, with their fixtures loaded and removed |
-| `test/run-pair-tests.sh` | A machine with QEMU and the package files of `ha-cluster`; by hand | One configuration for a pair on two real systems (35 cases): start, edits on either node, an outdated page, a change not applied, a refusal, a Kea that does not come up, edits made apart, another port for high availability, a cluster stopped by hand, a node that was switched off, the application removed from a node |
+| `test/run-pair-tests.sh` | A machine with QEMU and the package files of `ha-cluster`; by hand | One configuration for a pair on two real systems (52 cases): start, edits on either node, an outdated page, a change not applied, a refusal, a Kea that does not come up, edits made apart, another port for high availability, a cluster stopped by hand, a node that was switched off, the application removed from a node |
 
 ## Known defects and limits
 

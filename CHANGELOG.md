@@ -9,7 +9,7 @@ Released versions are tagged `vX.Y.Z` and have their package on the
 [Releases page](https://github.com/woffko/luci-app-kea/releases). All
 versions are alpha.
 
-## 0.17.1-r1 (unreleased)
+## 0.17.1-r1 (2026-12-25)
 
 Two independent reviews of the pair in 0.17.0 found cases in which it said
 to be identical and was not, or in which a node could stay without DHCP.

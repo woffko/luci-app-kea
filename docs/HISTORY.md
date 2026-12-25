@@ -7,6 +7,24 @@ Section dates are the days the work was done, taken from those notes. Work was
 often committed later; the [commit table](#commits) shows where each part
 landed.
 
+## 2026-12-25: Release `v0.17.1`
+
+- The owner said to merge, to release and to install it. The pull request
+  was merged with a merge commit, the tag put on that commit after its CI
+  run. The release workflow passed, with 336 backend tests and nine browser
+  tests. The attached file holds the same files as the package the tests on
+  two machines ran with (unpacked and compared), and its checksum, in the
+  release text, matched the public download. Published as a pre-release.
+- Installed from the release file on both routers of the owner's pair, the
+  standby first. Kea, `keepalived` and `owsync` kept their processes, the
+  Kea files stayed as they were, and the pair stayed in hot standby. The
+  virtual addresses answered every one of 60 pings during the upgrade of
+  the primary. The service of the pair was replaced by one new process on
+  each node, and both called the pair identical, also while the two
+  versions ran side by side.
+- The documents got pictures of the pair, and the README says how to start
+  one and what the user is asked.
+
 ## 2026-12-24: Two reviews of the pair in one version (`0.17.1-r1`)
 
 - Two reviewers looked at `0.17.0` without knowing of each other. Both were
