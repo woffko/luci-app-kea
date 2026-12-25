@@ -7,6 +7,16 @@ Section dates are the days the work was done, taken from those notes. Work was
 often committed later; the [commit table](#commits) shows where each part
 landed.
 
+## 2026-12-25: Release `v0.17.3`
+
+- Merged, released and installed on the owner's word, the same way. The mark
+  was gone on each router some seconds after its upgrade, and both nodes call
+  the pair identical.
+- Watching both servers during the upgrade of the primary corrected a
+  sentence in DESIGN.md. The standby has its DHCP service enabled all the
+  while, but serves no scope in `hot-standby`: nobody answers for the seconds
+  in which the primary reads its file.
+
 ## 2026-12-25: Release `v0.17.2`, and a note it did not know (`0.17.3-r1`)
 
 - The owner said to merge, to release and to install it. The tag was put on

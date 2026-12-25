@@ -557,7 +557,7 @@ member that was taken out of the file cannot be told from a default.
 A daemon without a control socket cannot be asked. Its process has to be
 younger than the note or the file.
 
-**One node serves all the while.** A node takes a version only after
+**Never both at once.** A node takes a version only after
 another one runs it, and a node whose partner cannot stand in for it does
 not take one: a reload would leave the clients without a server. That is a
 partner that is away, starting, in maintenance, or in the state
@@ -576,6 +576,13 @@ because only one of them has it. Then the node asks the partner's node
 through `owsync`, and takes it. A timer is no such change. Another password
 would be one, but Kea 3.0.4 stays in touch with a partner that sends a
 wrong one or none, seen with its own listener for high availability.
+
+That a partner can stand in does not mean that it answers during a reload.
+In `hot-standby` the standby serves no scope until it has taken over, which
+it does when the primary stays away. While the primary reads its file nobody
+answers: four seconds on a pair of real routers with 24 leases. Clients ask
+again, and addresses in use stay valid. What the order prevents is that both
+are away, or that the primary does not come back and nobody takes over.
 
 A user who applies a change on a page, or restarts Kea there, is asked
 instead, with the reason. The partner may be off for good, and then the
