@@ -1,6 +1,6 @@
 # Roadmap
 
-Last updated: 2026-11-17.
+Last updated: 2026-12-25.
 
 Goal: a LuCI application that manages ISC Kea on OpenWrt well enough to
 replace dnsmasq/odhcpd DHCP on a router, without losing access to Kea's JSON
@@ -220,7 +220,8 @@ are no longer in use.
       2026-11-20, `v0.9.0`, `v0.10.0` and `v0.10.1` on 2026-11-21,
       `v0.11.0`, `v0.12.0`, `v0.13.0`, `v0.14.0` and `v0.15.0` on
       2026-11-22, `v0.15.1` on 2026-11-23, `v0.15.2` on 2026-11-27,
-      `v0.15.3` on 2026-12-21, `v0.16.0` and `v0.17.0` on 2026-12-23.
+      `v0.15.3` on 2026-12-21, `v0.16.0` and `v0.17.0` on 2026-12-23,
+      `v0.17.1` on 2026-12-25.
 - [x] Document installation of the package that CI builds.
 - [x] Run the on-target and browser tests in CI against an OpenWrt root
       filesystem or virtual machine. Done with the official image under

@@ -42,7 +42,7 @@ const model = loadModule("kea.model");
 const PICTURES = [
 	"overview", "services", "dhcp4", "changes", "global",
 	"ha", "ha-load-balancing", "ha-checks", "ha-changes",
-	"ha-fill", "warnings", "reload", "runtime",
+	"ha-fill", "pair", "pair-start", "pair-refused", "pair-question", "warnings", "reload", "runtime",
 	"dhcp6", "leases", "status-leases", "configuration", "import"
 ];
 
@@ -78,6 +78,22 @@ const DAEMONS = {
 		ha: []
 	}
 };
+
+/* What the backend says of a pair with one configuration. */
+function pairReply(fields) {
+	const now = Math.floor(Date.now() / 1000);
+
+	return { pair: {
+		pair: true, enabled: true, me: "ha-192-168-1-1", service: true, transport: "ok", file: "ok", now, level: "ok",
+		nodes: [
+			{ name: "ha-192-168-1-1", label: "router1", me: true },
+			{ name: "ha-192-168-1-2", label: "router2", me: false }
+		],
+		items: { dhcp4: { version: "1-a", time: now - 300, author: "ha-192-168-1-2" } },
+		problems: [], lost: [], ...fields
+	} };
+}
+
 const ONLY = process.argv.slice(2);
 
 for (const name of ONLY) {
@@ -277,6 +293,39 @@ async function runtime(page) {
 	state.replies = {};
 }
 
+/* One configuration for a pair: the notices on Overview, and the question before a reload. */
+async function onePair(page) {
+	const show = async (name, fields) => {
+		if (!wanted(name))
+			return;
+
+		state.replies = { getPairDetails: pairReply(fields) };
+		await openPage(page, "overview", "Kea DHCP");
+		await page.locator("#view .alert-message", { hasText: "router2" }).first().waitFor();
+		await capture(page, name, true);
+	};
+
+	await show("pair", {});
+	await show("pair-start", { enabled: false, items: {} });
+	await show("pair-refused", { level: "bad", problems: [ {
+		node: "ha-192-168-1-2", item: "dhcp4", code: "invalid", level: "bad",
+		detail: "Error opening hooks library /usr/lib/kea/hooks/libdhcp_flex_id.so"
+	} ] });
+	state.replies = {};
+
+	if (wanted("pair-question")) {
+		state.running = true;
+		state.actions = { setInitAction: { result: false, reason: "partner-away" } };
+		await openPage(page, "services", "Kea Services");
+		await page.locator("#view button", { hasText: /^Reload$/ }).first().click();
+		await waitForModal(page);
+		await capture(page, "pair-question", true);
+		await page.locator(".modal button", { hasText: /^Cancel$/ }).click();
+		state.actions = {};
+		state.running = false;
+	}
+}
+
 /* The peers taken from the nodes of a cluster; nothing is saved. */
 async function fillFromCluster(page) {
 	state.replies = { "ha-cluster.nodes": CLUSTER };
@@ -350,6 +399,9 @@ main(async (page) => {
 
 		if (wanted("ha-fill"))
 			await fillFromCluster(page);
+
+		if (wanted("pair", "pair-start", "pair-refused", "pair-question"))
+			await onePair(page);
 
 		if (wanted("warnings", "reload"))
 			await startWarnings(page, FIXTURES.dhcp4);
