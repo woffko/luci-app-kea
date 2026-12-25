@@ -2603,8 +2603,74 @@ test('the note of 0.17.0 on a reload, without the contents of the file, proves n
 	system(`touch -d @${now} ${one.file}`);
 	equal(old(), one.asked.sig);
 	one.memory = pairing.load_memory(one.ctx);
+	one.commands = [];
 	rounds(one, two, 2);
 	equal([ one.memory.words.dhcp4.state, lease_of(two) ], [ 'written', 100 ]);
+	equal('config-reload' in one.commands, false);
+});
+
+test('Kea reads the version of the pair once more after an update with the note of 0.17.0', () => {
+	// The one that took the version first, the one that made it first, or both
+	// at the same time, also when both say already that it is not applied, as
+	// with 0.17.2
+	for (let order in [ [ 1, 0 ], [ 0, 1 ], [], null ]) {
+		let nodes = joined(), one = nodes[0], two = nodes[1];
+		let update = node => {
+			node.memory = pairing.load_memory(node.ctx);
+			node.memory.loaded = {};
+			node.commands = [];
+		};
+
+		send(one, two, 200);
+		rounds(one, two, 3);
+
+		for (let node in nodes) {
+			node.loaded = node.started = fs.stat(node.file).mtime;
+			node.asked = { at: node.loaded, sig: replace(config.revision(node.file), /:[0-9a-f]+$/, '') };
+		}
+
+		now += 100;
+
+		if (!length(order)) {
+			update(one);
+			update(two);
+
+			if (!order) {
+				let notes = map(nodes, node => node.asked);
+
+				// Nor is anything done by a note on another file
+				for (let node in nodes)
+					node.asked = { ...node.asked, sig: replace(node.asked.sig, /[0-9]+$/, '1') };
+
+				rounds(one, two, 3);
+
+				for (let i, node in nodes) {
+					equal([ node.memory.words.dhcp4.state, 'config-reload' in node.commands ], [ 'written', false ]);
+					node.asked = notes[i];
+				}
+			}
+
+			rounds(one, two, 4);
+		}
+
+		for (let i in order) {
+			let node = nodes[i], other = nodes[1 - i];
+
+			update(node);
+
+			// Not while the other one cannot stand in
+			other.up = false;
+			step(node);
+			equal([ node.memory.words.dhcp4.state, 'config-reload' in node.commands ], [ 'written', false ]);
+			other.up = true;
+			rounds(one, two, 3);
+		}
+
+		for (let node in nodes) {
+			equal(filter(node.commands, name => name == 'config-reload'), [ 'config-reload' ], `${node.id} ${order}`);
+			equal([ node.memory.words.dhcp4.state, lease_of(node), verdict(node).level ], [ 'runs', 200, 'ok' ]);
+		}
+	}
 });
 
 test('a trial 0.17.0 left behind in an update is finished, but not over an edit made since', () => {

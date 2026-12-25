@@ -438,6 +438,34 @@ function started_since(env, name, asked) {
 	return age != null && age <= asked.ago;
 }
 
+// Whether another node runs a version, so that this one may take it. A
+// socket that did not open before either does not keep it from the other
+// node, which looks after its own; one that is lost by the version does.
+function runs_elsewhere(state, me, name, version) {
+	for (let node, word in state.nodes) {
+		let said = word.items[name];
+
+		if (node != me && said?.version == version &&
+		    (said.state == 'runs' || (!(name in DHCP) && said.state in pair.IN_FORCE) ||
+		     (said.code == 'sockets' && said.old)))
+			return true;
+	}
+
+	return false;
+}
+
+// Whether this application had Kea read a file that looks like this one, by a
+// note of 0.17.0, which has no hash of the contents. An edit made in place in
+// the same second could look the same, and may not be applied yet. The version
+// of another node, or one that runs on another node, is no such edit.
+function noted_without_hash(memory, name, here, asked) {
+	let known = memory.known[name];
+
+	return length(split(text(asked?.sig), ':')) == 3 && index(here.sig, asked.sig + ':') == 0 &&
+		here.text != null && known?.text == here.text && memory.me != '' &&
+		(known.author != memory.me || runs_elsewhere(memory.state, memory.me, name, known.version));
+}
+
 // Whether a daemon has read its file as it is now, or null when nobody can
 // tell. "here" is the file, with its revision, time and comparable text.
 //
@@ -484,8 +512,10 @@ function has_read(env, memory, name, here, status) {
 			return false;
 	}
 
-	// Only when it is known to have read a file since the last one seen
-	return (last?.pid != null && last.pid != status.pid) || (hash != '' && !kept) ? null : false;
+	// Only when it is known to have read a file since the last one seen, or
+	// by a note of 0.17.0
+	return noted_without_hash(memory, name, here, asked) || (last?.pid != null && last.pid != status.pid) ||
+		(hash != '' && !kept) ? null : false;
 }
 
 // The same for a daemon without a control socket in its file, which nobody
@@ -741,22 +771,6 @@ function in_contact(status) {
 function in_touch(status) {
 	return status.reachable && !length(filter(status.ha ?? [], relation =>
 		relation.mode != 'passive-backup' && (!relation.remote.in_touch || relation.remote.interrupted)));
-}
-
-// Whether another node runs a version, so that this one may take it. A
-// socket that did not open before either does not keep it from the other
-// node, which looks after its own; one that is lost by the version does.
-function runs_elsewhere(state, me, name, version) {
-	for (let node, word in state.nodes) {
-		let said = word.items[name];
-
-		if (node != me && said?.version == version &&
-		    (said.state == 'runs' || (!(name in DHCP) && said.state in pair.IN_FORCE) ||
-		     (said.code == 'sockets' && said.old)))
-			return true;
-	}
-
-	return false;
 }
 
 // Another daemon of this node with a change that was saved and not applied,
