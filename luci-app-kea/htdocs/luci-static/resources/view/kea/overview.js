@@ -140,6 +140,12 @@ return view.extend({
 		var notes = logFileNotes(log.outputs || {});
 		var nodes = [];
 
+		if (log.unavailable) {
+			this.logNode.replaceChildren(E("p", {},
+				_("Log messages are unavailable. Reading the system log requires permission to view raw Kea configuration.")));
+			return;
+		}
+
 		if (notes.length)
 			nodes.push(E("div", { "class": "alert-message warning kea-log-outputs" }, [
 				E("ul", {}, notes.map(function(note) {

@@ -46,3 +46,15 @@ test("the backend calls no ubus object that rpcd serves", () => {
 	for (const [ file, object ] of called)
 		assert.ok(SERVED_ELSEWHERE.includes(object), file + " calls the ubus object " + object);
 });
+
+test("historical diagnostic text needs raw configuration privileges", () => {
+	const file = path.join(ROOT, "root", "usr", "share", "rpcd", "acl.d", "luci-app-kea.json");
+	const acl = JSON.parse(fs.readFileSync(file, "utf8"))["luci-app-kea"];
+
+	assert.ok(acl.read.ubus["luci.kea"].includes("getPair"));
+
+	for (const method of [ "getLog", "getPairDetails", "getConfigRaw" ]) {
+		assert.ok(!acl.read.ubus["luci.kea"].includes(method));
+		assert.ok(acl.write.ubus["luci.kea"].includes(method));
+	}
+});

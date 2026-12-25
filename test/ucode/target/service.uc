@@ -177,7 +177,12 @@ test('other packages are told when Kea was started, restarted, reloaded or stopp
 	// Whatever the outcome: the event says that the script ran.
 	events = [];
 	fs.writefile(root + '/fail', '');
+	let before = service.asked(ectx);
+
+	ok(before?.files);
+	fs.writefile(config.path(ectx, 'dhcp4'), '{}');
 	equal(service.init_action(ectx, 'restart'), { result: false, error: 'init action failed' });
+	equal(service.asked(ectx), before, 'failed init did not confirm a new file');
 	fs.unlink(root + '/fail');
 	equal(events, [ { type: 'kea.service', data: { action: 'restart' } } ]);
 

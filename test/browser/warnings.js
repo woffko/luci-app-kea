@@ -204,6 +204,33 @@ main(async (page) => {
 		await expectNotification(page, "configuration saved and applied.");
 		ok("a failure of ha-cluster is a warning, and Kea is still reported as reloaded");
 
+		/* ---- a node whose partner cannot stand in ---- */
+
+		const said = [];
+
+		state.actions = { setInitAction: (args) => {
+			said.push(args.anyway);
+
+			return args.anyway ? { result: true } : { result: false, reason: "partner-away" };
+		} };
+
+		const alone = page.locator(".modal", { hasText: "cannot stand in for this one at the moment" });
+
+		await applyAnyway("605");
+		await alone.waitFor();
+		await screenshot(page, "warnings-alone", true);
+		await alone.locator("button", { hasText: /^Cancel$/ }).click();
+		await expectNotification(page, "configuration saved, not applied");
+		assert.deepEqual(said, [ false ]);
+		assert.equal(parse(await readRawConfig(page, "dhcp4")).Dhcp4["renew-timer"], 605);
+
+		await applyAnyway("606");
+		await alone.waitFor();
+		await alone.locator("button", { hasText: /^Reload anyway$/ }).click();
+		await expectNotification(page, "configuration saved and applied.");
+		assert.deepEqual(said, [ false, false, true ]);
+		ok("where the partner cannot stand in the page asks, and does what the user says");
+
 		state.actions = {};
 
 		state.running = false;

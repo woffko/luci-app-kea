@@ -748,5 +748,63 @@ test('content made from an older file does not undo what came since', () => {
 	equal(config.save(ctx, 'dhcp4', body(2), '').result, true, 'without a base it is not looked at');
 });
 
+test('a same-size edit in place within one second invalidates a save', () => {
+	let base = config.save(ctx, 'dhcp4', body(11)).revision;
+	let stamp = fs.stat(file).mtime;
+
+	fs.writefile(file, body(22));
+	system('touch -d @' + stamp + ' ' + file);
+	equal(config.save(ctx, 'dhcp4', body(33), base).changed, true);
+	equal(fs.readfile(file), body(22));
+	equal(config.read_masked(ctx, 'dhcp4').revision, null);
+});
+
+test('the backup of the current file survives a backwards clock step', () => {
+	for (let i = 0; i < ctx.backup_keep; i++) {
+		now++;
+		config.save(ctx, 'dhcp4', body(i));
+	}
+
+	now -= 3600;
+
+	let saved = config.save(ctx, 'dhcp4', body(99));
+
+	ok(saved.backup in backups());
+	equal(length(backups()), ctx.backup_keep);
+	equal(config.restore(ctx, 'dhcp4', saved.backup).result, true);
+	equal(fs.readfile(file), body(ctx.backup_keep - 1));
+});
+
+test('an edit during validation is detected before replacement', () => {
+	let base = config.save(ctx, 'dhcp4', body(11)).revision;
+	let changed = { ...ctx, validator: () => {
+		fs.writefile(file, body(22));
+		return { valid: true, output: '' };
+	} };
+
+	equal(config.save(changed, 'dhcp4', body(33), base).changed, true);
+	equal(fs.readfile(file), body(22));
+});
+
+test('mask_known hides URL passwords, unquoted and underscore secrets without expanding MASK', () => {
+	let content = '{ "Dhcp4": { "a-password": "LongSecret99", "b-password": "*", "basic_auth_password": "UndSec99", "secret": UnquotedSec99, "url": "http://admin:UrlPass99@10.0.0.1:8001/" } }';
+	let url_out = config.mask_known(ctx, 'invalid port UrlPass99@10.0.0.1 in http://admin:UrlPass99@10.0.0.1:8001/', content);
+	let unq_out = config.mask_known(ctx, 'unexpected identifier: UnquotedSec99', content);
+	let und_out = config.mask_known(ctx, 'bad key UndSec99', content);
+	let star_out = config.mask_known(ctx, 'error in LongSecret99 here', content);
+
+	equal(index(url_out, 'UrlPass99'), -1, url_out);
+	equal(index(unq_out, 'UnquotedSec99'), -1, unq_out);
+	equal(index(und_out, 'UndSec99'), -1, und_out);
+	equal(star_out, 'error in ' + config.MASK + ' here');
+});
+
+test('the password in a URL is a secret in what a reader sees, too', () => {
+	let masked = config.mask_secrets('{ "url": "http://admin:UrlPass99@10.0.0.1:8001/", "other": "http://10.0.0.1:8001/a@b" }');
+
+	equal(masked, { content: '{ "url": "http://admin:' + config.MASK + '@10.0.0.1:8001/", "other": "http://10.0.0.1:8001/a@b" }',
+		masked: 1 });
+});
+
 rm_rf(root);
 done();

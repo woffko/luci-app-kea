@@ -62,11 +62,11 @@ function leave() {
 
 // Everything whose change makes a look worth while.
 function traces() {
-	let found = [ config.revision(pairing.shared_file(ctx)), config.revision('/etc/config/kea'),
+	let found = [ config.stat_revision(pairing.shared_file(ctx)), config.stat_revision('/etc/config/kea'),
 		sprintf('%J', service.asked(ctx)), join(' ', pairing.requested(ctx)) ];
 
 	for (let name in config.CONFIG_ORDER)
-		push(found, config.revision(config.path(ctx, name)));
+		push(found, config.stat_revision(config.path(ctx, name)));
 
 	return join('|', found);
 }
@@ -92,12 +92,24 @@ function run() {
 	let open_since = env.mono();
 	let joining = false;
 	let was_named = pairing.server_name(ctx) != '';
+	// After an update or a removal of the package this is the program of a
+	// release that is not there any more.
+	let installed = () => join('|', map([ '/usr/libexec/luci-app-kea/pair', SERVICE,
+		...map([ 'config', 'node', 'pair', 'pairing' ], name => `/usr/share/ucode/luci/kea/${name}.uc`) ],
+		config.stat_revision));
+	let original = installed();
+
+	env.installed = () => installed() == original && !!fs.access(SERVICE);
 
 	while (true) {
+		if (!env.installed()) {
+			pairing.release(env);
+			return;
+		}
+
 		// Left behind by a run of this program that did not come to an end,
 		// or not taken by a Kea that was busy.
-		if (!returning)
-			pairing.release(env);
+		pairing.release(env);
 
 		// A node that joins a cluster keeps still until it has its files.
 		if (node.joining(ctx)) {
@@ -157,14 +169,27 @@ if (length(ARGV) != 1 || !(action in [ 'start', 'stop', 'retry', 'status', 'prep
 	exit(2);
 }
 
-if (action == 'run')
+if (action == 'run') {
 	run();
+	exit(0);
+}
 
 if (action == 'prepare')
 	exit(prepare() ? 0 : 1);
 
-if (action == 'release')
-	exit(pairing.release(node.env(ctx)) ? 0 : 1);
+if (action == 'release') {
+	let env = node.env(ctx);
+
+	for (let attempt = 0; attempt < 10; attempt++) {
+		if (pairing.release(env))
+			exit(0);
+
+		node.pause(1000);
+	}
+
+	env.log('DHCP release not confirmed, retry pair release when Kea is reachable');
+	exit(1);
+}
 
 if (action == 'leave') {
 	leave();
@@ -172,7 +197,7 @@ if (action == 'leave') {
 }
 
 if (action == 'status') {
-	printf('%.J\n', pairing.report(node.env(ctx)));
+	printf('%.J\n', pairing.report(node.env(ctx), true));
 	exit(0);
 }
 

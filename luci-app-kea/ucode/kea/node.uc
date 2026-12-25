@@ -115,11 +115,10 @@ function own_addresses(ctx) {
 
 		let address = net.ipv6_canonical(join(':', map([ 0, 4, 8, 12, 16, 20, 24, 28 ], at => substr(m[1], at, 4))));
 
-		if (!(address in virtual))
-			add_address(found, m[3], address, hex(m[2]));
+		add_address(found, m[3], address, hex(m[2]));
 	}
 
-	return found;
+	return filter(found, entry => !((net.ipv6_canonical(entry.address) ?? entry.address) in virtual));
 }
 
 // ---- the transport -------------------------------------------------------------------
@@ -259,28 +258,49 @@ export function enlist(ctx) {
 
 	uci.set('ha-cluster', name, 'sync_group');
 	uci.set('ha-cluster', name, 'enabled', '1');
+	uci.set('ha-cluster', name, 'managed_by', 'luci-app-kea');
 	uci.set('ha-cluster', name, 'config_files', [ SHARED_NAME ]);
 
 	return uci.commit('ha-cluster') == true;
 };
 
-// Take the groups away that pass on the shared file and nothing else.
-// Returns whether there was one.
+// Take the shared file out of every group: a node without this application
+// would go on getting it from the partner, with the secrets in it. The
+// group made for it goes as a whole, one of somebody else stays with what
+// else it has. Releases before 0.17.1 did not mark theirs. Returns whether
+// anything was changed.
 export function delist(ctx) {
 	let uci = committed(ctx);
 	let ours = [];
+	let others = {};
 
 	uci.foreach('ha-cluster', 'sync_group', section => {
 		let files = type(section.config_files) == 'array' ? section.config_files : split(text(section.config_files), /\s+/);
 
-		if (length(files) == 1 && files[0] == SHARED_NAME)
+		if (!(SHARED_NAME in files))
+			return;
+
+		let extra = filter(keys(section), key => index(key, '.') != 0 &&
+			!(key in [ 'enabled', 'managed_by', 'config_files' ]));
+		let marked = section.managed_by == 'luci-app-kea' ||
+			(section.managed_by == null && match(section['.name'], /^kea[0-9]*$/));
+
+		if (marked && section.enabled == '1' && !length(extra) && length(files) == 1)
 			push(ours, section['.name']);
+		else
+			others[section['.name']] = filter(files, file => file != SHARED_NAME && file != '');
 	});
 
 	for (let name in ours)
 		uci.delete('ha-cluster', name);
 
-	return length(ours) > 0 && uci.commit('ha-cluster') == true;
+	for (let name, files in others)
+		if (length(files))
+			uci.set('ha-cluster', name, 'config_files', files);
+		else
+			uci.delete('ha-cluster', name, 'config_files');
+
+	return length(ours) + length(others) > 0 && uci.commit('ha-cluster') == true;
 };
 
 // ---- the daemons ---------------------------------------------------------------------
@@ -324,8 +344,16 @@ function daemon_status(ctx, name) {
 	let found = runtime.daemon_state(reply);
 
 	// Seconds since it last read its file
-	if (found.reachable)
+	if (found.reachable) {
 		found.reload = +reply.arguments.reload || 0;
+
+		let disabled = reply.arguments['dhcp-state'];
+
+		found.pair_hold = !disabled?.['disabled-by-user'] &&
+			!length(disabled?.['disabled-by-remote-command'] ?? []) &&
+			!length(disabled?.['disabled-by-db-connection'] ?? []) &&
+			sprintf('%J', disabled?.['disabled-by-local-command']) == sprintf('%J', [ pairing.HOLD_ORIGIN ]);
+	}
 
 	return found;
 }
@@ -411,7 +439,17 @@ export function env(ctx) {
 		asked: name => {
 			let note = service.asked(ctx);
 
-			return note ? { at: note.at, ago: uptime() - note.at, sig: note.files[name] } : null;
+			if (!note)
+				return null;
+
+			let sig = note.files[name];
+			let path = config.path(ctx, name);
+
+			// 0.17.0 noted a file without the hash of its contents
+			if (sig && sig == config.stat_revision(path))
+				sig = config.revision(path);
+
+			return { at: note.at, ago: uptime() - note.at, sig };
 		},
 		// What tells one configuration Kea runs with from another
 		hash: name => text(runtime.control(ctx, name, 'config-hash-get')?.arguments?.hash),
@@ -430,7 +468,7 @@ export function wanted(ctx) {
 
 // Pass a wish of the user on to the service, after a look at whether it can
 // be done at all: { result } or { result, code, error }.
-export function ask(ctx, action) {
+export function ask(ctx, action, seen) {
 	let node = env(ctx);
 	let found = pairing.report(node);
 
@@ -456,5 +494,18 @@ export function ask(ctx, action) {
 				error: `the file of ${against.item} cannot be the one of the pair: ${against.code} ${against.detail}` };
 	}
 
-	return pairing.request(ctx, action);
+	let displayed = found.lost;
+
+	if (action == 'seen' && seen) {
+		try {
+			let marks = json(seen);
+
+			displayed = filter(found.lost, entry => entry.at <= marks[entry.node]);
+		}
+		catch (e) {
+			return { result: false, error: 'invalid acknowledgement' };
+		}
+	}
+
+	return pairing.request(ctx, action, displayed);
 };

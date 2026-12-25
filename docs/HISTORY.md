@@ -7,6 +7,48 @@ Section dates are the days the work was done, taken from those notes. Work was
 often committed later; the [commit table](#commits) shows where each part
 landed.
 
+## 2026-12-24: Two reviews of the pair in one version (`0.17.1-r1`)
+
+- Two reviewers looked at `0.17.0` without knowing of each other. Both were
+  asked for a report and, on a branch, for the fixes they had in mind. They
+  counted 14 and 15 findings, and advised both to end the pair on the
+  owner's routers until they are closed.
+- The proofs of the second one, run as scripts, failed on `0.17.0` in 13 of
+  14 cases. On the branch of the first reviewer three of them still did, and
+  one on that of the second. Neither branch was a superset of the other, so
+  the first one was taken with its commits and the rest put on top.
+- Twelve cases of our own, run on both branches with simulated nodes,
+  showed what the first one had made worse: it refused Save & Apply while
+  the partner is off, so a remaining router could not be managed; nodes in
+  `passive-backup` and servers without a control socket took no change any
+  more; a planned maintenance was red; a version was given up when the
+  partner went away while Kea was starting with it; and a node that lost an
+  interface kept its changes from the other. Now a page asks the user, and
+  the service waits only where clients would lose their server.
+- One case of our own did not hold on machines. The simulated servers
+  refused each other over a new password; Kea 3.0.4 does not, with its own
+  listener for high availability. A changed port does part them, so that
+  is what the test on two machines uses.
+- One claim of the second reviewer did not hold: a clock that is set
+  forward does not make a reload look newer, since Kea counts by the same
+  clock. Set back, it does, which had been wrong in `0.17.0`.
+- What Kea returns for its configuration is not what the file says: a range
+  loses its spaces, a MAC address its capitals, and `control-socket` turns
+  into a list. The comparison of the first branch took all three for a
+  change that was not applied.
+- An upgrade of a running pair, one node after the other, found one more:
+  the note of `0.17.0` on the file Kea was told to read has no hash, so the
+  upgraded node called its file "not applied" until the next Apply.
+- The test of a node that comes back after a reboot failed in two of nine
+  runs. The record showed a mistake `0.17.0` has as well: the partner was
+  still starting with the new version, the node waited for that, and served
+  two seconds with its former file because it asked only once. With that
+  mended, one of twelve further returns still did it, one look of the
+  service before it took the file. That record did not hold the reason, so
+  the node now waits for every reason that passes by itself, ten seconds at
+  most, and logs the reason when it gives up. The test changes the partner
+  also while the node comes back.
+
 ## 2026-12-23: Release `v0.17.0`
 
 - The owner said to merge, to release and to install it. The pull request

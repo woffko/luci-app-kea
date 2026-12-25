@@ -31,6 +31,15 @@ test("every reason the backend can give has words", () => {
 		for (const match of source.matchAll(pattern))
 			codes.add(match[1]);
 
+	/* One of two, and what hindrance() has against a reload */
+	for (const match of source.matchAll(/code: \S+ \? '([a-z-]+)' : '([a-z-]+)'/g))
+		codes.add(match[1]).add(match[2]);
+
+	const hindrance = /function hindrance\([^]*?\n}/.exec(source)[0];
+
+	for (const match of hindrance.matchAll(/return (?:[^;]+ : )?'([a-z-]+)';/g))
+		codes.add(match[1]);
+
 	/* These are about the shared file. describe() has them, see below. */
 	for (const code of [ "newer", "damaged", "ok" ])
 		codes.delete(code);
@@ -68,7 +77,7 @@ test("nodes that keep separate configurations are told so, and can be joined", (
 test("an identical pair names the last change", () => {
 	const said = pair.describe(state());
 
-	assert.deepEqual([ said.kind, said.title ], [ "ok", "The pair is identical" ]);
+	assert.deepEqual([ said.kind, said.title ], [ "ok", "The last reported configurations match" ]);
 	assert.match(said.lines[1], /made on node2\.$/);
 	assert.equal(said.canRetry, false);
 });
@@ -117,6 +126,15 @@ test("a pair can be ended, nodes that are apart cannot", () => {
 	assert.equal(pair.describe(state({ enabled: false })).canStop, false);
 });
 
+test("a read-only report is understandable without diagnostic text", () => {
+	const said = pair.describe(state({ level: "bad", problems: [ problem("not-installed"), problem("unapplied") ] }));
+
+	assert.deepEqual(said.lines, [
+		"node2 lacks a package needed by kea-dhcp4.",
+		"node2 has a saved change to another daemon. Applying kea-dhcp4 would also apply that change."
+	]);
+});
+
 test("a request that was not taken says why", () => {
 	assert.match(pair.refusal(state(), { result: false, code: "no-cluster", error: "x" }), /^ha-cluster is not set up/);
 	assert.equal(pair.refusal(state(), { result: false, code: "wrong-name", item: "dhcp4", node: "one", detail: "one" }),
@@ -132,4 +150,12 @@ test("a replaced change names both nodes and its backup", () => {
 	assert.equal(said.kind, "ok");
 	assert.match(said.replaced[0], /^The change of kea-dhcp4 made on node1 .* made on node2: .* backup 20260101T000000Z on node1,/);
 	assert.doesNotMatch(said.replaced[1], /backup/);
+});
+
+test("a service conflict shows the three previous switch positions", () => {
+	const lost = { node: "one", item: "services", time: 1500, by: "two", backup: "", at: 1600,
+		services: { dhcp6: true, dhcp_ddns: false, ctrl_agent: true } };
+	const said = pair.describe(state({ lost: [ lost ] }));
+
+	assert.match(said.replaced[0], /kea-dhcp6 on, kea-dhcp-ddns off, kea-ctrl-agent on/);
 });

@@ -9,6 +9,55 @@ Released versions are tagged `vX.Y.Z` and have their package on the
 [Releases page](https://github.com/woffko/luci-app-kea/releases). All
 versions are alpha.
 
+## 0.17.1-r1 (unreleased)
+
+Two independent reviews of the pair in 0.17.0 found cases in which it said
+to be identical and was not, or in which a node could stay without DHCP.
+
+### Fixed
+
+- A change that was saved and not applied could reach the partner while
+  this node went on with the former configuration, with both nodes calling
+  the pair identical. That took a reload in the same second, or a clock
+  that was set back.
+- The pair stayed green when Kea lost a socket later, was told not to
+  answer clients, or was not installed on one node.
+- After a boot, a DHCP server could stay switched off when the other one
+  (DHCPv4 or DHCPv6) did not answer, and a `dhcp-disable` of the user was
+  ended.
+- A node that was switched off could serve for some seconds with its former
+  configuration, when the partner had begun with a new one just then.
+- A node could reload the only server that was answering clients: after a
+  change of a timer of high availability while its partner was in
+  maintenance, when the partner's state was not known, or for the sake of
+  the other DHCP server.
+- Going back to the former file survives a loss of power at any point, does
+  not overwrite a file that was corrected by hand meanwhile, and also
+  happens when a server hangs in its start. The backup it needs can no
+  longer be the one that is deleted when the clock is behind.
+- A node that lost its memory of the pair, its addresses for a moment, or
+  whose file was copied from the partner no longer passes on an old file or
+  goes by the name of the partner.
+- Up to 32 replaced changes stay listed until you have read them, and only
+  those you saw are put away. For the switches of the daemons the former
+  settings are shown.
+- A password in a URL, or one written without quotes, is masked where Kea
+  quotes it.
+- After an update or a removal of the package the former service ends
+  instead of going on. Removing it takes the shared file out of every group
+  of `ha-cluster`, so it does not come back from the partner, which is told
+  also when the transport is busy at first.
+- The service and the pages take about a fifth of the time with a large
+  configuration (1500 reservations).
+
+### Changed
+
+- Where the partner cannot stand in, Save & Apply and Reload ask before
+  Kea reads its files: clients get no answer meanwhile.
+- The Kea log on the Overview page and Kea's own words about a problem of
+  the pair need the write permission of this application. They can quote a
+  secret, also a former one.
+
 ## 0.17.0-r1 (2026-12-23)
 
 The two routers of a high availability pair exchanged their leases and had

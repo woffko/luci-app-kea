@@ -481,8 +481,10 @@ the cases of [One configuration for a
 pair](DESIGN.md#one-configuration-for-a-pair) on them: an edit on either
 node, a page that is out of date, a change that is not applied, a node that
 refuses a file or whose Kea does not come up with it, edits made while the
-nodes are apart, another port for high availability, a cluster that was
-stopped by hand, a node that was switched off, and one the application is
+nodes are apart, another port for high availability, a save in the same
+second as an external reload with a cold service, a password for high
+availability, a partner in maintenance, a partner whose Kea is stopped, a
+cluster that was stopped by hand, a node that was switched off, and one the application is
 removed from. For the node that was switched off, a program on it writes
 down from the start of the system whether Kea answers clients and with which
 file; the order of lines in the log does not tell.

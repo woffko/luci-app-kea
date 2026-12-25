@@ -52,11 +52,10 @@ export const ITEMS = [ ...CONFIG_ORDER, SERVICES ];
 const OWN_NAME = '@this-node';
 const OWN_ADDRESS = '@';
 
-// How many former versions an item remembers, how many replaced edits a
-// node, and for how long a change may be under way before it counts as a
-// fault, in seconds.
+// Bound ancestry separately from unread conflicts. When a node has
+// this many unread notes, it waits before replacing another local edit.
 const HISTORY_MAX = 64;
-const LOST_MAX = 5;
+export const LOST_MAX = 32;
 export const GRACE = 120;
 
 // The states of an item on a node in which it does its part.
@@ -116,9 +115,34 @@ export function servers(name, parsed) {
 		{ library: 'libdhcp_ha.so', parameters: { 'high-availability': found } } ] } } : null;
 };
 
-// What a parsed file says about high availability, as a text to compare.
+function sorted(value) {
+	if (type(value) == 'array')
+		return map(value, sorted);
+
+	if (type(value) != 'object')
+		return value;
+
+	let result = {};
+
+	for (let key in sort(keys(value)))
+		result[key] = sorted(value[key]);
+
+	return result;
+}
+
+// What decides whether the servers of a pair reach each other, as a text to
+// compare: where they are and how they prove who they are. The order of the
+// peers and the timers have no part in it.
 export function relations_text(name, parsed) {
-	return sprintf('%J', map(relations(root_of(name, parsed)), relation => ({ ...relation, 'this-server-name': '' })));
+	let proof = of => ({ user: of['basic-auth-user'], password: of['basic-auth-password'],
+		file: of['basic-auth-password-file'], anchor: of['trust-anchor'], cert: of['cert-file'], key: of['key-file'] });
+
+	return sprintf('%J', map(relations(root_of(name, parsed)), relation => ({
+		...proof(relation),
+		clients: relation['require-client-certs'],
+		peers: sort(map(filter(list(relation.peers), peer => type(peer) == 'object'), peer =>
+			sprintf('%J', { name: peer.name, url: peer.url, ...proof(peer) })))
+	})));
 };
 
 // The name of this server in a parsed file, or ''.
@@ -177,6 +201,9 @@ function unmark(own, device, value, present) {
 	for (let address in found)
 		if (address in present)
 			return { address };
+
+	if (length(uniq(found)) > 1)
+		return { code: 'ambiguous-address', detail: network };
 
 	if (length(found))
 		return { address: found[0] };
@@ -389,21 +416,6 @@ export function adopt(name, shared, own, present) {
 
 // ---- comparing ---------------------------------------------------------------
 
-function sorted(value) {
-	if (type(value) == 'array')
-		return map(value, sorted);
-
-	if (type(value) != 'object')
-		return value;
-
-	let result = {};
-
-	for (let key in sort(keys(value)))
-		result[key] = sorted(value[key]);
-
-	return result;
-}
-
 // A shared configuration as a text that is the same for the same meaning:
 // Kea does not look at the order of the keys of an object, nor at the order
 // in which the peers of a pair are listed.
@@ -425,7 +437,7 @@ export function comparable(name, shared) {
 // ---- merging -----------------------------------------------------------------
 
 export function empty() {
-	return { enabled: false, changed: 0, seen: 0, retry: 0, items: {}, nodes: {} };
+	return { enabled: false, changed: 0, seen: 0, ack: {}, retry: 0, items: {}, nodes: {} };
 };
 
 // Which of two versions of an item counts: the one edited later. A version
@@ -442,7 +454,10 @@ export function later(a, b) {
 	if (a.version != b.version)
 		return a.version > b.version ? a : b;
 
-	return a.content >= b.content ? a : b;
+	if (a.content != b.content)
+		return a.content > b.content ? a : b;
+
+	return sprintf('%J', sorted(a)) >= sprintf('%J', sorted(b)) ? a : b;
 };
 
 // A new version of an item, made from "known" ({ version, time, history }
@@ -476,6 +491,10 @@ export function merge(a, b) {
 	result.enabled = newer.enabled;
 	result.changed = newer.changed;
 	result.seen = max(a.seen, b.seen);
+
+	for (let name in uniq([ ...keys(a.ack ?? {}), ...keys(b.ack ?? {}) ]))
+		result.ack[name] = max(+a.ack?.[name] || 0, +b.ack?.[name] || 0);
+
 	result.retry = max(a.retry, b.retry);
 
 	for (let name in ITEMS) {
@@ -520,7 +539,7 @@ export function members(state) {
 export function speak(state, name, label, items, lost) {
 	let old = state.nodes[name];
 	let word = { name, label, seq: old?.seq ?? 0, since: state.changed, left: false, items,
-		lost: slice(lost ?? [], 0, LOST_MAX) };
+		lost: lost ?? [] };
 
 	if (old && sprintf('%J', sorted(old)) == sprintf('%J', sorted(word)))
 		return false;
@@ -563,6 +582,7 @@ export function encode(state) {
 		option('enabled', state.enabled ? 1 : 0) +
 		option('changed', state.changed) +
 		option('seen', state.seen) +
+		option('ack', sprintf('%J', sorted(state.ack ?? {}))) +
 		option('retry', state.retry);
 
 	for (let name in ITEMS) {
@@ -629,6 +649,13 @@ export function decode(sections) {
 	state.seen = number(head.seen);
 	state.retry = number(head.retry);
 
+	try {
+		state.ack = object(json(text(head.ack) || '{}'));
+	}
+	catch (e) {
+		return { code: 'damaged' };
+	}
+
 	for (let section in sections) {
 		if (section['.type'] == 'item' && section['.name'] in ITEMS && text(section.version) != '') {
 			let content = null;
@@ -667,12 +694,18 @@ export function decode(sections) {
 				since: +said.since || 0,
 				left: said.left == true,
 				items: object(said.items),
-				lost: slice(list(said.lost), 0, LOST_MAX)
+				lost: list(said.lost)
 			};
 		}
 	}
 
 	return { state };
+};
+
+// The old scalar watermark remains readable on upgraded nodes. New
+// acknowledgements advance only the nodes the user actually saw.
+export function seen(state, node) {
+	return max(state.seen, +state.ack?.[node] || 0);
 };
 
 // ---- what the state says -----------------------------------------------------
@@ -774,13 +807,18 @@ export function verdict(state, now, arrived, names) {
 				problem.code = 'switched-off';
 				problem.level = 'bad';
 			}
+			else if (said.state == 'absent' && !(name in SERVICE_NAMES) && runs_on_other(node, name, item)) {
+				problem.code = 'not-installed';
+				problem.detail = CONFIGS[name].binary;
+				problem.level = 'bad';
+			}
 
 			if (problem.code)
 				push(problems, problem);
 		}
 
 		for (let entry in list(word?.lost))
-			if (type(entry) == 'object' && +entry.at > state.seen)
+			if (type(entry) == 'object' && +entry.at > seen(state, node))
 				push(lost, { node, ...entry });
 	}
 

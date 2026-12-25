@@ -53,7 +53,50 @@ PAIR=/usr/libexec/luci-app-kea/pair
 
 lifetime() { sed -n 's/.*"valid-lifetime": *\([0-9]*\).*/\1/p' "$CONF" | head -n 1; }
 
-apply() { ubus call luci.kea setInitAction '{"action":"reload"}' >/dev/null; }
+live_lifetime() {
+	ucode -e '
+		import * as config from "luci.kea.config";
+		import * as runtime from "luci.kea.runtime";
+		let reply = runtime.control(config.context(), "dhcp4", "config-get");
+		print(reply.arguments.Dhcp4.subnet4[0]["valid-lifetime"]);'
+}
+
+# Use the actual reload second even if the shell crosses a clock tick.
+cold_save() {
+	/etc/init.d/kea-pair stop || return 1
+	ucode -e '
+		import * as config from "luci.kea.config";
+		import * as runtime from "luci.kea.runtime";
+		let ctx = config.context();
+		let cmd = name => runtime.control(ctx, "dhcp4", name);
+		if (cmd("config-reload").result !== 0)
+			exit(1);
+		print(time() - cmd("status-get").arguments.reload);' > /tmp/reload-second || return 1
+	edit "$1"
+	touch -d "@$(cat /tmp/reload-second)" "$CONF"
+	/etc/init.d/kea-pair start
+}
+
+# As the button of the pages: they ask first when the partner cannot stand
+# in, and the user says yes.
+apply() {
+	reply="$(ubus call luci.kea setInitAction '{"action":"reload","anyway":true}')" || return 1
+	[ "$(echo "$reply" | jsonfilter -e '@.result')" = true ] && return 0
+	echo "Apply failed: $reply" >&2
+	return 1
+}
+
+# What a page is told before it applies anything: a reason to ask, or "".
+objection() { ubus call luci.kea setInitAction '{"action":"reload"}' | jsonfilter -e '@.reason'; }
+
+# A command for Kea, as text of ucode: tell "{ command: 'dhcp-enable' }"
+tell() {
+	ucode -e "
+		import * as config from 'luci.kea.config';
+		import * as runtime from 'luci.kea.runtime';
+		let given = $1;
+		print(runtime.control(config.context(), 'dhcp4', given));"
+}
 
 # Change the file as an editor does, behind the back of the application.
 write() {
@@ -233,7 +276,7 @@ says() {
 
 test_start() {
 	on two 'edit 1234; apply'
-	on one 'edit 3600; apply; $PAIR start'
+	on one 'edit 3600; apply && $PAIR start'
 	check "the node where the pair is started gives its configuration" same 3600
 	check "each node keeps its own name and address" own_parts
 	check "the file of the pair is readable for root only" on two '[ "$(ls -l /etc/config/kea-pair | cut -c1-10)" = "-rw-------" ]'
@@ -311,8 +354,67 @@ test_port() {
 	on one 'write "s/:800\([0-9]\)\//:801\1\//"; edit 3642; apply'
 	check "another port for high availability gets to the partner" same 3642 120
 	check "and the servers find each other again" on two 'until_true 60 serves'
+	# On the way back the partner hears of it only when the servers have
+	# lost each other over it.
+	on two '/etc/init.d/kea-pair stop'
 	on one 'write "s/:801\([0-9]\)\//:800\1\//"; edit 3643; apply'
-	check "also on the way back" same 3643 120
+	check "a port that only one of them has parts the servers" on two \
+		'until_true 60 "ubus call luci.kea getDaemonState | grep -q \"\\\"interrupted\\\": true\""'
+	on two '/etc/init.d/kea-pair start'
+	check "and the change still gets to the partner" same 3643 120
+	check "which brings them together again" on two 'until_true 60 serves'
+}
+
+# Kea 3.0.4 stays in touch with a partner that has another password, or none.
+test_password() {
+	on one 'write "s/\"url\": *\"/\"basic-auth-user\": \"ha\", \"basic-auth-password\": \"first\", &/"; edit 3644; apply'
+	check "a password for high availability gets to the partner" same 3644 120
+	on one 'write "s/\"first\"/\"second\"/"; edit 3645; apply'
+	check "so does another one" same 3645 120
+	check "the servers serve on with it" on two 'until_true 60 serves'
+	check "and nobody without write access sees it" on two \
+		'! ubus call luci.kea getConfig "{\"name\":\"dhcp4\"}" | grep -q second && ! "$PAIR" status | grep -q second'
+	on one 'write "s/\"basic-auth-user\": \"ha\", \"basic-auth-password\": \"second\", //"; edit 3646; apply'
+	check "and none again" same 3646 120
+}
+
+test_maintenance() {
+	on one 'until_true 60 serves'
+	on two 'until_true 60 serves; tell "{ command: \"ha-maintenance-start\" }" >/dev/null'
+	check "a server in maintenance is no fault of the pair" on one \
+		'until_true 15 "ubus call luci.kea getDaemonState | grep -q in-maintenance"; sleep 8
+			"$PAIR" status > /tmp/said; [ "$(status @.level)" = ok ]'
+	check "a page asks before it ends the maintenance" on one '[ "$(objection)" = maintenance ]'
+	on two 'edit 3647; apply'
+	sleep 5
+	on two 'tell "{ command: \"ha-maintenance-cancel\" }" >/dev/null'
+	check "a change made meanwhile gets there afterwards" same 3647 120
+}
+
+# The other router is off, perhaps for good: this one is still managed.
+test_away() {
+	on two '/etc/init.d/kea stop'
+	check "a page asks before a reload that leaves the clients alone" on one \
+		'until_true 60 "[ \"\$(objection)\" = partner-away ]"'
+	on one 'edit 3648; apply'
+	check "and does it when the user wants it" on one 'until_true 30 "[ \"\$(live_lifetime)\" = 3648 ]"'
+	on two '/etc/init.d/kea start'
+	check "the partner has the change when it is back" same 3648 120
+	check "and nothing is asked any more" on one 'until_true 60 "[ -z \"\$(objection)\" ]"'
+}
+
+test_cold() {
+	old="$(on one live_lifetime)"
+	next=$((old + 1))
+	on one "cold_save $next"
+	check "a cold service reports a same-second save as pending" says two 'ha-10-77-0-1:not-applied'
+	check "the source still serves its earlier configuration" on one \
+		"[ \"\$(lifetime)\" = $next ] && [ \"\$(live_lifetime)\" = $old ]"
+	check "the partner keeps its previous file and live settings" on two \
+		"[ \"\$(lifetime)\" = $old ] && [ \"\$(live_lifetime)\" = $old ]"
+	on one apply
+	check "an explicit Apply clears the pending change" same "$next"
+	check "Kea reports the new lifetime on the partner" on two "[ \"\$(live_lifetime)\" = $next ]"
 }
 
 test_cluster() {
@@ -353,17 +455,16 @@ while (clock(true)[0] < 120) {
 E
 }
 
-test_return() {
-	watcher | vm two ssh 'cat > /root/watch.uc
-		printf "#!/bin/sh /etc/rc.common\nSTART=11\nstart() { ucode /root/watch.uc >/dev/null 2>&1 & }\n" > /etc/init.d/watch
-		chmod 755 /etc/init.d/watch; /etc/init.d/watch enable'
+# The second node is switched off, and SECONDS later the first one changed.
+one_return() {
+	seconds="$1"
+	next="$2"
 	old="$(on two lifetime)"
-	# The second node is switched off while the first one is changed.
 	# In the background there: a connection to a machine that goes down
 	# without a word would never end.
 	on two 'sync; (sleep 1; reboot -f) >/dev/null 2>&1 &'
-	sleep 3
-	on one 'edit 3650; apply'
+	sleep "$seconds"
+	on one "edit $next; apply"
 	limit=60
 	# A machine that is just starting may take a connection and drop it.
 	until library | vm two ssh 'cat > /tmp/pair-lib.sh && [ -s /tmp/pair-lib.sh ]' 2>/dev/null; do
@@ -371,9 +472,18 @@ test_return() {
 		[ "$limit" -gt 0 ] || break
 		sleep 1
 	done
-	check "a node that was away takes the present configuration" same 3650 90
-	check "it answers with that one" on two 'until_true 30 "grep -qx \"serves 3650\" /tmp/watched"'
+	check "changed after $seconds seconds: a node that was away takes the present configuration" same "$next" 90
+	check "it answers with that one" on two "until_true 30 'grep -qx \"serves $next\" /tmp/watched'"
 	check "it never did with its former one" on two "! grep -qx 'serves $old' /tmp/watched"
+}
+
+test_return() {
+	watcher | vm two ssh 'cat > /root/watch.uc
+		printf "#!/bin/sh /etc/rc.common\nSTART=11\nstart() { ucode /root/watch.uc >/dev/null 2>&1 & }\n" > /etc/init.d/watch
+		chmod 755 /etc/init.d/watch; /etc/init.d/watch enable'
+	one_return 3 3650
+	# The first node is still starting with it when the second one is back
+	one_return 10 3651
 	on two '/etc/init.d/watch disable; rm -f /etc/init.d/watch /root/watch.uc'
 }
 
@@ -396,7 +506,7 @@ run_tests() {
 }
 
 # "leave" is the last: it takes the application off one machine.
-TESTS="start edits pages unapplied refused rollback apart port cluster return leave"
+TESTS="start edits pages unapplied refused rollback apart port password maintenance away cold cluster return leave"
 
 if [ "${1:-}" = "--running" ]; then
 	shift

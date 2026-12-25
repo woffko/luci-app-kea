@@ -28,11 +28,19 @@ var PROBLEMS = {
 	"partner-away": _("%1$s has a newer configuration of %2$s waiting and goes on with the former one, because its partner cannot stand in for it at the moment. It takes the new one when the partner is back."),
 	"maintenance": _("%1$s is in maintenance and takes the newer configuration of %2$s when that is over."),
 	"unapplied": _("%1$s has a change of %3$s that is saved and not applied. To take the configuration of %2$s would apply it along, so that waits. Reload Kea on the Services page of that node."),
+	"unapplied-invalid": _("%1$s has a file for %3$s that Kea does not accept. To take the configuration of %2$s would have Kea read that file as well, so that waits. Correct the file on that node."),
+	"no-status": _("%1$s has a newer configuration of %2$s waiting. Kea there does not answer on its control socket, so it is not known whether the other node can stand in for it. Restart Kea on that node."),
 	"starting": _("%1$s has the new configuration, and %2$s is still starting there."),
 	"busy": _("%1$s cannot write its file for %2$s at the moment and tries again."),
 	"invalid": _("%1$s refused the configuration of %2$s: Kea on that node does not accept it. %3$s"),
+	"rollback-failed": _("On %1$s the previous configuration of %2$s could not be restored. Check the backup and the Kea service. The node will retry."),
 	"does-not-run": _("On %1$s, %2$s did not come up with the new configuration. The node went back to the former one. %3$s"),
 	"no-contact": _("With the new configuration of %2$s, %1$s no longer reached its partner for high availability, although that node is there. It went back to the former one. Look at the peer URLs and at what belongs to them."),
+	"disabled": _("On %1$s, %2$s runs and was told not to answer clients (dhcp-disable). Restart Kea on the Services page of that node if nobody did that on purpose."),
+	"conflicts-full": _("%1$s is waiting before replacing another edit to %2$s. Review and acknowledge the previous conflicts."),
+	"base-lost": _("%1$s lost the previous version of %2$s. Compare the files, end the pair and start it on the node with the configuration to keep."),
+	"address-changed": _("The file for %2$s on %1$s is unchanged, but its local addresses have changed. Check the interfaces before sharing this file."),
+	"ambiguous-address": _("%1$s has several matching addresses for %2$s. Select the local address in the configuration on that node."),
 	"not-running": _("On %1$s, %2$s does not run, so that node cannot stand in for the other one, which takes no change from it either. See the log on the Overview page of that node."),
 	"stopped": _("On %1$s, %2$s was stopped, so that node cannot stand in for the other one. Start Kea on the Services page of that node."),
 	"switched-off": _("On %1$s, %2$s is switched off while the other node runs it, so that node cannot stand in for the other one."),
@@ -94,6 +102,18 @@ function partners(pair) {
 	}).join(", ");
 }
 
+/* A read-only report deliberately omits diagnostic text. */
+var SUMMARY = {
+	"unapplied": _("%1$s has a saved change to another daemon. Applying %2$s would also apply that change."),
+	"unapplied-invalid": _("%1$s has a file for another daemon that Kea does not accept. Applying %2$s would have Kea read that file as well."),
+	"not-installed": _("%1$s lacks a package needed by %2$s."),
+	"not-a-peer": _("%1$s cannot identify itself among the peers in the configuration of %2$s."),
+	"wrong-name": _("The configuration of %2$s on %1$s names the wrong server."),
+	"other-mask": _("Check the network mask for %2$s on %1$s."),
+	"no-address": _("%1$s has no matching local address for %2$s."),
+	"two-addresses": _("%2$s on %1$s listens on two addresses in the same network.")
+};
+
 /* One line per node and reason; a reason several files share is told once. */
 function problemLines(pair) {
 	var groups = [];
@@ -111,7 +131,9 @@ function problemLines(pair) {
 	});
 
 	return groups.map(function(group) {
-		return fill(PROBLEMS[group.code] || "%1$s, %2$s: " + group.code + " %3$s",
+		var message = !group.detail && SUMMARY[group.code];
+
+		return fill(message || PROBLEMS[group.code] || "%1$s, %2$s: " + group.code + " %3$s",
 			[ nodeLabel(pair, group.node), group.items.join(", "), group.detail ]);
 	});
 }
@@ -134,11 +156,19 @@ function when(seconds) {
 
 function replacedLines(pair) {
 	return (pair.lost || []).map(function(entry) {
-		return fill(entry.backup ?
+		var line = fill(entry.backup ?
 			_("The change of %1$s made on %2$s (%3$s) was replaced by a later one made on %4$s: both were made while the nodes could not reach each other. The replaced file is the backup %5$s on %2$s, on the Configuration page.") :
 			_("The change of %1$s made on %2$s (%3$s) was replaced by a later one made on %4$s: both were made while the nodes could not reach each other."),
 			[ ITEM_LABELS[entry.item] || entry.item, nodeLabel(pair, entry.node), when(entry.time),
 				nodeLabel(pair, entry.by), entry.backup ]);
+
+		if (entry.services)
+			line += " " + fill(_("Previous service settings on %1$s: %2$s."), [ nodeLabel(pair, entry.node),
+				[ "dhcp6", "dhcp_ddns", "ctrl_agent" ].map(function(name) {
+					return ITEM_LABELS[name] + " " + (entry.services[name] ? _("on") : _("off"));
+				}).join(", ") ]);
+
+		return line;
 	});
 }
 
@@ -218,7 +248,7 @@ function describe(pair) {
 	return {
 		kind: kind,
 		title: {
-			ok: _("The pair is identical"),
+			ok: _("The last reported configurations match"),
 			wait: _("A change is on its way to both nodes"),
 			bad: _("The pair is not identical")
 		}[kind],

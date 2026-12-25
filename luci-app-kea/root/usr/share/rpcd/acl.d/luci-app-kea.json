@@ -13,7 +13,6 @@
 					"getConfig",
 					"listBackups",
 					"getLeases",
-					"getLog",
 					"getPair",
 					"importDnsmasqDryRun"
 				],
@@ -29,6 +28,8 @@
 					"setInitAction",
 					"setConflictAction",
 					"getConfigRaw",
+					"getLog",
+					"getPairDetails",
 					"saveConfig",
 					"restoreBackup",
 					"reserveLease",

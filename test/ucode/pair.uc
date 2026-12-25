@@ -100,7 +100,7 @@ test('of two addresses in the network the one in use is kept', () => {
 	let common = shared(file('one', '10.0.0.1'), one);
 
 	equal(marked(pair.adopt('dhcp4', common, node, json(file('two', '10.0.0.2'))).config), [ 'br-lan/10.0.0.2' ]);
-	equal(marked(pair.adopt('dhcp4', common, node, null).config), [ 'br-lan/10.0.0.9' ]);
+	equal(pair.adopt('dhcp4', common, node, null).code, 'ambiguous-address');
 });
 
 test('an address that is not the node\'s own stays as it is', () => {
@@ -361,6 +361,47 @@ test('numbers and lists of a damaged file have their limits', () => {
 
 	equal(read.state.changed, 0);
 	equal(length(read.state.items.dhcp4.history), 64);
+});
+
+test('relations_text ignores peer order and timer changes, detects endpoint changes', () => {
+	let make = (peers, hb) => ({ Dhcp4: { 'hooks-libraries': [ { library: 'libdhcp_ha.so', parameters: {
+		'high-availability': [ { 'this-server-name': 'one', mode: 'hot-standby', 'heartbeat-delay': hb, peers } ]
+	} } ] } });
+	let a = make([ { name: 'one', url: 'http://10.0.0.1:8001/', role: 'primary' }, { name: 'two', url: 'http://10.0.0.2:8001/', role: 'standby' } ], 3000);
+	let b = make([ { role: 'standby', url: 'http://10.0.0.2:8001/', name: 'two' }, { role: 'primary', url: 'http://10.0.0.1:8001/', name: 'one' } ], 9000);
+	let c = make([ { name: 'one', url: 'http://10.0.0.1:8005/', role: 'primary' }, { name: 'two', url: 'http://10.0.0.2:8005/', role: 'standby' } ], 3000);
+
+	equal(pair.relations_text('dhcp4', a), pair.relations_text('dhcp4', b));
+	ok(pair.relations_text('dhcp4', a) != pair.relations_text('dhcp4', c));
+});
+
+test('absent dhcp4 on one node while running on the other is a fault', () => {
+	let ha = { Dhcp4: { 'hooks-libraries': [ { library: 'libdhcp_ha.so', parameters: { 'high-availability': [
+		{ peers: [ { name: 'one' }, { name: 'two' } ] } ] } } ] } };
+	let state = { ...pair.empty(), enabled: true, changed: 1000, items: {
+		dhcp4: { version: '1-a', time: 1000, author: 'one', history: [], content: sprintf('%J', ha) } } };
+
+	pair.speak(state, 'one', 'node1', { dhcp4: { version: '1-a', state: 'runs' } }, []);
+	pair.speak(state, 'two', 'node2', { dhcp4: { version: '1-a', state: 'absent' } }, []);
+
+	let found = pair.verdict(state, 1005);
+
+	equal([ found.level, found.problems[0].node, found.problems[0].code, found.problems[0].detail ],
+		[ 'bad', 'two', 'not-installed', 'kea-dhcp4' ]);
+});
+
+test('a backward clock jump past GRACE still flags an overdue item as bad', () => {
+	let ha = { Dhcp4: { 'hooks-libraries': [ { library: 'libdhcp_ha.so', parameters: { 'high-availability': [
+		{ peers: [ { name: 'one' }, { name: 'two' } ] } ] } } ] } };
+	let state = { ...pair.empty(), enabled: true, changed: 1000, items: {
+		dhcp4: { version: '1-a', time: 1000, author: 'one', history: [], content: sprintf('%J', ha) } } };
+
+	pair.speak(state, 'one', 'node1', { dhcp4: { version: '1-a', state: 'runs' } }, []);
+
+	let arrived = { dhcp4: { version: '1-a', at: 5000 } };
+	let found = pair.verdict(state, 4000, arrived);
+
+	equal(found.level, 'bad');
 });
 
 done();
