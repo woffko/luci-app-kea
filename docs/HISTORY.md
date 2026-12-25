@@ -7,6 +7,18 @@ Section dates are the days the work was done, taken from those notes. Work was
 often committed later; the [commit table](#commits) shows where each part
 landed.
 
+## 2026-12-25: A transport that applies only what it received
+
+- Both reviewers had found that an edit of Kea makes the partner run
+  `reload_config`, which applies unrelated changes somebody left there. The
+  cause is in `ha-cluster`, and its project mended it: 2.0.0-r34 with
+  `owsync` 1.3.0-r9 tells procd about the received files only.
+- The final packages differ from the draft that was checked here with
+  `0.17.0`, so the cases on two machines were run again, with `0.17.1`: all
+  passed. An unrelated change on the partner stayed as it was, committed or
+  only typed, and `reload_config` run by hand applied it, so the check does
+  tell the two apart. Nothing had to change in this application.
+
 ## 2026-12-25: Release `v0.17.1`
 
 - The owner said to merge, to release and to install it. The pull request

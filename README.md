@@ -132,10 +132,12 @@ What to expect:
 - When both were changed while they could not reach each other, the later
   change counts. The other one is in the backups, and the page says so until
   you have read it.
-- With `ha-cluster` up to 2.0.0-r33, a change that arrives also makes the
-  router apply every other change in its `/etc/config` that is still
-  waiting, even one only typed with `uci set`. Leave none there. What a
-  LuCI page saved without applying is not affected.
+- Use `ha-cluster` 2.0.0-r34 with `owsync` 1.3.0-r9 or later on both
+  routers. With older versions a change that arrives also makes the router
+  apply every other change in its `/etc/config` that is still waiting, even
+  one only typed with `uci set`. After the upgrade `owsync` has to be
+  restarted, see "Upgrading to r34" in the
+  [README of ha-cluster](https://github.com/woffko/openwrt-ha-feed/blob/master/ha-cluster/README.md).
 
 [How the pair works](docs/DESIGN.md#one-configuration-for-a-pair) has the
 details.
