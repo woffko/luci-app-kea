@@ -272,7 +272,15 @@ availability pair, the standby first: both Kea servers kept their process
 and their file, the pair stayed in hot standby, the virtual addresses
 answered every one of 60 pings while the primary was upgraded, and both
 nodes say that the pair is identical. No edit was made there with this
-version yet.
+version yet. The same day both got `ha-cluster` 2.0.0-r34 and `owsync`
+1.3.0-r9; the pair stayed identical.
+
+The same package passed the 52 cases of `test/run-pair-tests.sh` with those
+two versions as well, on 2026-12-25. By hand on these machines: a changed
+host name was left on the second node, once committed and not applied, once
+only typed with `uci set`. Edits of Kea on the first node arrived after 12
+and 8 seconds, and the host name stayed as it was both times;
+`reload_config`, run by hand, then changed it.
 
 `0.17.1-r1`, in its pull request, passed the 336 backend tests and nine
 browser tests on OpenWrt 25.12.6 under QEMU with Kea 3.0.4, and the 52
@@ -812,7 +820,9 @@ Kea, on OpenWrt.
 
 - It needs `ha-cluster` with `owsync` on both nodes, and this version of
   the application on both. Without them the pages say that the nodes keep
-  separate configurations.
+  separate configurations. With `ha-cluster` before 2.0.0-r34 or `owsync`
+  before 1.3.0-r9 a change that arrives applies unrelated changes waiting
+  in `/etc/config` as well.
 - The primary answers no client for two to three seconds when it reads a
   new configuration, as with Save & Apply before: Kea looks for its partner
   again after every load. Measured with a client asking once a second. The

@@ -663,13 +663,14 @@ and that no file has any more. So users with read access get the reasons
 without Kea's own words, and not the system log; that needs the permission
 that shows the files as they are.
 
-**Side effects of the transport.** Up to `ha-cluster` 2.0.0-r33 a node that
-receives a file runs `reload_config`. That applies every change in
-`/etc/config` that is not applied yet, also one that has nothing to do with
-Kea and one that was only typed with `uci set`; what a page of LuCI saved
-without applying is not touched. So no such change should be left on a node
-of a pair. The remedy belongs into `ha-cluster`, which has to tell the
-services about the received files only.
+**Side effects of the transport.** From `ha-cluster` 2.0.0-r34 with `owsync`
+1.3.0-r9 a node that receives a file tells procd about that file only, and
+nothing listens for `kea-pair`. Before, or while an older `owsync` still
+runs after an upgrade, it runs `reload_config`. That applies every change
+in `/etc/config` that is not applied yet, also one that has nothing to do
+with Kea and one that was only typed with `uci set`; what a page of LuCI
+saved without applying is not touched. So no such change should be left on
+a node of a pair with those versions.
 
 **Taking the application off a node** (`apk del`) leaves the partner with a
 last word that says so (tried for ten seconds), takes the shared file out of
