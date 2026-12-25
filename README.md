@@ -124,9 +124,11 @@ What to expect:
 - Each router checks a change with its own Kea and backs up the file it
   replaces. If Kea does not come up with the new one, the router goes back
   to the former file and both say so.
-- The routers read a change one after the other. While the partner cannot
-  stand in, a router does not take a change from it, and **Save & Apply**
-  and **Reload** on the pages ask before they interrupt DHCP.
+- The routers read a change one after the other. In `hot-standby` the
+  primary answers nobody while it does, for some seconds; clients ask again.
+  While the partner cannot stand in, a router does not take a change from
+  it, and **Save & Apply** and **Reload** on the pages ask before they
+  interrupt DHCP.
 - A router that was switched off asks its partner for a newer configuration
   before it answers clients. It waits 30 seconds at most.
 - When both were changed while they could not reach each other, the later

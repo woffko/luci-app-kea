@@ -263,6 +263,16 @@ the router and six browser tests. By hand on that machine:
   and not after "enable". The call of the application returned in 0.01
   seconds each time.
 
+The package file of `v0.17.3` was built by the release workflow from the
+tagged commit, passed the same tests in that run, and holds the same files
+as the package that passed the 66 cases. With the owner's go it was
+installed on both routers of the owner's high availability pair, the standby
+first. Each had Kea read its file once more by itself, and both nodes say
+since that the pair is identical. Kea, `keepalived` and `owsync` kept their
+processes, and five virtual addresses answered every one of 45 pings while
+the primary was upgraded. The primary answered no clients for four seconds,
+until it was back in hot standby.
+
 `0.17.3-r1`, before its pull request, passed the 360 backend tests and nine
 browser tests on OpenWrt 25.12.6 under QEMU with Kea 3.0.4, and the 66 cases
 of `test/run-pair-tests.sh` on two such machines with `ha-cluster` 2.0.0-r34
