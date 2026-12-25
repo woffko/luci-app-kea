@@ -9,7 +9,17 @@ Released versions are tagged `vX.Y.Z` and have their package on the
 [Releases page](https://github.com/woffko/luci-app-kea/releases). All
 versions are alpha.
 
-## 0.17.2-r1 (unreleased)
+## 0.17.3-r1 (unreleased)
+
+### Fixed
+
+- After an update from 0.17.1 or before, a node of a pair said that a change
+  is not applied until the next change or Reload, when Kea had last read its
+  file under 0.17.0. Kea ran with the right file, and changes got through
+  all the same. The service now has Kea read the file once more, when the
+  partner can stand in.
+
+## 0.17.2-r1 (2026-12-25)
 
 A second round of the two independent reviews, on 0.17.1.
 

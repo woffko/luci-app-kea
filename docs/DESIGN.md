@@ -533,7 +533,10 @@ What there is instead, in the order in which it counts:
 2. The note the application leaves with every reload its init script
    accepted: the revision of each file, and the time since the start of the
    system. A process that was started after a note on just this file has read
-   it.
+   it. `0.17.0` left the hash of the contents out of the revision. Such a
+   note proves nothing, since an edit made in place in the same second looks
+   the same. When the version comes from another node or runs on one, it is
+   no edit somebody holds back, and Kea is asked as under 4.
 3. The time. Kea says how long ago it last read a file, in whole seconds.
    After a reload from elsewhere that is compared with the time of the file.
    Kea counts by the clock of the system: set back by a minute, it said to
