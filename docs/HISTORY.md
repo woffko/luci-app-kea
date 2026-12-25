@@ -7,6 +7,26 @@ Section dates are the days the work was done, taken from those notes. Work was
 often committed later; the [commit table](#commits) shows where each part
 landed.
 
+## 2026-12-25: Release `v0.17.2`, and a note it did not know (`0.17.3-r1`)
+
+- The owner said to merge, to release and to install it. The tag was put on
+  the merge commit after its CI run, the release workflow passed with 359
+  backend tests and nine browser tests, and the attached file holds the same
+  files as the package the tests on two machines ran with.
+- On the standby of the owner's pair the upgrade went as before, and then
+  the node said that a change is not applied. Kea had last read its file
+  under `0.17.0`, whose note has no hash of the contents. `0.17.1` had added
+  the hash of the file as it found it; that was taken out in `0.17.2`, since
+  it could cover an edit. The upgrade tests had started with `0.17.1` and
+  its own notes, so they did not show it.
+- The same was made on two machines first: the mark is wrong, Kea has the
+  right file, an edit made on either node gets through and ends it, and so
+  does Reload. Then the primary was upgraded as well. Kea, `keepalived` and
+  `owsync` kept their processes on both, and five virtual addresses answered
+  every one of 50 pings meanwhile.
+- `0.17.3` takes such a note for a doubt, when the version is no edit of
+  this node or runs on the other one, and has Kea read the file once more.
+
 ## 2026-12-25: A second round of the two reviews (`0.17.2-r1`)
 
 - The same two reviewers looked at `0.17.1`, again without knowing of each
