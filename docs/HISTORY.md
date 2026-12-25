@@ -7,6 +7,37 @@ Section dates are the days the work was done, taken from those notes. Work was
 often committed later; the [commit table](#commits) shows where each part
 landed.
 
+## 2026-12-25: A second round of the two reviews (`0.17.2-r1`)
+
+- The same two reviewers looked at `0.17.1`, again without knowing of each
+  other, with their own findings of the first round to check. They counted
+  13 and 10 new ones, and advised both to end the pair on the owner's
+  routers until they are closed. Several are the same in both reports, and
+  most come from the fixes of the first round.
+- The worst was the proof that Kea has read a file. `0.17.1` compared what
+  Kea returns with the file, and took a time in the future for a reload. One
+  reviewer showed changes that count as applied and are not, the other one
+  changes that are applied and never count. Measured on Kea 3.0.4: it sorts
+  the reservations, and its hash is the same for files that mean the same.
+  The comparison is gone. A hash, the number of the process, the note on a
+  reload with the kernel's time, and the time Kea names have to do, and
+  where they leave a doubt Kea is told to read the file once more.
+- With DHCPv4 and DHCPv6 each server kept the other one from its new file,
+  since a reload was said to reach both. It does not: procd starts only the
+  daemon again whose file changed. So only that one is asked about.
+- One of our own fixes was worse than what it replaced: after a step of the
+  clock an applied change stayed "not applied". A random walk of one
+  reviewer, over two simulated nodes, showed it. The number of the process
+  and the kernel's time closed it.
+- 34 conditions of the new code were taken out, one at a time, to see
+  whether a test notices. Nine were not noticed: one of them did nothing
+  and was removed, one was removed with the waiting it was for, and for the
+  others tests were written.
+- Left as they are: a node with `0.17.0` in the pair keeps an edit listed
+  that was read on the other one, and after a boot a reload of Kea from
+  elsewhere can end the hold for up to three seconds. Both are in
+  [DESIGN.md](DESIGN.md#one-configuration-for-a-pair).
+
 ## 2026-12-25: A transport that applies only what it received
 
 - Both reviewers had found that an edit of Kea makes the partner run

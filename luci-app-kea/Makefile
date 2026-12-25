@@ -4,7 +4,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-kea
-PKG_VERSION:=0.17.1
+PKG_VERSION:=0.17.2
 PKG_RELEASE:=1
 
 PKG_LICENSE:=Apache-2.0

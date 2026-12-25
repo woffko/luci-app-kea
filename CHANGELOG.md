@@ -9,6 +9,50 @@ Released versions are tagged `vX.Y.Z` and have their package on the
 [Releases page](https://github.com/woffko/luci-app-kea/releases). All
 versions are alpha.
 
+## 0.17.2-r1 (unreleased)
+
+A second round of the two independent reviews, on 0.17.1.
+
+### Fixed
+
+- A change could count as applied that Kea had not read, when Kea was
+  reloaded from elsewhere in the second of the save, or when Kea has no
+  control socket. The other way round, a change that makes no difference to
+  Kea, such as another order of the reservations, stayed "not applied" for
+  ever, also after Reload.
+- A pair with DHCPv4 and DHCPv6 got stuck when `kea-dhcp6` was switched off,
+  or when both servers got other ports for high availability: each server
+  kept the other one from its new file.
+- A node went on with a configuration with which its server never found the
+  partner again, and served nobody.
+- After a boot the DHCP servers could be held for longer than 30 seconds.
+- A clock that was set back while a node tried a new configuration made it
+  go back to the former one.
+- Users with read access only could see a secret in a configuration file
+  when its quotes were missing.
+- A node with the default host name and a file copied from its partner could
+  go by the name of the partner. A node that does not know its name now says
+  so instead of keeping silent.
+- Removing the package deletes only its own sync group of `ha-cluster`, not
+  one of yours that is called `kea2`.
+- A socket that a new configuration costs a node is not excused by another
+  one that was closed before.
+- After a rollback that failed the other files of that node were shown as
+  not taken over. A server that was told not to answer clients was a fault
+  at once instead of after two minutes. A virtual address that is switched
+  off in `ha-cluster` was not taken for one of the node.
+
+### Changed
+
+- Restart, and Save & Apply on the Services page, ask as well where the
+  partner cannot stand in. A reload that changes nothing for a server no
+  longer asks.
+- When a file is written and Kea reloaded from elsewhere in the same
+  second, as by a script, the service has Kea read the file once more to be
+  sure.
+- Users with read access only no longer see buttons for the pair, which did
+  not work for them.
+
 ## 0.17.1-r1 (2026-12-25)
 
 Two independent reviews of the pair in 0.17.0 found cases in which it said
