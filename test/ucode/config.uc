@@ -786,6 +786,43 @@ test('an edit during validation is detected before replacement', () => {
 	equal(fs.readfile(file), body(22));
 });
 
+test('a secret somebody forgot to quote is masked as well', () => {
+	let text = '{ "DhcpDdns": { "tsig-keys": [ { "name": "k", "secret": Bare99 }, { "secret" : two words 7 , "a": 1 } ],\n' +
+		'\t// "password": Commented99\n\t"key-password": 12345\n, "secret": null, "secret-file": plain, "port": 53001 } }';
+	let masked = config.mask_secrets(text);
+
+	equal(masked, { masked: 4, content: replace(replace(replace(replace(text, 'Bare99', config.MASK), 'two words 7', config.MASK),
+		'Commented99', config.MASK), '12345', config.MASK) });
+	fs.writefile(config.path(ctx, 'dhcp_ddns'), text);
+
+	let reply = config.read_masked(ctx, 'dhcp_ddns');
+
+	for (let secret in [ 'Bare99', 'two words', 'Commented99', '12345' ])
+		equal(index(sprintf('%J', reply), secret), -1, secret);
+
+	// Nor is it written back
+	equal(config.save(ctx, 'dhcp_ddns', reply.content, config.revision(config.path(ctx, 'dhcp_ddns'))).result, false);
+	equal(fs.readfile(config.path(ctx, 'dhcp_ddns')), text);
+
+	// Also when only a comment has it, which Kea does not mind
+	text = '{ "DhcpDdns": { "port": 53001 // "password": Commented99\n } }';
+	fs.writefile(config.path(ctx, 'dhcp_ddns'), text);
+	reply = config.read_masked(ctx, 'dhcp_ddns');
+	equal(index(reply.content, 'Commented99'), -1);
+
+	equal(index(config.mask_known(ctx, 'unexpected Commented99', text), 'Commented99'), -1);
+
+	let saved = config.save(ctx, 'dhcp_ddns', reply.content, config.revision(config.path(ctx, 'dhcp_ddns')));
+
+	equal(saved.result, false);
+	ok(index(sprintf('%J', saved), 'masked') >= 0, sprintf('%J', saved));
+	equal(fs.readfile(config.path(ctx, 'dhcp_ddns')), text);
+
+	// Or behind a member without its comma
+	equal(config.mask_secrets('{ "port": 1 "x": 2 "secret": Bare99 }').content,
+		`{ "port": 1 "x": 2 "secret": ${config.MASK} }`);
+});
+
 test('mask_known hides URL passwords, unquoted and underscore secrets without expanding MASK', () => {
 	let content = '{ "Dhcp4": { "a-password": "LongSecret99", "b-password": "*", "basic_auth_password": "UndSec99", "secret": UnquotedSec99, "url": "http://admin:UrlPass99@10.0.0.1:8001/" } }';
 	let url_out = config.mask_known(ctx, 'invalid port UrlPass99@10.0.0.1 in http://admin:UrlPass99@10.0.0.1:8001/', content);
@@ -797,6 +834,7 @@ test('mask_known hides URL passwords, unquoted and underscore secrets without ex
 	equal(index(unq_out, 'UnquotedSec99'), -1, unq_out);
 	equal(index(und_out, 'UndSec99'), -1, und_out);
 	equal(star_out, 'error in ' + config.MASK + ' here');
+	equal(config.mask_known(ctx, 'bad string Open99 here', '{ "a": { "secret": "Open99 } }\n'), 'bad string ' + config.MASK + ' here');
 });
 
 test('the password in a URL is a secret in what a reader sees, too', () => {

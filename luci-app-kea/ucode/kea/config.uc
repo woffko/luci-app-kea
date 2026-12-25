@@ -528,8 +528,25 @@ function secret_member(name) {
 // refuses it.
 const URL_PASSWORD = /([A-Za-z][A-Za-z0-9+.-]*:\/\/[^\/ \t\r\n:@"]*:)([^\/ \t\r\n@"]+)@/g;
 
-// A secret member whose value somebody forgot to quote
-const UNQUOTED_MEMBER = /"([A-Za-z0-9_-]+)"[ \t\r\n]*:[ \t\r\n]*([^]" \t\r\n,{}[]+)/g;
+// A secret member whose value somebody forgot to quote: all up to the end of
+// the line or of the member
+const UNQUOTED_MEMBER = /"([A-Za-z0-9_-]+)"[ \t\r\n]*:[ \t\r\n]*([^]" \t\r\n,{}[][^\r\n,{}]*)/g;
+
+function bare_secret(name, value) {
+	return secret_member(name) && !(trim(value) in [ 'null', 'true', 'false' ]);
+}
+
+// The text with what "change" makes of each such value. Behind the value of
+// another member there may be one more, in a comment or where a comma is
+// missing.
+function replace_bare(content, change) {
+	return replace(content, UNQUOTED_MEMBER, (all, name, value) => {
+		let changed = bare_secret(name, value) ? change(value) :
+			(index(value, '"') >= 0 ? replace_bare(value, change) : value);
+
+		return substr(all, 0, length(all) - length(value)) + changed;
+	});
+}
 
 // What Kea reads from a string token of the text: its escapes decoded.
 function string_value(content, token) {
@@ -620,9 +637,18 @@ export function mask_secrets(content) {
 
 	let result = join('', out);
 	let urls = length(match(result, URL_PASSWORD) ?? []);
+	let bare = 0;
 
-	return { content: urls ? replace(result, URL_PASSWORD, '$1' + MASK + '@') : result,
-		masked: length(values) + urls };
+	if (urls)
+		result = replace(result, URL_PASSWORD, '$1' + MASK + '@');
+
+	result = replace_bare(result, value => {
+		bare++;
+
+		return MASK + (match(value, /[ \t]+$/)?.[0] ?? '');
+	});
+
+	return { content: result, masked: length(values) + urls + bare };
 };
 
 // Whether a secret member of the text, also one written out in a comment,
@@ -642,7 +668,16 @@ function holds_mask(content) {
 		if (found[2] == MASK)
 			return true;
 
-	return false;
+	// In a comment this is no error of the syntax
+	let held = false;
+
+	replace_bare(content, value => {
+		held = held || trim(value) == MASK;
+
+		return value;
+	});
+
+	return held;
 }
 
 // The values of the secrets of a configuration text, as written between
@@ -654,11 +689,16 @@ function secret_texts(content) {
 	for (let token in secret_values(content, jsonc.tokens(content))) {
 		push(found, substr(content, token.start + 1, max(0, token.end - token.start - 2)));
 		push(found, string_value(content, token));
+
+		// Without its closing quote it goes on into the next members.
+		push(found, match(substr(content, token.start + 1, 200), /^[^" \t\r\n,{}]*/)[0]);
 	}
 
-	for (let member in (match(content, UNQUOTED_MEMBER) ?? []))
-		if (secret_member(member[1]) && !(member[2] in [ 'null', 'true', 'false' ]))
-			push(found, member[2]);
+	replace_bare(content, value => {
+		push(found, trim(value), split(value, /[ \t]/)[0]);
+
+		return value;
+	});
 
 	for (let url in (match(content, URL_PASSWORD) ?? []))
 		push(found, url[2]);
