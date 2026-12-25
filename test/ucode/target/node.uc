@@ -112,6 +112,23 @@ test('the group that 0.17.0 made, without a mark, goes as well', () => {
 	equal(groups(ctx), [ 'dhcp' ]);
 });
 
+test('only the group made for the pair goes with the package, whatever others are called', () => {
+	let ctx = with_cluster(PEER + GROUP + "config sync_group 'kea2'\n\toption enabled '1'\n\tlist config_files 'kea-pair'\n" +
+		"\tlist config_files 'my-own'\nconfig sync_group 'kea3'\n\toption enabled '1'\n\toption managed_by 'luci-app-kea'\n\tlist config_files 'kea-pair'\n");
+
+	ok(node.delist(ctx));
+	equal(groups(ctx), [ 'dhcp', 'kea2' ]);
+	equal(cursor(ctx.uci_dir, ctx.root + '/none').get('ha-cluster', 'kea2', 'config_files'), [ 'my-own' ]);
+});
+
+test('a virtual address that is switched off is one like any other', () => {
+	let ctx = with_cluster(PEER + "config vip\n\toption enabled '0'\n\toption address '10.0.0.1/24'\n");
+
+	fs.writefile(ctx.uci_dir + '/network', "config interface 'lan'\n\toption proto 'static'\n" +
+		"\toption device 'br-lan'\n\toption ipaddr '10.0.0.1/24'\n");
+	equal(map(node.env(ctx).own().addresses, entry => entry.address), [ '10.0.0.1', 'fd00:1::1' ]);
+});
+
 test('virtual addresses never count as local regardless of the address source', () => {
 	let ctx = with_cluster(PEER + "config vip\n\toption address '10.0.0.1/24'\n\toption address6 'fd00:1:0::1/60'\n");
 
@@ -196,7 +213,7 @@ test('a change somebody has not committed is not committed along', () => {
 	equal(cursor(ctx.uci_dir, root + '/none').get('ha-cluster', 'config', 'enabled'), '1');
 });
 
-test('the note of 0.17.0 on what Kea was told to read is understood', () => {
+test('the note on what Kea was told to read is given as it was made', () => {
 	let ctx = with_cluster(PEER + GROUP);
 
 	ctx = { ...ctx, lock_file: ctx.root + '/run/lock' };
@@ -212,12 +229,13 @@ test('the note of 0.17.0 on what Kea was told to read is understood', () => {
 
 	equal(asked(), null);
 
-	note({ dhcp4: config.stat_revision(path) });
+	note({ dhcp4: config.revision(path) });
 	equal(asked().sig, config.revision(path));
 
-	// Of another file it stays another one
-	note({ dhcp4: '1:2:3' });
-	equal(asked().sig, '1:2:3');
+	// 0.17.0 left out the contents, which may have changed since: that must
+	// not be taken for the file of now.
+	note({ dhcp4: config.stat_revision(path) });
+	equal(asked().sig, config.stat_revision(path));
 
 	// No file then, and none now
 	fs.unlink(path);

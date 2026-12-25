@@ -480,12 +480,17 @@ whose address no longer maps to the same network waits for the interface
 to recover. If several local addresses match, the node needs a selection
 in its current file.
 
-A node knows its name by its addresses, from the URLs of the peers. The
-name in its file comes second, since a file copied from the partner has the
-partner's. Such a file is put right when the node takes a version, and is
-refused as an edit or as the source of a pair. An explicit `server-id` of
-DHCPv6 and the paths of certificates are shared as they are: the files have
-to have the same path on both nodes, with each node's own content.
+A node knows its name by its addresses, from the URLs of the peers, and
+remembers it for the time in which its interfaces come up. The name in its
+file comes last, since a file copied from the partner has the partner's. It
+does not count when another node goes by it already: a node that has nothing
+else says nothing in the pair and takes nothing, and its pages say why. The
+host name does not tell two nodes apart, as every router starts with the
+same one. A file with the partner's name is put right when the node takes a
+version, and is refused as an edit or as the source of a pair. An explicit
+`server-id` of DHCPv6 and the paths of certificates are shared as they are:
+the files have to have the same path on both nodes, with each node's own
+content.
 
 **Noticing an edit.** Nobody reports one. The service `kea-pair` looks at
 the files every two seconds, by their time and size, and reads them when
@@ -496,47 +501,71 @@ keys and the order of the peers do not count.
 
 **From an edit to both nodes.** The node where a file was changed has its
 own Kea check it and puts it into the shared state as a new version. The
-other node takes it when the first one runs with it: it checks the file
-with its own Kea, saves it with a backup, reloads, and waits up to a minute
-for Kea to come up and high availability to settle. If that fails, if a
-socket does not open that was open before, or if the servers no longer
-reach each other although the partner's node is there, it puts the former
-file back, reloads again, and says why. Before replacing the file the
-service pins the backup and writes a trial record with the revision of the
-temporary file. A failed journal write cancels the replacement. Recovery
-checks the revision under the configuration lock and preserves subsequent
-edits. Restoration records its own target revision before rename. A failed
-restore stays visible and blocks another trial until it can be resolved.
+other node takes it when the first one runs with it: it checks the file with
+its own Kea, saves it with a backup, reloads, and waits up to a minute for
+Kea to come up and high availability to settle. If that fails, if a socket
+does not open that was open before, or if the servers no longer reach each
+other although the partner's node is there and its server runs, it puts the
+former file back, reloads again, and says why. A server that does not find
+its partner may also stay in its start for ever, which is the same case.
+Before replacing the file the service pins the backup and writes a trial
+record with the revision of the temporary file. A failed journal write
+cancels the replacement. Recovery checks the revision under the
+configuration lock and preserves subsequent edits. Restoration records its
+own target revision before rename. A failed restore stays visible and blocks
+another trial until it can be resolved.
 
 A change that is saved and not applied stays on its node; the pages of
 both say that it waits. `/etc/init.d/kea reload` has every daemon read its
-file, so a node with such a change takes nothing for the other daemons
-either until it is applied: it would apply a change its user held back.
+file that changed, so a node with such a change takes nothing for the other
+daemons either until it is applied: it would apply a change its user held
+back.
 
-**Whether Kea has read a file.** Kea tells how long ago it last read its
-configuration, in whole seconds, and not which one. So the application
-leaves a note with every reload that its init script accepted: the revision
-of each file and the time since the start of the system. Kea has read a
-file when it read one after a note on just that file. For a reload from
-elsewhere the file's time decides, except for two seconds in which it
-cannot. Kea also counts by the clock of the system: set back by a minute,
-it said to have read its file in 57 seconds from now. In both cases
-`config-hash-get` has to differ from what it was with the file before, and
-`config-get` has to hold every setting of the file. Kea writes some of them
-in its own way there (a range without spaces, a MAC address in lower case,
-the control socket in a list), which is allowed for. When that does not
-decide either, the edit is shown as not applied, and applying it again
-settles it. A hash that is still the one of another file always means that
-the file was not read.
+**Whether Kea has read a file.** Kea does not say which file it runs with.
+What there is instead, in the order in which it counts:
+
+1. The hash of what Kea runs with (`config-hash-get`). It is the same after
+   every start with a file, so the one Kea had with this very file proves
+   it. It is also the same for two files that mean the same to Kea, such as
+   another order of the reservations or a default written out (measured with
+   3.0.4). So the hash of another file proves that this one was not read,
+   but only while the process is the same.
+2. The note the application leaves with every reload its init script
+   accepted: the revision of each file, and the time since the start of the
+   system. A process that was started after a note on just this file has read
+   it.
+3. The time. Kea says how long ago it last read a file, in whole seconds.
+   After a reload from elsewhere that is compared with the time of the file.
+   Kea counts by the clock of the system: set back by a minute, it said to
+   have read its file in 57 seconds from now, which says nothing.
+4. Kea itself. A reload from elsewhere about the second of the edit may have
+   come before it or after it, as when a script writes the file and reloads
+   Kea. Nobody can tell, so the service sends `config-reload`, once, when
+   the partner can stand in. Its answer proves that the file was read. The
+   same is done five seconds after a reload that was asked for through the
+   application and of which nothing shows: procd may have swallowed it.
+
+What is not proven is shown as not applied, and Reload on the Services page
+settles it. The service does not compare the configuration Kea returns with
+the file. `0.17.1` did, and both ways were wrong: Kea sorts the reservations
+and writes ranges as prefixes, so an equal one looked different, and a
+member that was taken out of the file cannot be told from a default.
+
+A daemon without a control socket cannot be asked. Its process has to be
+younger than the note or the file.
 
 **One node serves all the while.** A node takes a version only after
 another one runs it, and a node whose partner cannot stand in for it does
 not take one: a reload would leave the clients without a server. That is a
 partner that is away, starting, in maintenance, or in the state
 `terminated`, in which Kea has ended high availability, and a server that
-does not answer on its control socket, so that nobody knows. The same is
-looked at for the other DHCP server of the node, which a reload reaches as
-well. A server that is not ready serves nobody and need not wait, and a
+does not answer on its control socket, so that nobody knows. The other DHCP
+server of the node counts as well, but only when the reload reaches it:
+procd starts a daemon again when its file is another one than at the last
+call of the init script, and leaves the others alone (measured, by the
+process numbers). So a DHCPv6 server without a partner does not stand in the
+way of a change for DHCPv4, nor of its own end. A restart reaches them all.
+A server that is not ready serves nobody and need not wait, and a
 passive backup never stands in, so there is nothing to wait for. One case
 looks the same and is not: when the change is one of the peers themselves,
 such as another port, address or certificate, the servers lose each other
@@ -545,9 +574,9 @@ through `owsync`, and takes it. A timer is no such change. Another password
 would be one, but Kea 3.0.4 stays in touch with a partner that sends a
 wrong one or none, seen with its own listener for high availability.
 
-A user who applies a change on a page is asked instead, with the reason.
-The partner may be off for good, and then the remaining router still has to
-be managed.
+A user who applies a change on a page, or restarts Kea there, is asked
+instead, with the reason. The partner may be off for good, and then the
+remaining router still has to be managed.
 
 **The state and its merge.** `/etc/config/kea-pair` holds a version of
 every item with its time and author, and one section per node with what
@@ -595,13 +624,17 @@ before.
 **After a boot.** The service starts before Kea. As soon as Kea answers on
 its control socket it gets `dhcp-disable` with a time limit, then the
 partner is asked, the newer files are taken, and Kea is enabled. The wait is
-30 seconds at most: when the partner cannot be reached, Kea serves with the
-configuration it has. Within that time the node also waits for a partner
-that is just starting with a newer version, and for ten seconds at most when
-something that passes keeps it from taking one. If it then serves with its
-former file, the log says why. The command is sent again every second, since
-a reload of Kea, which `ha-cluster` triggers when an interface comes up,
-ends it. It has an origin of its own, `1999` (Kea counts those of high
+30 seconds at most, whatever it is spent on: when the partner cannot be
+reached, Kea serves with the configuration it has. Within that time the node
+also waits for a partner that is just starting with a newer version, and for
+ten seconds at most when something that passes keeps it from taking one. If
+it then serves with its former file, the log says why. The command is sent
+again after each question, which may take two seconds in the first half of
+the time, since a reload of Kea, which `ha-cluster` triggers when an
+interface comes up, ends it. A gap of up to three seconds is left, in which
+a server could answer with its former configuration. High availability takes
+two to three seconds itself to get ready after a reload, which covers most
+of it. It has an origin of its own, `1999` (Kea counts those of high
 availability from 1000), so ending it leaves a `dhcp-disable` of the user or
 of high availability in force; without one, as in `0.17.0`, it ended the
 user's, and a reload took its time limit away. Each server that is held has
@@ -609,22 +642,21 @@ a mark of its own under `/var/run/luci-app-kea`, and whoever comes next lets
 it go, also when the other server does not answer: the service, with every
 look, or its init script when it is stopped, which tries for ten seconds.
 
-**A reload that procd swallows.** procd passes a reload on only when a file
-of the service differs from the one it saw last. When a reload was asked
-for through the application and Kea did not read its file within five
-seconds, the service sends `config-reload` to Kea itself, once.
-
 **Sockets.** A socket Kea cannot open is reported. When it could not open
 it before the change either, that is a fault of the node, such as an
 interface without an address, and does not keep the configuration from the
 other one. When the change cost it the socket, the other node does not take
 the change, and the node that took it goes back. The messages of Kea are
-compared for that, not only whether there are any.
+compared for that, not only whether there are any, and without the numbers
+of the sockets. What was lost before is remembered over a restart of the
+service.
 
 **A daemon that does not run.** Two nodes with the same files are no pair
 when one of them does not serve. A daemon that is gone for half a minute,
 stopped, or switched off while the other node runs it, is told as a
-difference. How high availability is doing is not part of this: the
+difference. So is one that was told not to answer clients, when that has
+lasted for two minutes: the partner does it for a moment while it fetches
+the leases. How high availability is doing is not part of this: the
 Overview page has that next to it.
 
 **Blocked on purpose.** A file with includes (the included ones would be
@@ -675,15 +707,23 @@ a node of a pair with those versions.
 **Taking the application off a node** (`apk del`) leaves the partner with a
 last word that says so (tried for ten seconds), takes the shared file out of
 every `sync_group` of `/etc/config/ha-cluster` and deletes the pair's two
-files. A group that was made for the file (`managed_by`, or the name `kea`
-of `0.17.0`) goes with it, one of somebody else stays: left in a group, the
-file would come back from the partner, with the secrets in it. Kea and its
-files stay. A service that was only stopped says nothing: the partner
-notices with the next change, which does not arrive.
+files. A group that was made for the file (`managed_by`, or just the name
+`kea` of `0.17.0`) goes with it, one of somebody else stays: left in a
+group, the file would come back from the partner, with the secrets in it.
+Kea and its files stay. A service that was only stopped says nothing: the
+partner notices with the next change, which does not arrive.
 
 **What the partner is trusted with.** Everything: a node that passes files
 of `/etc/config` to this one can already change its firewall and its
 network. The limits in the decoder are for damage, not for an attack.
+
+**Two versions of the application.** The file has one format, and nodes with
+`0.17.0` and a later version keep one configuration. Two things differ until
+both have the same version. A replaced edit that was read on a node with a
+later version stays listed on the one with `0.17.0`, which knows one time
+for all nodes and not one for each. And `0.17.0` accepts more as applied.
+So upgrade both nodes soon after each other, outside of a change that is
+under way, and end the pair before going back to a former version.
 
 **Cost.** For a file of 366 KB with 1500 reservations the memory has about
 that size, twice while an edit is not yet the pair's, and an edit writes it

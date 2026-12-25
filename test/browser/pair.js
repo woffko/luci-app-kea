@@ -138,6 +138,21 @@ main(async (page) => {
 		assert.equal(await page.locator("#view .kea-pair-stop").count(), 0);
 		ok("the Services page warns as well, and ending the pair is offered on the Overview page only");
 
+		/* As LuCI has it for a user with read access only */
+		state.replies.getPairDetails = pair();
+		await openPage(page, "overview", "Kea DHCP");
+		await box("ok").waitFor();
+		assert.equal(await page.locator("#view .kea-pair-stop").count(), 1);
+		await page.evaluate(() => {
+			globalThis.L.env.nodespec.readonly = true;
+		});
+		state.replies.getPairDetails = pair({ level: "bad", problems: refused.pair.problems, lost: [
+			{ node: "one", item: "dhcp4", time: NOW - 90, by: "two", backup: "", at: NOW - 60 } ] });
+		await box("bad").waitFor({ timeout: 15000 });
+		await box("replaced").waitFor();
+		assert.equal(await page.locator("#view .kea-pair button, #view .kea-pair-replaced button").count(), 0);
+		ok("a user who may only read sees the state and no buttons");
+
 		/* ---- the pages that change a configuration ---- */
 
 		await writeRawConfig(page, "dhcp4", FIXTURE);

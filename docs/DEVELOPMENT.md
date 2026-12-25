@@ -482,9 +482,11 @@ pair](DESIGN.md#one-configuration-for-a-pair) on them: an edit on either
 node, a page that is out of date, a change that is not applied, a node that
 refuses a file or whose Kea does not come up with it, edits made while the
 nodes are apart, another port for high availability, a save in the same
-second as an external reload with a cold service, a password for high
-availability, a partner in maintenance, a partner whose Kea is stopped, a
-cluster that was stopped by hand, a node that was switched off, and one the application is
+second as an external reload with a cold service, a script that writes the
+file and reloads Kea, a password for high availability, a partner in
+maintenance, a partner whose Kea is stopped, DHCPv4 and DHCPv6 together
+(switched on, both ports changed at once, switched off), a cluster that was
+stopped by hand, a node that was switched off, and one the application is
 removed from. For the node that was switched off, a program on it writes
 down from the start of the system whether Kea answers clients and with which
 file; the order of lines in the log does not tell.
@@ -497,8 +499,12 @@ The second argument is a directory with the package files of `ha-cluster`,
 `luci-app-ha-cluster`, `owsync` and `keepalived`. They are not all in the
 OpenWrt repositories, so CI does not run this test: run it by hand before a
 change of `pair.uc`, `pairing.uc` or `node.uc` is merged. It takes about
-five minutes. With `KEEP=1` the machines stay up, and
-`test/run-pair-tests.sh --running rollback` repeats one case.
+ten minutes. With `KEEP=1` the machines stay up, and
+`test/run-pair-tests.sh --running rollback` repeats one case. `PAIR_TESTS`
+names the cases to run, `start` first and `leave`, which removes the
+application from a node, last. With a directory, a network and ports of its
+own for each (`KEA_PAIR_DIR`, `KEA_PAIR_NET`, `KEA_PAIR_PORT_ONE`,
+`KEA_PAIR_PORT_TWO`), several parts run at the same time.
 
 ### The single machine
 
