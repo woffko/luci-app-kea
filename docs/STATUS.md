@@ -269,8 +269,8 @@ of `test/run-pair-tests.sh` on two such machines with `ha-cluster` 2.0.0-r34
 and `owsync` 1.3.0-r9, in five parts on machines of their own. By hand:
 
 - A change was saved 0, 0.3, 0.7, 1 and 1.5 seconds after another one had
-  been applied, four times each. None got to the partner. The released
-  `0.17.3` had passed on 7 of 9 that were saved within a second.
+  been applied, four times each, and 24 more at once. None got to the
+  partner. The released `0.17.3` passed on all 16 that were saved at once.
 - A pair that was started with `0.17.0` was upgraded over `0.17.1`, `0.17.2`
   and `0.17.3`, and another one at once, both with a change that was saved
   and not applied. Kea kept its process on both nodes, the change stayed as
@@ -905,7 +905,8 @@ Kea, on OpenWrt.
   second one. That is a matter of some ten seconds.
 - Kea reads its file a moment after it was told to. A change saved in that
   moment is in force on the node, and still told as not applied. It does not
-  get to the partner until it is applied.
+  get to the partner until it is applied. It happened in 8 of 24 cases with
+  a script that saves right after it applied.
 - A file that was given other rights (`chmod`) after Kea read it looks
   changed. If the service has not seen Kea with it yet, as after an update
   from `0.17.0` or before the pair is started, it is told as not applied
