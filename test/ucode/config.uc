@@ -863,6 +863,7 @@ test('quotes in a comment do not tell where a value is', () => {
 	for (let file in [
 		[ '{ "basic-auth-password": // see "HA" tab\n "Real99" }', '{ "basic-auth-password": // see "HA" tab\n "********" }' ],
 		[ '{ "secret" /* "a" */ : /* it"s */ "Real99", "x": 1 }', '{ "secret" /* "a" */ : /* it"s */ "********", "x": 1 }' ],
+		[ '{ "PASSWORD": "Real99", "Key-SECRET": "Real98" }', '{ "PASSWORD": "********", "Key-SECRET": "********" }' ],
 		[ '{ "key-secret": /* unset */ null }', null ],
 		[ '{ "key-secret": // "none"\n null, "x": 1 }', null ],
 		[ '{ "password": /* "of" */ { "x": "Real98" } }', null ]
