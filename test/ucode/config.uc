@@ -858,6 +858,64 @@ test('a secret nobody quoted is found by its name as Kea reads it, wherever its 
 	equal(substr(config.mask_secrets(line + '"secret": Plain1 }').content, -13), `": ${M} }`);
 });
 
+test('quotes in a comment do not tell where a value is', () => {
+	// Valid, with the secret in quotes or none: only the secret is replaced.
+	for (let file in [
+		[ '{ "basic-auth-password": // see "HA" tab\n "Real99" }', '{ "basic-auth-password": // see "HA" tab\n "********" }' ],
+		[ '{ "secret" /* "a" */ : /* it"s */ "Real99", "x": 1 }', '{ "secret" /* "a" */ : /* it"s */ "********", "x": 1 }' ],
+		[ '{ "key-secret": /* unset */ null }', null ],
+		[ '{ "key-secret": // "none"\n null, "x": 1 }', null ],
+		[ '{ "password": /* "of" */ { "x": "Real98" } }', null ]
+	]) {
+		equal(config.mask_secrets(file[0]).content, file[1] ?? file[0]);
+		equal(config.mask_known(ctx, 'http://10.0.0.1:8001/ null', file[0]), 'http://10.0.0.1:8001/ null', file[0]);
+	}
+
+	for (let content in [ '{ "password": // "hint"\n Bare99\n }', '{ "password": /* "hint" */\n Bare99, "x": 1 }',
+		'{ "password": # it"s below\n // "here"\n Bare99 }', '{ "password" // "a"\n : Bare99 }',
+		'{ "PASSWORD": // below\n Bare99 }', '{ "x": 1 /* "password": Bare99 */ }', '{ "x": 1 /* "password": #Bare99 */\n }' ]) {
+		let found = config.mask_secrets(content);
+
+		equal([ index(found.content, 'Bare99'), found.masked ], [ -1, 1 ], content);
+		equal(config.mask_secrets(found.content), { content: found.content, masked: 0 }, 'once');
+		equal(config.mask_known(ctx, 'got Bare99 at http://10.0.0.1:8001/', content), 'got ******** at http://10.0.0.1:8001/',
+			content);
+	}
+});
+
+test('in a text that is no JSON a secret is hidden wherever the quotes are', () => {
+	for (let content in [ '{ "password: "Bare99" }', '{ PASSWORD: Bare99 }', '{ password": "Bare99" }', '{ password: Bare99 }',
+		'{ "password": "Bare99 }', '{ "password": Bare99" }', '{ "password" "Bare99" }', '{ "password"= "Bare99" }',
+		'{ "password"": "Bare99" }', '{ "a": "b, "password": "Bare99" }', '{ "a": b", "password": "Bare99" }',
+		'{ "secret": "a\n, "password": Bare99 }', '{ "key-secret": \'Bare99\' }', '{ /* "password": "Bare99" }',
+		'{ "x": 1 "password": // "a"\n "Bare99" ', '{ "password" // a\n "" // b\n "Bare99" }',
+		'{ "password= // a\n : "Bare99" }', '{ "password" // a\n " // b\n "Bare99" }', '{ "password": "Bare99/* a */ }' ]) {
+		equal(index(config.mask_secrets(content).content, 'Bare99'), -1, content);
+		equal(index(config.mask_known(ctx, 'got Bare99 in it', content), 'Bare99'), -1, content);
+	}
+
+	for (let content in [ '{ "password": "a"Bare99" }', '{ "password": ""Bare99" }', '{ "password": "a, Bare99\n }' ])
+		equal(index(config.mask_secrets(content).content, 'Bare99'), -1, content);
+
+	equal(config.mask_secrets('{ "password": ""\n "next": "Name99" }').content, '{ "password": "********"\n "next": "Name99" }');
+
+	// Not what only sounds like one
+	for (let content in [ '{ // the password is not here\n "a": 1 "b": 2 }', '{ "a": "the password of the lab" "b": 2 }',
+		'{ "password-file": "Name99", }}', '{ "secrets": "Name99", }}', '{ "passwords" "Name99" }',
+		'{ "password": null, "a" "Name99" }', '{ "type": "password", "a": "Name99" "b" }' ])
+		equal(config.mask_secrets(content), { content, masked: 0 });
+
+	equal(config.mask_secrets('{ "password": "********", "a" 1 }').content, '{ "password": "********", "a" 1 }');
+});
+
+test('many names of secrets in comments take no longer than others', () => {
+	let line = '// "password": //';
+	let found = config.mask_secrets('{\n' + join('\n', map(split(sprintf('%4000s', ''), ''), () => line)) + '\n}');
+
+	equal(found.masked, 4000);
+	equal(config.mask_secrets('{ "password": "x", "a": "' + sprintf('%60000s', '') + 'b" }').masked, 1);
+});
+
 test('mask_known hides URL passwords, unquoted and underscore secrets without expanding MASK', () => {
 	let content = '{ "Dhcp4": { "a-password": "LongSecret99", "b-password": "*", "basic_auth_password": "UndSec99", "secret": UnquotedSec99, "url": "http://admin:UrlPass99@10.0.0.1:8001/" } }';
 	let url_out = config.mask_known(ctx, 'invalid port UrlPass99@10.0.0.1 in http://admin:UrlPass99@10.0.0.1:8001/', content);

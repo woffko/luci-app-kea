@@ -526,8 +526,8 @@ function secret_member(name) {
 }
 
 // The password in a URL. Kea takes none there and quotes the URL when it
-// refuses it.
-const URL_PASSWORD = /([A-Za-z][A-Za-z0-9+.-]*:\/\/[^\/ \t\r\n:@"]*:)([^\/ \t\r\n@"]+)@/g;
+// refuses it. Without a limit a long line of letters takes seconds.
+const URL_PASSWORD = /([A-Za-z][A-Za-z0-9+.-]{0,30}:\/\/[^\/ \t\r\n:@"]*:)([^\/ \t\r\n@"]+)@/g;
 
 // The name of a member as Kea reads it, from what is between its quotes
 function decoded(name) {
@@ -542,61 +542,225 @@ function decoded(name) {
 // What stands for no secret: a value that is no string, and a remark on it
 const NO_STRING = /^(null|true|false)[ \t]*((\/\/|#|\/\*).*)?$/;
 
-// Between a name and its value in quotes: a colon, blanks and comments
-const BEFORE_STRING = /^[ \t\r\n]*:([ \t\r\n]|(\/\/|#)[^\n]*\n|\/\*([^*]|\*+[^*\/])*\*+\/)*$/;
+// The place behind the blanks from "at" on
+function skip_blanks(content, at) {
+	while (ord(content, at) in [ 32, 9, 10, 13 ])
+		at++;
 
-// Comments in front of a value
-const REMARKS = /^(((\/\/|#)[^\n]*\n|\/\*([^*]|\*+[^*\/])*\*+\/)[ \t\r\n]*)*/;
+	return at;
+}
 
-// The text with what "change" makes of the value of each secret member that
-// somebody forgot to quote: all up to the end of the line or of the member.
-// Such a text is no JSON. So every piece between two quotes is taken for a
-// name, wherever it is: in a comment, behind a missing comma or behind a quote
-// too many.
-function replace_bare(content, change) {
-	let parts = split(content, '"');
-	let out = [ parts[0] ];
+// The place behind the blanks and comments from "at" on. There may be quotes
+// in a comment. One that has no end is none. "known" holds what was found from
+// a place on before: thousands of names may stand in front of the same ones.
+function skip_comments(content, at, known) {
+	let passed = [];
 
-	for (let i = 1; i < length(parts); i++) {
-		push(out, '"', parts[i]);
+	while (true) {
+		at = skip_blanks(content, at);
 
-		if (i + 1 == length(parts) || !secret_member(decoded(parts[i])))
-			continue;
+		if (known[at] != null) {
+			at = known[at];
+			break;
+		}
 
-		let colon = match(parts[i + 1], /^[ \t\r\n]*:[ \t\r\n]*/)?.[0];
-		let value = substr(parts[i + 1], length(colon ?? ''));
+		let two = substr(content, at, 2);
+		let line = substr(two, 0, 1) == '#' || two == '//';
 
-		if (colon == null || match(value, /^([],{}[]|$)/))
-			continue;
+		if (!line && (two != '/*' || known.open))
+			break;
 
-		// It is in quotes, behind a comment. What has a colon behind it is
-		// the next name instead, and the "comment" the value: #x is one to Kea.
-		if (match(parts[i + 1], BEFORE_STRING) && !match(parts[i + 3] ?? '', /^[ \t\r\n]*:/))
-			continue;
+		let size = index(substr(content, at + 2), line ? '\n' : '*/');
 
-		// It may stand in the line below a remark, and there may be quotes in it.
-		let remarks = length(match(value, REMARKS)[0]);
-		let last = i + 1;
+		if (size < 0 && !line) {
+			known.open = true;
+			break;
+		}
 
-		if (match(substr(value, remarks), /^([]"{}[]|$)/))
-			remarks = 0;
-
-		while (!match(substr(value, remarks), /[\r\n,{}]/) && last + 1 < length(parts))
-			value += '"' + parts[++last];
-
-		let size = remarks + length(match(substr(value, remarks), /^[^\r\n,{}]*/)[0]);
-		let rest = substr(value, size);
-
-		value = substr(value, 0, size);
-
-		if (match(trim(value), NO_STRING))
-			continue;
-
-		push(out, '"', colon, change(value), rest);
-		i = last;
+		push(passed, at);
+		at = size < 0 ? length(content) : at + 2 + size + (line ? 1 : 2);
 	}
 
+	for (let place in passed)
+		known[place] = at;
+
+	return at;
+}
+
+// The place behind the string that begins at "at", or 0 when it does not end
+// in its line
+function string_end(content, at) {
+	at++;
+
+	while (at < length(content) && !(ord(content, at) in [ 34, 10, 13 ]))
+		at += ord(content, at) == 92 ? 2 : 1;
+
+	return ord(content, at) == 34 ? at + 1 : 0;
+}
+
+// Whether a string is the name of the next member: it has a colon behind it.
+function is_name(content, end) {
+	return end > 0 && ord(content, skip_blanks(content, end)) == 58;
+}
+
+// The place of the value in a broken text, where signs too many may stand in
+// front of it: another colon, or quotes with nothing between them but a comma
+// or a comment. Behind such quotes there has to be a string that is no name.
+function skip_strays(content, at, known) {
+	while (true) {
+		if (ord(content, at) in [ 58, 61 ]) {
+			at = skip_comments(content, at + 1, known);
+			continue;
+		}
+
+		let quotes = match(substr(content, at, 100), /^(",?"|"[ \t]*(\/\/|#|\/\*|[\r\n]))/);
+
+		if (!quotes)
+			return at;
+
+		let next = skip_comments(content, at + (quotes[2] ? 1 : length(quotes[0])), known);
+		let end = ord(content, next) == 34 ? string_end(content, next) : 0;
+
+		if (!end || is_name(content, end))
+			return at;
+
+		at = next;
+	}
+}
+
+// The value of a member whose name ends in front of "at", or null when it has
+// none: { start, value, end }. Without quotes it is all up to the end of the
+// line or of the member, and "start" is that of the comments in front of it.
+// In a "broken" text quotes may be anywhere. With "colonless" the colon may be
+// missing as well.
+function loose_value(content, at, known, broken, colonless, in_comment) {
+	let start = skip_comments(content, at, known);
+
+	if (ord(content, start) == 58 || (broken && ord(content, start) == 61))
+		start = skip_blanks(content, start + 1);
+	else if (!colonless)
+		return null;
+
+	if (match(substr(content, start, 1), /^([],{}[]|$)/))
+		return null;
+
+	let value = skip_comments(content, start, known);
+	let strays = false;
+
+	if (broken) {
+		let behind = skip_strays(content, value, known);
+
+		strays = behind != value;
+		value = behind;
+	}
+
+	let first = ord(content, value);
+	let end = first == 34 ? string_end(content, value) : 0;
+
+	// What is a name is the next one, and the "comment" the value: #x is one
+	// to Kea.
+	if (is_name(content, end)) {
+		if (value == start)
+			return null;
+
+		return { start, value: start, end: start + length(match(substr(content, start, 1000), /^[^\r\n]*/)[0]) };
+	}
+
+	if (end && !(broken && match(substr(content, end, 100), end - value == 2 ? /^[ \t]*[^] \t\r\n,}]/ :
+	    /^[ \t]*[^] \t\r\n,}\/#]/)))
+		return { start: strays ? start : value, value, end };
+
+	// A list or an object is no secret, and neither is a missing value. But
+	// what looks like a comment there may be one, unless the text is in order.
+	if (match(substr(content, value, 1), /^([],{}[]|$)/)) {
+		if (!broken && !in_comment(at))
+			return null;
+
+		value = start;
+	}
+
+	// Nobody knows where one ends that has a quote too few or too many.
+	let stops = first == 34 && value != start || ord(content, value) == 34 ? [ 10, 13 ] : [ 10, 13, 44, 123, 125 ];
+
+	end = value;
+
+	while (end < length(content) && !(ord(content, end) in stops))
+		end++;
+
+	return { start, value, end };
+}
+
+// The text with what "change" makes of the value of each secret member that
+// secret_values() does not find, because somebody forgot to quote it, or a
+// quote is missing or too many elsewhere. "change" gets the value, with the
+// comments in front of one that has no quotes, and the value alone.
+//
+// Every piece between two quotes is taken for a name, wherever it is: also in
+// a comment. When the text is no JSON at all, nobody can tell what is in
+// quotes, and every word with a colon or a quote behind it is taken for a name:
+// what is hidden in vain does less harm there than what is not. Only those who
+// may not change a file get to see such a text.
+function replace_loose(content, change) {
+	let broken = jsonc.parse(content).error != null;
+	let comments = null;
+	let next = 0;
+	// Asked for one place after the other
+	let in_comment = at => {
+		comments ??= filter(jsonc.tokens(content), token => token.comment);
+
+		while (next < length(comments) && comments[next].end < at)
+			next++;
+
+		return next < length(comments) && comments[next].start < at;
+	};
+	let known = {};
+	let found = [];
+	let parts = split(content, '"');
+	let at = length(parts[0]);
+
+	// "at" is the place of the quote in front of the piece
+	for (let i = 1; i + 1 < length(parts); i++) {
+		at += length(parts[i]) + 1;
+
+		if (secret_member(decoded(parts[i])))
+			push(found, loose_value(content, at + 1, known, broken, broken, in_comment));
+	}
+
+	at = 0;
+
+	for (let i, part in broken ? split(content, /password|secret/i) : []) {
+		let behind = substr(part, 0, 1);
+
+		if (i && !match(behind, /[A-Za-z0-9._-]/))
+			push(found, loose_value(content, at + length(match(part, /^[",]*/)[0]), known, broken, behind == '"',
+				in_comment));
+
+		at += length(part);
+		at += lc(substr(content, at, 8)) == 'password' ? 8 : 6;
+	}
+
+	let out = [];
+	let done = 0;
+
+	for (let place in sort(filter(found, place => place != null), (a, b) => a.start - b.start || b.end - a.end)) {
+		let alone = substr(content, place.value, place.end - place.value);
+
+		if (place.start < done || match(trim(alone), NO_STRING))
+			continue;
+
+		push(out, substr(content, done, place.start - done),
+			change(substr(content, place.start, place.end - place.start), alone));
+		done = place.end;
+	}
+
+	push(out, substr(content, done));
+
 	return join('', out);
+}
+
+// The text between its quotes, when it has any
+function unquoted(value) {
+	return match(value, /^"(.*)"$/)?.[1] ?? replace(value, /^"/, '');
 }
 
 // What Kea reads from a string token of the text: its escapes decoded.
@@ -615,14 +779,16 @@ function string_value(content, token) {
 // its text: a string token whose value names a secret, ":" and a string
 // token, with only blanks and comments between them, as Kea's lexer reads
 // them. A name written with escapes ("\u0070assword") is a secret too.
-// "tokens" is what jsonc.tokens() made of the text.
+// "tokens" is what jsonc.tokens() made of the text. A string over more than one
+// line has no closing quote in fact: see replace_loose().
 function secret_values(content, tokens) {
 	let list = filter(tokens, token => !token.comment);
 	let found = [];
 
 	for (let i = 0; i + 2 < length(list); i++)
 		if (list[i].string && list[i + 1].char == 58 && list[i + 2].string &&
-		    secret_member(string_value(content, list[i])))
+		    secret_member(string_value(content, list[i])) &&
+		    index(substr(content, list[i + 2].start, list[i + 2].end - list[i + 2].start), '\n') < 0)
 			push(found, list[i + 2]);
 
 	return found;
@@ -630,7 +796,7 @@ function secret_values(content, tokens) {
 
 // A member written out in a comment: its name, the space around the colon,
 // and the value.
-const COMMENTED_MEMBER = /"([^"\r\n]+)"([ \t\r\n]*):([ \t\r\n]*)"((\\.|[^"\\])*)"/g;
+const COMMENTED_MEMBER = /"([^"\r\n]+)"([ \t\r\n]*):([ \t\r\n]*)"((\\.|[^"\\\r\n])*)"/g;
 
 // The comments of a configuration file that write out a secret member, as
 // { start, end, text, held }: "text" is the comment with the value of each
@@ -693,10 +859,13 @@ export function mask_secrets(content) {
 	if (urls)
 		result = replace(result, URL_PASSWORD, '$1' + MASK + '@');
 
-	result = replace_bare(result, value => {
+	result = replace_loose(result, (all, value) => {
+		if (trim(unquoted(value)) == MASK)
+			return all;
+
 		bare++;
 
-		return MASK + (match(value, /[ \t]+$/)?.[0] ?? '');
+		return match(value, /^".*"$/) ? '"' + MASK + '"' : MASK + (match(substr(value, -20), /[ \t]+$/)?.[0] ?? '');
 	});
 
 	return { content: result, masked: length(values) + urls + bare };
@@ -722,10 +891,10 @@ function holds_mask(content) {
 	// In a comment this is no error of the syntax
 	let held = false;
 
-	replace_bare(content, value => {
-		held = held || trim(value) == MASK;
+	replace_loose(content, (all, value) => {
+		held = held || trim(unquoted(value)) == MASK;
 
-		return value;
+		return all;
 	});
 
 	return held;
@@ -745,10 +914,23 @@ function secret_texts(content) {
 		push(found, match(substr(content, token.start + 1, 200), /^[^" \t\r\n,{}]*/)[0]);
 	}
 
-	replace_bare(content, value => {
-		push(found, trim(value), split(value, /[ \t]/)[0]);
+	replace_loose(content, (all, value) => {
+		value = unquoted(value);
+		push(found, trim(value));
 
-		return value;
+		// It may be more than the value, or begin before it: so each word of
+		// it, too. A short one may be any word of the text to hide it in.
+		let words = filter(split(replace(value, /[ \t](\/\/|#).*$/, ''), /[ \t",:={}]+/), word => word != '');
+
+		for (let i, word in words) {
+			let plain = match(word, /[A-Za-z0-9_.-]+/)?.[0];
+
+			if (plain != null && (!i || length(plain) > 3) && !secret_member(plain) &&
+			    !match(plain, /^(null|true|false|https?)$/))
+				push(found, word, plain);
+		}
+
+		return all;
 	});
 
 	for (let url in (match(content, URL_PASSWORD) ?? []))
