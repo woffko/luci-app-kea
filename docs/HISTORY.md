@@ -43,8 +43,36 @@ landed.
   not applied for good. The test makes that case certain now.
 - Four mutations of the first reviewer and two of the second had survived the
   tests of `0.17.3`. Five of them are caught now, and the sixth was in a
-  condition that decided nothing and is gone. Of 43 in the present code, 42
-  are caught, and the last one changes nothing that can be reached.
+  condition that decided nothing and is gone.
+- The first reviewer then looked at these fixes, before the release, and did
+  not let them pass: four findings, three of them in the new code, each with
+  a test and on two machines. All were repeated here first. A slow router was
+  the case the first fix had not covered: Kea opened its file three seconds
+  after its start, when the next change was there already, and that one went
+  to the partner. A clock set back by four seconds was below the limit of
+  five. What the service knew of a process was lost when it was started again.
+  And the question before a reload went by the time of the file, which other
+  rights or a clock put forward change.
+- The reviewer's branch noted the start of each process on the flash. Here
+  it is in memory that a restart of the system empties, since the number and
+  the start of a process can come again. The five seconds are gone for every
+  daemon the service has seen: it watches the clock itself. And what procd
+  compares a file with is remembered, not concluded from times.
+- The fourth finding was older: a quote in a comment misled the search for
+  passwords without quotes. That search was written anew. 24,000 files made
+  at random, a fifth of them with a value that lacks its quotes, showed no
+  password and no changed text. Neither did 15,000 that had one quote, colon,
+  comma or brace taken out or replaced somewhere. Of 7500 with one or two
+  such errors, 5 showed a password; with `0.17.3` 1472 did.
+- The random walk got what it had lacked: a slow start, small steps of the
+  clock, a crash, comments, other rights, and procd's own memory. With that,
+  each of six walks found the faults of the first version of the fixes, and
+  sixteen with the present one found none. Of 67 mutations in the code of
+  this round 65 are caught. The others change no result: one makes the
+  same search slower, and one a time limit nothing depends on.
+- With more virtual machines on the computer than it had time for, the tests
+  on two machines failed at their first step, and none of it was a fault of
+  the code. `vmstat` shows it as time taken by others.
 
 ## 2026-12-25: Release `v0.17.3`
 

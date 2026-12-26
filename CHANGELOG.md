@@ -18,23 +18,27 @@ A third round of the independent reviews, on 0.17.3.
 - In a pair, a change saved within about a second after another one was
   applied could be applied along with it on both routers, although nobody
   had asked for that. On a router where Kea takes several seconds to start,
-  that time was longer.
+  that time was longer. There Kea itself may still start with the later
+  change, but it is told as not applied, and does not get to the partner.
 - A change that was saved and not applied could be applied along with
   another one from the other router: when both had saved a change of the same
   file, when Kea did not answer at that moment, or when its service was off
   on the other router. It could also count as applied after the clock of the
-  router was set back.
+  router was set back, be it by a few seconds.
 - A DHCPv6, DDNS or control agent service that was enabled or disabled on
   the Services page, and not started or stopped yet, was already started or
   stopped on the other router. It now waits for Save & Apply, and the pages
   say so. A change from the other router no longer applies it along.
 - Save & Apply did not ask, although the partner could not stand in, when
   only a comment of the file had changed. Kea starts again for that too. It
-  no longer asks when the file was written again with the same content.
+  no longer asks when the file was written again with the same content, or
+  got other rights, or when the clock was set back.
 - Users with read access only could see a secret in a configuration file
   when its quotes were missing and its name was written with escapes, or
-  stood below a comment. A long file with a value without quotes could not
-  be shown at all.
+  stood below a comment, or when a quote was missing elsewhere in the file.
+  A comment with quotes in it, between a name and its value, could also make
+  them see a valid file wrongly, or one of its passwords. A long file with a
+  value without quotes, or with a very long line, took very long to be shown.
 - A node whose address is in none of the peer URLs, as when the servers meet
   over a tunnel, could take its own earlier message for one of its partner.
   It then kept a configuration with which its server did not find the
