@@ -328,13 +328,13 @@ export function cluster_runs(ctx) {
 	return has_running(instances_of(ctx, 'ha-cluster'));
 };
 
-// Seconds since a process was started. The kernel counts that in hundredths
-// since the start of the system; it is the 20th word after the name, which
+// When a process was started, in seconds since the start of the system. The
+// kernel counts that in hundredths; it is the 20th word after the name, which
 // is in brackets and may have blanks.
-function age(pid) {
+function started(pid) {
 	let words = split(split(fs.readfile(`/proc/${pid}/stat`) ?? '', ') ')[-1] ?? '', ' ');
 
-	return pid && length(words) > 19 ? int(clock(true)[0] - words[19] / 100) : null;
+	return pid && length(words) > 19 ? +words[19] / 100.0 : null;
 }
 
 function daemon(ctx, name) {
@@ -349,7 +349,7 @@ function daemon(ctx, name) {
 		// was stopped.
 		died: state != null && state.running != true,
 		pid: state?.pid,
-		age: age(state?.pid)
+		started: started(state?.pid)
 	};
 }
 
@@ -371,10 +371,6 @@ function daemon_status(ctx, name) {
 	}
 
 	return found;
-}
-
-function uptime() {
-	return clock(true)[0];
 }
 
 function switches(ctx) {
@@ -423,7 +419,7 @@ export function env(ctx) {
 	return {
 		ctx,
 		now: () => time(),
-		mono: uptime,
+		mono: () => int(service.uptime()),
 		sleep: pause,
 		random,
 		label: hostname,
@@ -457,7 +453,7 @@ export function env(ctx) {
 			if (!note)
 				return null;
 
-			return { at: note.at, ago: uptime() - note.at, sig: note.files[name] };
+			return { at: note.at, ago: service.uptime() - note.at, sig: note.files[name] };
 		},
 		// What tells one configuration Kea runs with from another
 		hash: name => text(runtime.control(ctx, name, 'config-hash-get')?.arguments?.hash),

@@ -9,6 +9,7 @@ import { cursor } from 'uci';
 import { test, equal, ok, tmpdir, rm_rf, done } from '../lib.uc';
 import * as config from 'luci.kea.config';
 import * as node from 'luci.kea.node';
+import * as service from 'luci.kea.service';
 
 const root = tmpdir();
 const PEER = "config peer\n\toption address '10.0.0.2'\n";
@@ -241,6 +242,54 @@ test('the note on what Kea was told to read is given as it was made', () => {
 	fs.unlink(path);
 	note({ dhcp4: '' });
 	equal(asked().sig, '');
+});
+
+test('the start of a process and a request to read the files are told apart within one second', () => {
+	let base = with_cluster(PEER + GROUP).root;
+	let pid = null;
+	let ctx = config.context({ root: base, uci_dir: base + '/etc/config', run_dir: base + '/run',
+		service_list: () => ({ kea: { instances: { dhcp4: { running: true, pid } } } }), network_dump: () => ({ interface: DUMP }) });
+	let begin = () => {
+		let shell = fs.popen('sleep 9 >/dev/null 2>&1 & echo $!');
+		let found = +trim(shell.read('all'));
+
+		shell.close();
+
+		return found;
+	};
+
+	for (let dir in [ base + '/etc/init.d', base + '/run', fs.dirname(ctx.lock_file), ctx.conf_dir ])
+		config.mkdir_p(dir, 0o755);
+
+	fs.writefile(base + '/etc/init.d/kea', '#!/bin/sh\nexit 0\n');
+	fs.chmod(base + '/etc/init.d/kea', 0o755);
+
+	// All of it in one second
+	while (clock(true)[1] > 100000000)
+		sleep(20);
+
+	let second = clock(true)[0];
+	let before = begin();
+
+	sleep(150);
+	equal(service.init_action(ctx, 'reload').result, true);
+	sleep(150);
+
+	let after = begin();
+	let env = node.env(ctx);
+	let asked = env.asked('dhcp4');
+
+	pid = before;
+	let former = env.daemon('dhcp4').started;
+	pid = after;
+	let latter = env.daemon('dhcp4').started;
+
+	system(`kill ${before} ${after}`);
+	ok(former < asked.at && asked.at < latter, sprintf('%J', [ former, asked.at, latter ]));
+	ok(latter - former < 2, 'both from one clock');
+	ok(former >= second - 0.02 && asked.ago > 0 && asked.ago < 2, sprintf('%J', [ second, asked ]));
+	pid = null;
+	equal(env.daemon('dhcp4').started, null);
 });
 
 rm_rf(root);
