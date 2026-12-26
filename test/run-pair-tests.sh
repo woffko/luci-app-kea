@@ -124,6 +124,9 @@ write() {
 
 edit() { write "s/\"valid-lifetime\": *[0-9]*/\"valid-lifetime\": $1/"; }
 
+# set_clock SECONDS: by how much, back with a minus
+set_clock() { date -s "@$(($(date +%s) + $1))" >/dev/null; }
+
 serves() { ubus call luci.kea getDaemonState | grep -q hot-standby && ubus call luci.kea getDaemonState | grep -q '"status": "ready"'; }
 
 status() { "$PAIR" status | jsonfilter -e "$1" 2>/dev/null; }
@@ -340,6 +343,47 @@ test_unapplied() {
 		check "it does once it is applied" same $((lease + 1)) 60
 		lease=$((lease + 2))
 	done
+}
+
+# A slow router: the next change is saved before Kea gets to read its file.
+test_slow() {
+	on one 'until_true 60 serves; mv /usr/sbin/kea-dhcp4 /usr/sbin/kea-dhcp4.real
+		printf "#!/bin/sh\nsleep 3\nexec /usr/sbin/kea-dhcp4.real \"\$@\"\n" > /usr/sbin/kea-dhcp4
+		chmod 755 /usr/sbin/kea-dhcp4; edit 3660; apply; sleep 1; edit 3661'
+	check "a later change that a slow Kea finds when it starts is not taken for applied" on one \
+		'sleep 12; [ "$(live_lifetime)" = 3661 ] && [ "$(status @.level)" = wait ]'
+	check "nor when the service of the pair is started again" on one \
+		'/etc/init.d/kea-pair restart; sleep 8; [ "$(status @.level)" = wait ]'
+	check "and it does not get to the partner" on two '[ "$(lifetime)" != 3661 ] && [ "$(live_lifetime)" != 3661 ]'
+	on one 'mv /usr/sbin/kea-dhcp4.real /usr/sbin/kea-dhcp4; apply'
+	check "it does once it is applied" same 3661 60
+}
+
+# The clock is set while everything runs. More than half a minute between the
+# nodes is too much for Kea, so one that stands alone has the large step.
+test_clock() {
+	for node in one two; do on "$node" '/etc/init.d/sysntpd stop; until_true 60 serves'; done
+
+	on one 'edit 3670; tell "{ command: \"config-reload\" }" >/dev/null; until_true 20 "[ \"\$(status @.level)\" = ok ]"
+		edit 3671; tell "{ command: \"config-reload\" }" >/dev/null; sleep 3; set_clock -4; edit 3672'
+	check "a change saved after the clock was set back is not taken for applied" on one \
+		'sleep 8; [ "$(live_lifetime)" = 3671 ] && [ "$(status @.level)" = wait ]'
+	check "nor when it is right again and the service was started again" on one \
+		'set_clock 4; /etc/init.d/kea-pair restart; sleep 8; [ "$(status @.level)" = wait ]'
+	check "and it does not get to the partner" on two '[ "$(lifetime)" != 3672 ]'
+	on one apply
+	check "it does once it is applied" same 3672 60
+
+	on two '/etc/init.d/kea stop'
+	check "a file nobody changed is known as such with the clock set back and other rights" on one \
+		'until_true 90 "ha_says partner-down"; pid="$(pidof kea-dhcp4)"; set_clock -15; chmod 640 "$CONF"; sleep 5
+			said="$(objection)"; sleep 2; chmod 600 "$CONF"; [ -z "$said" ] && [ "$(pidof kea-dhcp4)" = "$pid" ]'
+	check "a remark is not, with the clock set forward" on one \
+		'write "1i // a remark"; set_clock 75; sleep 5; said="$(objection)"; set_clock -60; [ "$said" = partner-away ]'
+	on two '/etc/init.d/kea start'
+	on one 'write "/^\/\/ a remark/d"'
+	check "both are the same afterwards" same 3672 120
+	for node in one two; do on "$node" '/etc/init.d/sysntpd start'; done
 }
 
 test_refused() {
@@ -618,7 +662,7 @@ test_leave() {
 	check "the partner of a node without the application says so" says one 'ha-10-77-0-2:left'
 	check "Kea goes on there" on two 'pidof kea-dhcp4 >/dev/null'
 	check "and nothing of the pair is left there" on two \
-		'[ ! -e /etc/config/kea-pair ] && [ ! -e /etc/kea/pair ] && ! uci -q get ha-cluster.kea'
+		'[ ! -e /etc/config/kea-pair ] && [ ! -e /etc/kea/pair ] && [ ! -e /var/run/luci-app-kea/kea-seen ] && ! uci -q get ha-cluster.kea'
 }
 
 run_tests() {
@@ -632,7 +676,7 @@ run_tests() {
 }
 
 # "leave" is the last: it takes the application off one machine.
-TESTS="${PAIR_TESTS:-start edits pages unapplied refused rollback apart port password maintenance away cold script dual cluster return leave}"
+TESTS="${PAIR_TESTS:-start edits pages unapplied slow clock refused rollback apart port password maintenance away cold script dual cluster return leave}"
 
 if [ "${1:-}" = "--running" ]; then
 	shift

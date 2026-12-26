@@ -57,6 +57,7 @@ function leave() {
 	// Both hold the secrets of the configuration.
 	fs.unlink(pairing.shared_file(ctx));
 	fs.unlink(pairing.memory_file(ctx));
+	fs.unlink(pairing.seen_file(ctx));
 	fs.rmdir(fs.dirname(pairing.memory_file(ctx)));
 }
 

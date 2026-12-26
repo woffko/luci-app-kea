@@ -54,7 +54,8 @@ const SESSION_HELD = 2000;
 const FAREWELL = 10;
 
 // Seconds by which Kea may count its own age short, before that means that the
-// clock was set back. A slow router needs some to get it started.
+// clock was set back. A slow router needs some to get it started. Only for a
+// daemon that runs since before this program first looked.
 const CLOCK_STEP = 5;
 
 // Seconds after which Kea is asked again about a file it refused.
@@ -111,7 +112,8 @@ function object(value) {
 //   known: { ITEM: ... },     the version this node had in force, with its
 //                             comparable text: what the file is compared to
 //   loaded: { ITEM: ... },    the last file Kea was seen to have read, with
-//                             the hash of what it had then
+//                             the hash of what it had then, and what is known
+//                             of its process: see save_seen()
 //   heard: { ITEM: ... },     the sockets Kea could not open, with this
 //                             version and with the one before, and whether
 //                             this one ran with all of them
@@ -131,9 +133,12 @@ function object(value) {
 //   pressed: { ITEM: ... },   the last file Kea was told to read
 //   silent, down: { ITEM: }   since when it does not answer or is gone
 //   self                      the name this node goes by at the moment
+//   offset                    the time of the clock less that since the start
+//                             of the system, at the last look
 // }
 
-const PASSING = { returning: false, pending: false, checked: {}, pressed: {}, silent: {}, down: {}, self: '' };
+const PASSING = { returning: false, pending: false, checked: {}, pressed: {}, silent: {}, down: {}, self: '',
+	offset: null };
 
 // What a version of the pair says, as a text to compare, and what it says
 // about high availability. Every look needs both, and they change only with
@@ -188,24 +193,69 @@ function read_memory(ctx) {
 	};
 }
 
+// What this program knows of the processes, for as long as the system runs: an
+// update starts it again, and leaves Kea alone. It is in a file of its own that
+// a restart of the system deletes. Numbers of processes and times since the
+// start mean nothing after that, and could be those of others by chance.
+//   { offset, loaded: { ITEM: { sig, pid, started, back, bytes } } }
+//   back    seconds the clock was set back since Kea was seen with the file
+//   bytes   what procd compares the file with, see procd_bytes()
+export function seen_file(ctx) {
+	return fs.dirname(ctx.lock_file) + '/kea-seen';
+};
+
+function load_seen(ctx, memory) {
+	let seen = null;
+
+	try {
+		seen = json(fs.readfile(seen_file(ctx)) ?? '');
+	}
+	catch (e) {
+	}
+
+	seen = object(seen);
+	memory.offset = seen.offset;
+
+	for (let name, last in object(seen.loaded))
+		if (last.sig && last.sig == memory.loaded[name]?.sig)
+			memory.loaded[name] = { ...memory.loaded[name], ...last };
+}
+
+function save_seen(ctx, memory) {
+	let file = seen_file(ctx);
+	let seen = { offset: memory.offset, loaded: {} };
+
+	for (let name, last in memory.loaded)
+		seen.loaded[name] = { sig: last.sig, pid: last.pid, started: last.started, back: last.back, bytes: last.bytes };
+
+	config.mkdir_p(fs.dirname(file), 0o700);
+
+	if (!config.write_private(file + '.new', sprintf('%J\n', seen)) || !fs.rename(file + '.new', file))
+		fs.unlink(file + '.new');
+}
+
 export function load_memory(ctx) {
 	let memory = read_memory(ctx);
 
 	for (let name, known in memory.known)
 		known.text ??= item_text(name, memory.state.items[name]);
 
-	return { ...memory, ...json(sprintf('%J', PASSING)) };
+	memory = { ...memory, ...json(sprintf('%J', PASSING)) };
+	load_seen(ctx, memory);
+
+	return memory;
 };
 
 function save_memory(ctx, memory) {
 	let file = memory_file(ctx);
 	let saved = { ...memory, known: {} };
 
+	save_seen(ctx, memory);
+
 	for (let name in keys(PASSING))
 		delete saved[name];
 
 	// The text of the version that is in the state is not written twice.
-	// The number of the process is of no use after a restart of the system.
 	saved.loaded = {};
 
 	for (let name, last in memory.loaded)
@@ -459,21 +509,81 @@ function clock_moved(env, status, started) {
 	return started != null && status.uptime != null ? status.uptime - (env.mono() - started) : 0;
 }
 
-// Whether a daemon was started with its file as it is now, byte for byte,
-// which is what procd goes by. When this application had it read just these
-// bytes, procd started it again since, or left it alone because it had
-// started it with them. The latter is certain after ten seconds. Without such
-// a request the time has to tell.
+// Take down by how much the clock was set back since the last look. It adds up:
+// that it is put forward again does not make up for what was saved meanwhile.
+// Half a second is left to the rounding, and small steps are taken together.
+function watch_clock(env, memory) {
+	let offset = env.offset();
+	let back = memory.offset != null ? memory.offset - offset : 0;
+
+	if (offset == null || (back > 0 && back <= 0.5))
+		return;
+
+	for (let name, last in back > 0 ? memory.loaded : {})
+		if (last.back != null)
+			last.back += back;
+
+	memory.offset = offset;
+}
+
+// The hash of the contents in what config.revision() says of a file, or ''. A
+// note of 0.17.0 has none.
+function contents(sig) {
+	return split(text(sig), ':')[3] ?? '';
+}
+
+// Whether a process was started after its file was last changed, by the clock.
+// One that was put forward since makes the start look later than it was.
+function started_after_change(env, name, here, started) {
+	return started != null && env.now() - (env.mono() - started) -
+		int(max(0, clock_moved(env, env.status(name), started))) >= changed_at(env, name, here) + 2;
+}
+
+// Whether a daemon was started with its file as it is now. When this
+// application asked for that with just these contents, a process that was
+// started since has them. Otherwise the time has to tell.
 function started_with(env, name, here) {
 	let started = env.daemon(name).started;
 	let asked = env.asked(name);
-	let content = sig => split(text(sig), ':')[3];
 
-	if (asked && started != null && content(asked.sig) && content(asked.sig) == content(here.sig) &&
-	    (started_since(started, asked) || asked.ago >= 2 * FOLLOW))
-		return true;
+	return (contents(asked?.sig) != '' && contents(asked.sig) == contents(here.sig) && started_since(started, asked)) ||
+		started_after_change(env, name, here, started);
+}
 
-	return started != null && env.now() - (env.mono() - started) >= changed_at(env, name, here) + 2;
+// What procd compares the file of a running daemon with, as the hash of the
+// contents: the file as it was when /etc/init.d/kea was last called with it
+// (read in its source, and measured). '' when it cannot be told, and null when
+// it may be told later.
+//
+// The last call was that of this application when the process was started on
+// it, or was left alone for ten seconds: procd waits five for one to end. A
+// process that was started later is of somebody else, who had procd look at the
+// file, or was started again by procd after it had crashed, which does not.
+function procd_bytes(env, memory, name, here) {
+	let started = env.daemon(name).started;
+	let asked = env.asked(name);
+	let noted = contents(asked?.sig);
+	let since = started_since(started, asked);
+	let last = memory.loaded[name];
+
+	if (started == null)
+		return null;
+
+	if (noted != '' && (since ? started < asked.at + 2 * FOLLOW : asked.ago >= 2 * FOLLOW))
+		return noted;
+
+	if (last?.started == started && last.bytes != null)
+		return last.bytes;
+
+	if (noted != '' && !since)
+		return null;
+
+	let before = noted || text(last?.bytes);
+
+	if (before != '')
+		return before == contents(here.sig) ? before : '';
+
+	return started_after_change(env, name, here, started) ? contents(here.sig) : null;
 }
 
 // Whether another node runs a version, so that this one may take it. A
@@ -516,13 +626,16 @@ function noted_without_hash(memory, name, here, asked) {
 // Whether a daemon is the one that this application had started with another
 // file than the present one, which was changed since: applied, and the next
 // change saved before anybody looked. Kea is stopped and started for that,
-// which takes some seconds on a slow router. When it was seen started
-// already, a later process is of somebody else.
-function started_for_another(env, memory, name, asked) {
+// which takes some seconds on a slow router, and it may have found the later
+// file when it got to read it. Nobody applied that one. When the process was
+// seen before, a later one is of somebody else, and so is what it read later
+// than at its start.
+function started_for_another(env, memory, name, asked, status) {
 	let started = env.daemon(name).started;
 
 	return started_since(started, asked) && started < asked.at + 2 * FOLLOW &&
-		!started_since(memory.loaded[name]?.started, asked);
+		!started_since(memory.loaded[name]?.started, asked) &&
+		!(status.uptime - status.reload >= 2 * FOLLOW);
 }
 
 // Whether a daemon has read its file as it is now, or null when nobody can
@@ -542,15 +655,17 @@ function started_for_another(env, memory, name, asked) {
 // it is known what the file was then. Kea counts by the clock of the system.
 // Set back meanwhile, that gives a time in the future (measured: -57 after a
 // step of a minute), and later on a file that was saved after the step looks
-// older than it is. So when the clock was set back since this daemon was
-// started, or since it was last seen to have read a file, what Kea says of the
-// time is not used.
+// older than it is. So Kea has to have read the file later by as much as the
+// clock was set back since it was last seen with one, and within that nobody
+// can tell. Of a daemon that was not seen before, its own age has to say
+// whether the clock was set.
 function has_read(env, memory, name, here, status) {
 	let asked = env.asked(name);
 	let last = memory.loaded[name];
-	let same = last != null && (last.sig == here.sig || (here.text != null && last.text == here.text));
+	let same = last != null && ((contents(last.sig) != '' && contents(last.sig) == contents(here.sig)) ||
+		(here.text != null && last.text == here.text));
 
-	if (same && last.sig == here.sig)
+	if (last?.sig == here.sig)
 		return true;
 
 	let hash = text(last?.hash) != '' ? env.hash(name) : '';
@@ -567,12 +682,14 @@ function has_read(env, memory, name, here, status) {
 	if (asked?.sig == here.sig && started_since(started, asked))
 		return true;
 
-	let moved = clock_moved(env, status, started) - (last?.started == started ? (last?.moved ?? 0) : 0);
-	let timed = status.reload >= 0 && moved >= -CLOCK_STEP;
+	let watched = last?.back != null;
+	let back = watched ? int(last.back + 0.99) : int(max(0, -clock_moved(env, status, started)));
 	let at = env.now() - status.reload;
 	let changed = changed_at(env, name, here);
+	let for_another = started_for_another(env, memory, name, asked, status);
 
-	if (timed && ((asked?.sig == here.sig && status.reload + 1 <= asked.ago) || at > changed + 1))
+	if (status.reload >= 0 && ((asked?.sig == here.sig && status.reload + back + 1 <= asked.ago) ||
+	    (at - back > changed + 1 && !for_another)))
 		return true;
 
 	// Before the next one: other rights given to the file since make it look
@@ -580,12 +697,11 @@ function has_read(env, memory, name, here, status) {
 	if (noted_without_hash(memory, name, here, asked))
 		return null;
 
-	if (timed && at < changed)
+	if (status.reload < 0 || back > (watched ? 0 : CLOCK_STEP) || at < changed)
 		return false;
 
 	// Only when it is known to have read a file since the last one seen
-	return timed && ((last?.pid != null && last.pid != status.pid) || (hash != '' && !kept)) &&
-		!started_for_another(env, memory, name, asked) ? null : false;
+	return ((last?.pid != null && last.pid != status.pid) || (hash != '' && !kept)) && !for_another ? null : false;
 }
 
 // The same for a daemon without a control socket in its file, which nobody
@@ -598,20 +714,23 @@ function has_started_with(env, memory, name, here) {
 
 	// The process that was seen with another file has it still.
 	if (last?.pid != null && last.pid == env.daemon(name).pid)
-		return here.text != null && last.text == here.text;
+		return (here.text != null && last.text == here.text) || contents(last.sig) == contents(here.sig);
 
 	return started_with(env, name, here);
 }
 
-function note_loaded(memory, name, here, daemon, hash) {
+function note_loaded(env, memory, name, here, pid, hash) {
 	let last = memory.loaded[name];
+	let bytes = procd_bytes(env, memory, name, here);
 
 	if (last?.sig != here.sig || last.pid == null)
-		memory.loaded[name] = last = { sig: here.sig, hash: hash(), text: here.text };
+		memory.loaded[name] = last = { sig: here.sig, hash: hash() };
 
-	last.pid = daemon.pid;
-	last.started = daemon.started;
-	last.moved = daemon.moved;
+	last.text = here.text;
+	last.pid = pid;
+	last.started = env.daemon(name).started;
+	last.back = 0;
+	last.bytes = bytes;
 }
 
 // The state of a daemon that is not known to have read its file, or null
@@ -726,7 +845,7 @@ function activity(env, memory, name, here) {
 			if (!has_started_with(env, memory, name, here))
 				return { state: 'written' };
 
-			note_loaded(memory, name, here, daemon, () => '');
+			note_loaded(env, memory, name, here, daemon.pid, () => '');
 
 			return { state: 'runs' };
 		}
@@ -747,8 +866,7 @@ function activity(env, memory, name, here) {
 			return pending;
 	}
 
-	note_loaded(memory, name, here, { pid: status.pid, started: daemon.started,
-		moved: clock_moved(env, status, daemon.started) }, () => env.hash(name));
+	note_loaded(env, memory, name, here, status.pid, () => env.hash(name));
 
 	let errors = socket_errors(status);
 	let deaf = { code: 'sockets', detail: errors[0], errors };
@@ -901,27 +1019,27 @@ function held_word(version, held) {
 }
 
 // Whether /etc/init.d/kea leaves a running daemon alone when it is told to
-// reload: procd starts those again whose file is another one than at their
-// start, be it by a remark, and no others (measured). What the file says to
-// Kea, and what Kea was told over its socket since, is no matter here.
-function spared(env, name) {
+// reload: procd starts those again whose file is another one, be it by a
+// remark, and no others (measured). What the file says to Kea, and what Kea was
+// told over its socket since, is no matter here.
+function spared(env, memory, name) {
 	let file = config.path(env.ctx, name);
-	let sig = config.revision(file);
+	let here = { sig: config.revision(file), mtime: fs.stat(file)?.mtime ?? 0 };
 
-	return sig != null && started_with(env, name, { sig, mtime: fs.stat(file)?.mtime ?? 0 });
+	return contents(here.sig) != '' && procd_bytes(env, memory, name, here) == contents(here.sig);
 }
 
 // Why a reload would leave clients without an answer, or null: it reaches a
 // DHCP server for which the partner cannot stand in. Those in "except" are
 // looked after elsewhere. With "all" every server is started again.
-function reload_objection(env, except, all) {
+function reload_objection(env, memory, except, all) {
 	for (let name in DHCP) {
 		if (name in except || !env.daemon(name).running)
 			continue;
 
 		let found = hindrance(env.status(name));
 
-		if (found && (all || !spared(env, name)))
+		if (found && (all || !spared(env, memory, name)))
 			return found;
 	}
 
@@ -1043,7 +1161,7 @@ function take_services(env, memory, me, name, item, own, edit, words) {
 
 	// One that is to be switched off has no partner left when the other node
 	// was first.
-	let objection = kea_runs ? reload_objection(env, filter(differ, daemon => !wanted[daemon])) : null;
+	let objection = kea_runs ? reload_objection(env, memory, filter(differ, daemon => !wanted[daemon])) : null;
 
 	if (objection)
 		return { version: item.version, state: 'waits', code: objection };
@@ -1249,7 +1367,7 @@ function take(env, memory, me, name, item, here, own, edit, words) {
 	if (other)
 		return held_word(item.version, other);
 
-	let objection = reads ? reload_objection(env, [ name ]) : null;
+	let objection = reads ? reload_objection(env, memory, [ name ]) : null;
 
 	if (objection)
 		return waits(objection);
@@ -1559,13 +1677,15 @@ export function apply_objection(env, action) {
 
 	memory.state = pair.merge(memory.state, read_shared(env).state);
 
-	return memory.state.enabled ? reload_objection(env, [], action == 'restart') : null;
+	return memory.state.enabled ? reload_objection(env, memory, [], action == 'restart') : null;
 };
 
 // Look once at the pair and at the files of this node, and do what is to be
 // done. Returns { enabled, code, settled }: "code" when the shared file is
 // of a later release and was left alone, "settled" when nothing is open.
 export function step(env, memory) {
+	watch_clock(env, memory);
+
 	let ctx = env.ctx;
 	let actions = requested(ctx);
 	let marks = {};

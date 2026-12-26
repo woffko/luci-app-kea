@@ -420,6 +420,20 @@ export function env(ctx) {
 		ctx,
 		now: () => time(),
 		mono: () => int(service.uptime()),
+		// By how much the clock is ahead of that, which only changes when
+		// somebody sets it. Null on a system so busy that the two cannot be
+		// read at one time.
+		offset: () => {
+			for (let i = 0; i < 5; i++) {
+				let before = service.uptime();
+				let wall = clock();
+
+				if (service.uptime() - before < 0.1)
+					return wall[0] + wall[1] / 1000000000.0 - before;
+			}
+
+			return null;
+		},
 		sleep: pause,
 		random,
 		label: hostname,

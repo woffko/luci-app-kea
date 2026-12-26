@@ -292,5 +292,21 @@ test('the start of a process and a request to read the files are told apart with
 	equal(env.daemon('dhcp4').started, null);
 });
 
+test('the clock is ahead of the time since the start by the same at every look', () => {
+	let env = node.env(with_cluster(PEER));
+	let first = env.offset();
+	let apart = (one, two) => max(one - two, two - one);
+
+	ok(first != null && apart(first, time() - service.uptime()) < 2, `${first}`);
+
+	for (let i = 0; i < 20; i++) {
+		sleep(20);
+
+		let now = env.offset();
+
+		ok(now == null || apart(now, first) < 0.2, `${first} ${now}`);
+	}
+});
+
 rm_rf(root);
 done();
