@@ -2671,6 +2671,24 @@ test('a node whose addresses are in no peer URL is still told from its partner',
 	step(two);
 	equal([ two.memory.spoke, verdict(two).problems[0].code ], [ '', 'unknown-name' ]);
 
+	// A router put in the place of another one has the right name and cannot
+	// prove it. As the hint says, an address in the URL settles that.
+	nodes = far_nodes();
+	one = nodes[0];
+	two = nodes[1];
+	fs.unlink(pairing.memory_file(two.ctx));
+	two.memory = pairing.load_memory(two.ctx);
+	rounds(one, two, 2);
+	equal([ verdict(two).problems[0].code, verdict(two).problems[0].detail ], [ 'unknown-name', 'two' ]);
+
+	for (let node in nodes) {
+		edit(node, kea_file(node, 100));
+		apply(node);
+	}
+
+	rounds(one, two, 3);
+	equal([ two.memory.spoke, verdict(one).level, verdict(two).level ], [ 'two', 'ok', 'ok' ]);
+
 	// What it said of itself before is not taken for a word of the partner.
 	nodes = far_nodes();
 	one = nodes[0];

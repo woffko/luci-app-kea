@@ -39,6 +39,9 @@ A third round of the independent reviews, on 0.17.3.
   over a tunnel, could take its own earlier message for one of its partner.
   It then kept a configuration with which its server did not find the
   partner.
+- What the pages advise to a node that does not know its name did not help
+  after a router was replaced. They now name what does: an address of the
+  node in the peer URL of its server.
 
 ## 0.17.3-r1 (2026-12-25)
 
