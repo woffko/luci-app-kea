@@ -520,32 +520,83 @@ export const MASK = '********';
 // clients of the control agent, the peers of high availability, database
 // connections). A name ending in "-file" is a path and stays. Kea knows
 // neither "_password" nor "Password", and quotes them when it says so.
+// The last letter comes first: a large file has ten thousands of names.
 function secret_member(name) {
-	return match(name, /(^|[-_])(password|secret)$/i) != null;
+	return substr(name, -1) in [ 'd', 't', 'D', 'T' ] && match(name, /(^|[-_])(password|secret)$/i) != null;
 }
 
 // The password in a URL. Kea takes none there and quotes the URL when it
 // refuses it.
 const URL_PASSWORD = /([A-Za-z][A-Za-z0-9+.-]*:\/\/[^\/ \t\r\n:@"]*:)([^\/ \t\r\n@"]+)@/g;
 
-// A secret member whose value somebody forgot to quote: all up to the end of
-// the line or of the member
-const UNQUOTED_MEMBER = /"([A-Za-z0-9_-]+)"[ \t\r\n]*:[ \t\r\n]*([^]" \t\r\n,{}[][^\r\n,{}]*)/g;
-
-function bare_secret(name, value) {
-	return secret_member(name) && !(trim(value) in [ 'null', 'true', 'false' ]);
+// The name of a member as Kea reads it, from what is between its quotes
+function decoded(name) {
+	try {
+		return index(name, '\\') < 0 ? name : `${json(`"${name}"`)}`;
+	}
+	catch (e) {
+		return name;
+	}
 }
 
-// The text with what "change" makes of each such value. Behind the value of
-// another member there may be one more, in a comment or where a comma is
-// missing.
-function replace_bare(content, change) {
-	return replace(content, UNQUOTED_MEMBER, (all, name, value) => {
-		let changed = bare_secret(name, value) ? change(value) :
-			(index(value, '"') >= 0 ? replace_bare(value, change) : value);
+// What stands for no secret: a value that is no string, and a remark on it
+const NO_STRING = /^(null|true|false)[ \t]*((\/\/|#|\/\*).*)?$/;
 
-		return substr(all, 0, length(all) - length(value)) + changed;
-	});
+// Between a name and its value in quotes: a colon, blanks and comments
+const BEFORE_STRING = /^[ \t\r\n]*:([ \t\r\n]|(\/\/|#)[^\n]*\n|\/\*([^*]|\*+[^*\/])*\*+\/)*$/;
+
+// Comments in front of a value
+const REMARKS = /^(((\/\/|#)[^\n]*\n|\/\*([^*]|\*+[^*\/])*\*+\/)[ \t\r\n]*)*/;
+
+// The text with what "change" makes of the value of each secret member that
+// somebody forgot to quote: all up to the end of the line or of the member.
+// Such a text is no JSON. So every piece between two quotes is taken for a
+// name, wherever it is: in a comment, behind a missing comma or behind a quote
+// too many.
+function replace_bare(content, change) {
+	let parts = split(content, '"');
+	let out = [ parts[0] ];
+
+	for (let i = 1; i < length(parts); i++) {
+		push(out, '"', parts[i]);
+
+		if (i + 1 == length(parts) || !secret_member(decoded(parts[i])))
+			continue;
+
+		let colon = match(parts[i + 1], /^[ \t\r\n]*:[ \t\r\n]*/)?.[0];
+		let value = substr(parts[i + 1], length(colon ?? ''));
+
+		if (colon == null || match(value, /^([],{}[]|$)/))
+			continue;
+
+		// It is in quotes, behind a comment. What has a colon behind it is
+		// the next name instead, and the "comment" the value: #x is one to Kea.
+		if (match(parts[i + 1], BEFORE_STRING) && !match(parts[i + 3] ?? '', /^[ \t\r\n]*:/))
+			continue;
+
+		// It may stand in the line below a remark, and there may be quotes in it.
+		let remarks = length(match(value, REMARKS)[0]);
+		let last = i + 1;
+
+		if (match(substr(value, remarks), /^([]"{}[]|$)/))
+			remarks = 0;
+
+		while (!match(substr(value, remarks), /[\r\n,{}]/) && last + 1 < length(parts))
+			value += '"' + parts[++last];
+
+		let size = remarks + length(match(substr(value, remarks), /^[^\r\n,{}]*/)[0]);
+		let rest = substr(value, size);
+
+		value = substr(value, 0, size);
+
+		if (match(trim(value), NO_STRING))
+			continue;
+
+		push(out, '"', colon, change(value), rest);
+		i = last;
+	}
+
+	return join('', out);
 }
 
 // What Kea reads from a string token of the text: its escapes decoded.
@@ -579,7 +630,7 @@ function secret_values(content, tokens) {
 
 // A member written out in a comment: its name, the space around the colon,
 // and the value.
-const COMMENTED_MEMBER = /"([A-Za-z0-9_-]+)"([ \t\r\n]*):([ \t\r\n]*)"((\\.|[^"\\])*)"/g;
+const COMMENTED_MEMBER = /"([^"\r\n]+)"([ \t\r\n]*):([ \t\r\n]*)"((\\.|[^"\\])*)"/g;
 
 // The comments of a configuration file that write out a secret member, as
 // { start, end, text, held }: "text" is the comment with the value of each
@@ -595,7 +646,7 @@ function secret_comments(content, tokens) {
 		let held = false;
 		let text = replace(substr(content, token.start, token.end - token.start), COMMENTED_MEMBER,
 			(all, name, before, after, value) => {
-				if (!secret_member(name))
+				if (!secret_member(decoded(name)))
 					return all;
 
 				secrets++;

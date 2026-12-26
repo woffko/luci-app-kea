@@ -64,6 +64,17 @@ live_lifetime() {
 		print(reply.arguments.Dhcp4.subnet4[0]["valid-lifetime"]);'
 }
 
+# What Kea runs with is the file it was started with, some seconds ago, and
+# nobody had it read one since. A file that is saved in the moment before a
+# new process opens it is read by that process, which nobody can prevent.
+read_at_start_only() {
+	ucode -e '
+		import * as config from "luci.kea.config";
+		import * as runtime from "luci.kea.runtime";
+		let said = runtime.control(config.context(), "dhcp4", "status-get").arguments;
+		exit(said.uptime >= 7 && said.uptime - said.reload <= 1 ? 0 : 1);'
+}
+
 # Use the actual reload second even if the shell crosses a clock tick.
 cold_save() {
 	/etc/init.d/kea-pair stop || return 1
@@ -317,6 +328,18 @@ test_unapplied() {
 	check "it does once it is applied" same 3610
 	on one 'edit 3611; edit 3610; apply'
 	check "a file changed back to what Kea runs with counts as applied" same 3610 60
+
+	# Saved before the service of the pair had a look at the one before
+	lease=3612
+	for pause in 0 700; do
+		on one "until_true 60 serves; edit $lease; apply; ucode -e 'sleep($pause)'; edit $((lease + 1))"
+		check "a change saved ${pause} ms after another was applied is not applied along" on one \
+			"sleep 9; { [ \"\$(live_lifetime)\" = $lease ] || read_at_start_only; } && [ \"\$(status @.level)\" = wait ]"
+		check "and does not get to the partner" on two "[ \"\$(lifetime)\" != $((lease + 1)) ]"
+		on one apply
+		check "it does once it is applied" same $((lease + 1)) 60
+		lease=$((lease + 2))
+	done
 }
 
 test_refused() {
@@ -407,6 +430,11 @@ test_away() {
 		'until_true 60 "ha_says partner-down"; edit 3648; [ "$(objection)" = partner-away ] && [ "$(live_lifetime)" != 3648 ]'
 	on one apply
 	check "and does it when the user wants it" on one 'until_true 30 "[ \"\$(live_lifetime)\" = 3648 ]"'
+	check "a reload that finds nothing new is not asked about, however often" on one \
+		'until_true 90 "ha_says partner-down"; pid="$(pidof kea-dhcp4)"; [ -z "$(objection)" ] && sleep 11 && write "" && [ -z "$(objection)" ] && sleep 2 && [ "$(pidof kea-dhcp4)" = "$pid" ]'
+	# procd goes by the bytes of the file, and not by its time
+	check "it asks as well when only a remark was added, with an old date" on one \
+		'until_true 90 "ha_says partner-down"; write "1i // a remark"; touch -d "@$(($(date +%s) - 9000))" "$CONF"; sleep 5; [ "$(objection)" = partner-away ]'
 	on two '/etc/init.d/kea start'
 	check "the partner has the change when it is back" same 3648 120
 	# This Kea learns with its next heartbeat that the other one is ready again
@@ -501,11 +529,18 @@ test_dual() {
 	check "other ports for both servers at once get to the partner" same_six 4001 180
 	check "with the file for DHCPv4" same 3671 60
 
+	on one 'uci set kea.dhcp6.disabled=1; uci commit kea'
+	check "a server that was switched off and not stopped is told" says two 'ha-10-77-0-1:not-applied'
+	check "and goes on, on both nodes" on two "sleep 5; [ -n \"\$(pidof kea-dhcp6)\" ]"
+	on two 'edit 3672; apply; sleep 12'
+	check "a change of the partner does not stop it either" on one \
+		'pidof kea-dhcp6 >/dev/null && [ "$(lifetime)" = 3671 ] && [ "$(pidof kea-dhcp4 | wc -w)" = 1 ]'
 	four="$(on two 'pidof kea-dhcp4')"
-	on one 'uci set kea.dhcp6.disabled=1; uci commit kea; apply'
+	on one apply
 	check "a DHCPv6 server switched off on one node goes on the other" on two \
 		'until_true 60 "! pidof kea-dhcp6 >/dev/null && [ \"\$(status @.level)\" = ok ]"'
 	check "and the DHCPv4 server there goes on" on two "[ \"\$(pidof kea-dhcp4)\" = $four ]"
+	check "and the change that waited gets through" same 3672 60
 }
 
 test_cluster() {

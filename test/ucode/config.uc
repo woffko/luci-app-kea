@@ -823,6 +823,41 @@ test('a secret somebody forgot to quote is masked as well', () => {
 		`{ "port": 1 "x": 2 "secret": ${config.MASK} }`);
 });
 
+test('a secret nobody quoted is found by its name as Kea reads it, wherever its value stands', () => {
+	const M = config.MASK;
+
+	for (let row in [
+		// The name with an escape, in a member and in a comment
+		[ '{ "\\u0070assword": Plain1 }', `{ "\\u0070assword": ${M} }`, 1 ],
+		[ '{} // "\\u0070assword": Plain1\n', `{} // "\\u0070assword": ${M}\n`, 1 ],
+		[ '{} // "\\u0070assword": "Plain1"\n', `{} // "\\u0070assword": "${M}"\n`, 0 ],
+		// No secret at all, with a remark on it
+		[ '{ "password": null // not set\n}', '{ "password": null // not set\n}', 0 ],
+		[ '{ "password": null /* none */, "x": 1 }', '{ "password": null /* none */, "x": 1 }', 0 ],
+		[ '{ "password": nullify }', `{ "password": ${M} }`, 1 ],
+		// Behind a remark, which stays only in front of a value in quotes
+		[ '{ "password": // below\n "Plain1" }', `{ "password": // below\n "${M}" }`, 1 ],
+		[ '{ "password": // below\n Plain1 }', `{ "password": ${M} }`, 1 ],
+		[ '{ "password": /* two\n lines */ Plain1 }', `{ "password": ${M} }`, 1 ],
+		// To Kea this is a comment, and to the one who wrote it a password
+		[ '{ "x": 1, "password": #Plain1\n}', `{ "x": 1, "password": ${M}\n}`, 1 ],
+		// Quotes in the value, and one too many before the name
+		[ '{ "password": Pl"ai"n1, "x": 2 }', `{ "password": ${M}, "x": 2 }`, 1 ],
+		[ 'x" "secret": Plain1\n', `x" "secret": ${M}\n`, 1 ]
+	])
+		equal(config.mask_secrets(row[0]), { content: row[1], masked: row[2] }, row[0]);
+
+	equal(index(config.mask_secrets('{ "password": #Plain1,\n "x": 1 }').content, 'Plain1'), -1);
+
+	// A long line without commas, which a call for each member would not end
+	let line = '{ ';
+
+	for (let i = 0; i < 3000; i++)
+		line += `"k${i}": ${i} `;
+
+	equal(substr(config.mask_secrets(line + '"secret": Plain1 }').content, -13), `": ${M} }`);
+});
+
 test('mask_known hides URL passwords, unquoted and underscore secrets without expanding MASK', () => {
 	let content = '{ "Dhcp4": { "a-password": "LongSecret99", "b-password": "*", "basic_auth_password": "UndSec99", "secret": UnquotedSec99, "url": "http://admin:UrlPass99@10.0.0.1:8001/" } }';
 	let url_out = config.mask_known(ctx, 'invalid port UrlPass99@10.0.0.1 in http://admin:UrlPass99@10.0.0.1:8001/', content);

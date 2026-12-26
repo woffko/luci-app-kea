@@ -1954,16 +1954,19 @@ msgstr ""
 #: applications/luci-app-kea/htdocs/luci-static/resources/kea/pair.js:112
 msgid ""
 "This node does not know which server of the pair it is, so it neither takes "
-"nor passes on a change. Check its addresses, and the name of this server "
-"under High availability."
+"nor passes on a change. One of its addresses has to be in the peer URL of "
+"this server under High availability, and the name of this server has to be "
+"its own."
 msgstr ""
 
 #: applications/luci-app-kea/htdocs/luci-static/resources/kea/pair.js:54
 msgid ""
 "This node does not know which server of the pair it is: none of its "
-"addresses is in a peer URL, and the name in its file (%3$s) is that of the "
-"other node. It neither takes nor passes on a change. Check its addresses, "
-"and the name of this server under High availability."
+"addresses is in a peer URL, and the name in its file (%3$s) is taken in this "
+"pair already. It neither takes nor passes on a change. One of its addresses "
+"has to be in the peer URL of this server under High availability, also after "
+"a router was replaced. If the name is that of the other node, correct it "
+"there."
 msgstr ""
 
 #: applications/luci-app-kea/htdocs/luci-static/resources/kea/pair.js:76
