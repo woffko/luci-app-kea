@@ -272,13 +272,13 @@ and `owsync` 1.3.0-r9, in five parts on machines of their own. By hand:
   been applied, four times each, and 24 more at once. None got to the
   partner. The released `0.17.3` passed on all 16 that were saved at once.
 - A pair that was started with `0.17.0` was upgraded over `0.17.1`, `0.17.2`
-  and `0.17.3`, and another one at once, both with a change that was saved
-  and not applied. Kea kept its process on both nodes, the change stayed as
-  it was, and got to the partner when it was applied.
-- The start of Kea was made three seconds longer, and a change saved one
-  second after another one had been applied. Kea ran with it after its start,
-  it was told as not applied, and did not get to the partner. With the code
-  before that, the reviewer saw 3 of 6 such changes get there.
+  and `0.17.3`, and one started with `0.17.3` at once, both with a change
+  that was saved and not applied. Kea kept its process on both nodes, the
+  change stayed as it was, and got to the partner when it was applied.
+- The start of Kea was made three seconds longer, and a change was saved 0,
+  0.7, 1.5 and 2.5 seconds after another one had been applied, three times
+  each. Kea ran with it after its start, but it was told as not applied, and
+  none of the 12 got to the partner. With `0.17.3` 8 of 12 did.
 - The age Kea gives for itself goes by the clock of the system: it was -87
   seconds after the clock had been set back by 100.
 - procd keeps an instance of a daemon that is switched on, also when its

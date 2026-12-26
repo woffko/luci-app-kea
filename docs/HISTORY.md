@@ -67,7 +67,7 @@ landed.
 - The random walk got what it had lacked: a slow start, small steps of the
   clock, a crash, comments, other rights, and procd's own memory. With that,
   each of six walks found the faults of the first version of the fixes, and
-  sixteen with the present one found none. Of 67 mutations in the code of
+  24 with the present one found none. Of 67 mutations in the code of
   this round 65 are caught. The others change no result: one makes the
   same search slower, and one a time limit nothing depends on.
 - With more virtual machines on the computer than it had time for, the tests
