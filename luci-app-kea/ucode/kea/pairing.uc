@@ -569,20 +569,19 @@ function has_read(env, memory, name, here, status) {
 
 	let moved = clock_moved(env, status, started) - (last?.started == started ? (last?.moved ?? 0) : 0);
 	let timed = status.reload >= 0 && moved >= -CLOCK_STEP;
+	let at = env.now() - status.reload;
+	let changed = changed_at(env, name, here);
 
-	if (timed) {
-		let at = env.now() - status.reload;
-		let changed = changed_at(env, name, here);
+	if (timed && ((asked?.sig == here.sig && status.reload + 1 <= asked.ago) || at > changed + 1))
+		return true;
 
-		if ((asked?.sig == here.sig && status.reload + 1 <= asked.ago) || at > changed + 1)
-			return true;
-
-		if (at < changed)
-			return false;
-	}
-
+	// Before the next one: other rights given to the file since make it look
+	// changed after Kea read it.
 	if (noted_without_hash(memory, name, here, asked))
 		return null;
+
+	if (timed && at < changed)
+		return false;
 
 	// Only when it is known to have read a file since the last one seen
 	return timed && ((last?.pid != null && last.pid != status.pid) || (hash != '' && !kept)) &&

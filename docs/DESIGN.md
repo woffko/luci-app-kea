@@ -578,7 +578,9 @@ A daemon without a control socket cannot be asked. Its process has to be
 younger than the note or the file, and one that was seen with another file
 has that one still. For the age of a file its last change of any kind counts
 as well (`ctime`), since a file can be put in place with the time it had
-elsewhere.
+elsewhere. The price is that a file which was only given other rights looks
+changed too. That matters as long as the service has not seen Kea with this
+file yet: it is told as not applied then, and Reload settles it.
 
 **Never both at once.** A node takes a version only after another one runs
 it, and a node whose partner cannot stand in for it does not take one: a

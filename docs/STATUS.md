@@ -906,6 +906,10 @@ Kea, on OpenWrt.
 - Kea reads its file a moment after it was told to. A change saved in that
   moment is in force on the node, and still told as not applied. It does not
   get to the partner until it is applied.
+- A file that was given other rights (`chmod`) after Kea read it looks
+  changed. If the service has not seen Kea with it yet, as after an update
+  from `0.17.0` or before the pair is started, it is told as not applied
+  until it is applied once more.
 - When Kea is reloaded from elsewhere within about a second of a save, that
   counts as applying the saved change: nobody can tell which came first.
 - A service `kea-pair` that was stopped on the partner, or died there, is

@@ -36,9 +36,14 @@ landed.
   is written again with the same bytes has another time and is no other file
   to procd. The first version of the fix asked the user before a reload that
   did nothing.
+- On GitHub one test failed that had passed everywhere else, and once in
+  forty runs when it was repeated. The change of a file's record (`ctime`)
+  counts since this round, and may be a second later than that of its
+  contents. After an update from `0.17.0` such a file would have been called
+  not applied for good. The test makes that case certain now.
 - Four mutations of the first reviewer and two of the second had survived the
   tests of `0.17.3`. Five of them are caught now, and the sixth was in a
-  condition that decided nothing and is gone. Of 42 in the present code, 41
+  condition that decided nothing and is gone. Of 43 in the present code, 42
   are caught, and the last one changes nothing that can be reached.
 
 ## 2026-12-25: Release `v0.17.3`

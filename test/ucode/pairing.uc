@@ -2808,8 +2808,10 @@ test('the note of 0.17.0 on a reload, without the contents of the file, proves n
 test('Kea reads the version of the pair once more after an update with the note of 0.17.0', () => {
 	// The one that took the version first, the one that made it first, or both
 	// at the same time, also when both say already that it is not applied, as
-	// with 0.17.2
-	for (let order in [ [ 1, 0 ], [ 0, 1 ], [], null ]) {
+	// with 0.17.2. The file may have been given other rights since, or its
+	// contents and its name in two different seconds.
+	for (let i = 0; i < 8; i++) {
+		let order = [ [ 1, 0 ], [ 0, 1 ], [], null ][i % 4];
 		let nodes = joined(), one = nodes[0], two = nodes[1];
 		let update = node => {
 			node.memory = pairing.load_memory(node.ctx);
@@ -2819,6 +2821,12 @@ test('Kea reads the version of the pair once more after an update with the note 
 
 		send(one, two, 200);
 		rounds(one, two, 3);
+
+		// This one has the time of the system, not that of the simulation.
+		if (i >= 4) {
+			system(`touch -d @${fs.stat(two.file).ctime - 5} ${two.file}`);
+			ok(fs.stat(two.file).ctime > fs.stat(two.file).mtime);
+		}
 
 		for (let node in nodes) {
 			node.loaded = node.started = fs.stat(node.file).mtime;
