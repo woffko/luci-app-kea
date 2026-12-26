@@ -9,6 +9,37 @@ Released versions are tagged `vX.Y.Z` and have their package on the
 [Releases page](https://github.com/woffko/luci-app-kea/releases). All
 versions are alpha.
 
+## 0.17.4-r1 (unreleased)
+
+A third round of the independent reviews, on 0.17.3.
+
+### Fixed
+
+- In a pair, a change saved within about a second after another one was
+  applied could be applied along with it on both routers, although nobody
+  had asked for that. On a router where Kea takes several seconds to start,
+  that time was longer.
+- A change that was saved and not applied could be applied along with
+  another one from the other router: when both had saved a change of the same
+  file, when Kea did not answer at that moment, or when its service was off
+  on the other router. It could also count as applied after the clock of the
+  router was set back.
+- A DHCPv6, DDNS or control agent service that was enabled or disabled on
+  the Services page, and not started or stopped yet, was already started or
+  stopped on the other router. It now waits for Save & Apply, and the pages
+  say so. A change from the other router no longer applies it along.
+- Save & Apply did not ask, although the partner could not stand in, when
+  only a comment of the file had changed. Kea starts again for that too. It
+  no longer asks when the file was written again with the same content.
+- Users with read access only could see a secret in a configuration file
+  when its quotes were missing and its name was written with escapes, or
+  stood below a comment. A long file with a value without quotes could not
+  be shown at all.
+- A node whose address is in none of the peer URLs, as when the servers meet
+  over a tunnel, could take its own earlier message for one of its partner.
+  It then kept a configuration with which its server did not find the
+  partner.
+
 ## 0.17.3-r1 (2026-12-25)
 
 ### Fixed

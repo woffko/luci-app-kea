@@ -7,6 +7,40 @@ Section dates are the days the work was done, taken from those notes. Work was
 often committed later; the [commit table](#commits) shows where each part
 landed.
 
+## 2026-12-26: A third round, and changes that were only saved (`0.17.4-r1`)
+
+- Two reviewers looked at `0.17.3`. The first one gave seven findings and a
+  branch with tests, the second one ended without a report; its logs were
+  read instead, and two of its observations are the same. Every finding was
+  repeated on two machines or with the simulation before anything was
+  changed. The fixes are our own.
+- The most important one: a change saved about a second after another one was
+  applied got applied as well, on both nodes. The note on a reload had whole
+  seconds, and a process that was started for the first file passed for one
+  with the second. It has fractions now, like the kernel's time.
+- A daemon that was switched off or on and not told so yet was a version of
+  the pair at once. A switch counts as applied now when procd has just the
+  daemons that are switched on.
+- Two of the findings need names in the peer URLs, which Kea 3.0.4 refuses.
+  The fault behind them, a node that does not find its own address in any
+  URL, also occurs with addresses `ha-cluster` does not know, and is fixed.
+- The random walk of the second reviewer had no rule for changes that are
+  only saved. With one it found three more ways in which they were applied,
+  all of them older than `0.17.3`: a saved file whose item had gone over to a
+  later change of the partner was forgotten, the same while Kea did not
+  answer, and a daemon that was off took a file its author had only saved.
+  A clock that was set back did it as well. After the fixes sixteen walks of
+  1200 steps, with more than 4000 looks at a node with such a change, showed
+  none; with `0.17.3` each of eight walks did.
+- The tests on two machines showed what the simulation did not: a file that
+  is written again with the same bytes has another time and is no other file
+  to procd. The first version of the fix asked the user before a reload that
+  did nothing.
+- Four mutations of the first reviewer and two of the second had survived the
+  tests of `0.17.3`. Five of them are caught now, and the sixth was in a
+  condition that decided nothing and is gone. Of 42 in the present code, 41
+  are caught, and the last one changes nothing that can be reached.
+
 ## 2026-12-25: Release `v0.17.3`
 
 - Merged, released and installed on the owner's word, the same way. The mark
