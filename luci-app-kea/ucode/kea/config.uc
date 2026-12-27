@@ -923,7 +923,7 @@ function first_colon(line, at) {
 // What to go by in a piece of commented text: the lines that begin with a colon,
 // whatever comments are in front of it, and those that begin with the name of a
 // member that is no secret, as lists of places
-function landmarks(piece, known) {
+function landmarks(piece) {
 	let marks = { colons: [], members: [] };
 	let at = 0;
 
@@ -933,10 +933,7 @@ function landmarks(piece, known) {
 		let colon = first_colon(line, at);
 		let name = match(line, FIRST_MEMBER)?.[1];
 
-		if (colon < 0)
-			colon = skip_signs(piece.text, at, known);
-
-		if (ord(piece.text, colon) in [ 58, 61 ] && colon != marks.colons[-1])
+		if (colon >= 0)
 			push(marks.colons, colon);
 
 		if (name != null && !secret_member(decoded(name)))
@@ -956,7 +953,7 @@ function landmarks(piece, known) {
 function hidden_to(piece, at, known) {
 	let text = piece.text;
 
-	piece.marks ??= landmarks(piece, known);
+	piece.marks ??= landmarks(piece);
 
 	let colons = piece.marks.colons, members = piece.marks.members;
 
@@ -974,24 +971,13 @@ function hidden_to(piece, at, known) {
 	if (value < 0)
 		value = skip_signs(text, at, known);
 
-	if (!value_at(text, value)) {
-		if (!length(colons) || (length(members) && members[0] < colons[0]))
-			return 0;
-
-		value = colons[0];
-	}
-
-	if (ord(text, value) in [ 58, 61 ])
-		value = skip_comments(text, value + 1, known);
+	if (!value_at(text, value) && (!length(colons) || (length(members) && members[0] < colons[0])))
+		return 0;
 
 	let closed = at;
-	let named = ord(text, value) == 34 && is_name(text, string_end(text, value));
 
+	// The next member is no value, not even of one that has none.
 	for (let member in members) {
-		// The next member is no value, not even of one that has none.
-		if (member <= value && !(named && line_end(text, member) > value))
-			continue;
-
 		// A comment in it that goes on over that line holds that member.
 		while (closed < member) {
 			let open = index(substr(text, closed, member - closed), '/*');
@@ -1044,6 +1030,14 @@ function secrets_in(piece, word) {
 				push(found, { ...value, remark: true });
 
 			push(found, ...remarked(text, at, seen));
+
+			// In words: what is in quotes in the rest of the line may be it. That goes
+			// for a word outside of quotes only.
+			let line = rindex(substr(text, 0, at), '\n') + 1;
+
+			if (length(split(substr(text, line, at - line), '"')) % 2)
+				push(found, ...strings_in(text, at, line_end(text, at)));
+
 			continue;
 		}
 
@@ -1241,6 +1235,10 @@ function replace_loose(content, change) {
 		if (made == all)
 			continue;
 
+		// In front of a slash the stars would end the comment they are in.
+		if (ord(made, length(made) - 1) == 42 && ord(content, place.end) == 47)
+			made += ' ';
+
 		// One that begins in what was replaced goes along with it.
 		if (place.start >= done)
 			push(out, substr(content, done, place.start - done), made);
@@ -1290,8 +1288,8 @@ function secret_values(content, tokens) {
 }
 
 // A member written out in a comment: its name, the space around the colon,
-// and the value.
-const COMMENTED_MEMBER = /"([^"\r\n]+)"([ \t\r\n]*):([ \t\r\n]*)"((\\.|[^"\\\r\n])*)"/g;
+// the value, and the colon that says that this is the name of the next one.
+const COMMENTED_MEMBER = /"([^"\r\n]+)"([ \t\r\n]*):([ \t\r\n]*)"((\\.|[^"\\\r\n])*)"([ \t\r\n]*:)?/g;
 
 // The comments of a configuration file that write out a secret member, as
 // { start, end, text, held }: "text" is the comment with the value of each
@@ -1306,8 +1304,9 @@ function secret_comments(content, tokens) {
 		let secrets = 0;
 		let held = false;
 		let text = replace(substr(content, token.start, token.end - token.start), COMMENTED_MEMBER,
-			(all, name, before, after, value) => {
-				if (!secret_member(decoded(name)))
+			(all, name, before, after, value, last, colon) => {
+				// The value is further on then: replace_loose() looks there.
+				if (colon || !secret_member(decoded(name)))
 					return all;
 
 				secrets++;

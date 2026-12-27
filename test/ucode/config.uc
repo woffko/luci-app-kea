@@ -1101,6 +1101,52 @@ test('a comment that ends with two stars hides nothing and shows nothing', () =>
 	}
 });
 
+// What the texts made at random for this found, shortened
+test('in a comment a secret is hidden whatever is around it', () => {
+	const M = config.MASK;
+
+	for (let row in [
+		// Other quotes, no colon, or one further down
+		[ '/* "password" \'Real99\' */', `/* "password" ${M} */` ],
+		[ `/* "password" ${M}Real99 */`, `/* "password" ${M} */` ],
+		[ '/* "password"\n// old\n// : "Real99"\n*/', `/* "password"\n${M}\n${M}\n*/` ],
+		[ '/* "password" * //: "Real99" */', `/* "password" ${M} */` ],
+		[ '// password: //\n//* Real99\n', `// password: ${M}\n//${M}\n` ],
+		// The next member is no secret, unless a comment goes on over its line
+		[ '/* "password" x\n"user":\n: "bob" */', '/* "password" x\n"user":\n: "bob" */' ],
+		[ '/* "password": /* "x\n"user": "Real99" */', `/* "password": ${M}\n"${M}" */` ],
+		[ '// "password": /* x\n// "user": 1 */ Real99\n', `// "password": ${M}\n// ${M}\n` ],
+		// or it is one, too
+		[ '/* "password"\n"secret": [ "Real99" ] */', `/* "password"\n${M} */` ],
+		[ '/* "password":\n"password":"Real99"} password{ */', null ],
+		[ '/* "password":\n"secret": "Real99" */', null ],
+		[ '// "password": "the old": // Real99\n', null ],
+		// In words
+		[ '// password: /* old */ "Real99"\n', `// password: /* old */ "${M}"\n` ],
+		[ '// the password was "Real99" then\n', `// the password was "${M}" then\n` ],
+		[ '/* "no password here", "user" */', '/* "no password here", "user" */' ],
+		// The stars do not end the comment, and those that do stay.
+		[ '/* "password": Real99//x] */', `/* "password": ${M} //x] */` ],
+		[ '/* "password": Real99 *********/', `/* "password": ${M}*/` ]
+	]) {
+		let content = `{ ${row[0]} "a": 1 }`;
+		let found = config.mask_secrets(content).content;
+
+		equal([ jsonc.parse(content).error, jsonc.parse(found).error ], [ null, null ], content);
+		equal(index(found, 'Real99'), -1, content);
+
+		if (row[1])
+			equal(found, `{ ${row[1]} "a": 1 }`, content);
+	}
+
+	// Two slashes in a name
+	equal(config.mask_secrets('{ "x//y-password": # Real99 }\n"Real98"').content, `{ "x//y-password": ${M}\n"${M}"`);
+
+	// A message keeps the words of a language, and those too short to tell anything.
+	equal(config.mask_known(ctx, 'the wInTer key of x and y', '{ // "password": // the wInTer key\n// "x"\n "a": 1 }'),
+		`the ${M} key of x and y`);
+});
+
 test('one error in a file does not show a secret, wherever it is', () => {
 	for (let text in [
 		// The name with escapes, and a quote is missing
@@ -1132,6 +1178,10 @@ test('one error in a file does not show a secret, wherever it is', () => {
 		equal(index(config.mask_known(ctx, 'got Real99 in it', content), 'Real99'), -1, content);
 		equal(config.mask_known(ctx, 'http://10.0.0.1:8001/ line 4.13 br-lan', content), 'http://10.0.0.1:8001/ line 4.13 br-lan', content);
 	}
+
+	// The address of the partner is no secret, wherever it is.
+	equal(config.mask_known(ctx, 'http://10.0.0.1:8001/ got Real99', '{ "secret" "Real99"\n"http://10.0.0.1:8001/" }'),
+		`http://10.0.0.1:8001/ got ${config.MASK}`);
 });
 
 rm_rf(root);

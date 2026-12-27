@@ -585,14 +585,26 @@ What there is instead, in the order in which it counts:
    Kea also takes a configuration without a file (`config-set`), and gives
    the time of that as the one of its last reading (measured with 3.0.4). So
    when a process goes on that was started before the change, the service asks
-   for what Kea runs with, once for each reading. When nothing of what the
-   change brought is in it, or when all that the change took away is still
-   there, Kea was given something else, and the change waits. The service
-   knows what changed from its copy of the file Kea ran with before; without
-   that copy, as after an update with a change that waits, the change waits
-   for Save & Apply. A member that only repeated a default is there still
-   when Kea has read the file without it. The hash is the same then, too, so
-   such a change waits when nothing but `config-reload` came after it.
+   for what Kea runs with, once for each reading, and looks there for what the
+   change brought and took away. It knows that from its copy of the file Kea
+   ran with before; without that copy, as after an update with a change that
+   waits, the change waits for Save & Apply.
+
+   A value counts with the place it is in: the subnet, pool, client, class or
+   option it belongs to. The same timer in the next subnet says nothing. What
+   the subnets have from the network or the server around them anyway is left
+   out. Kea was given something else, and the change waits, when an old value
+   is still in the place of a new one; when what was taken away is still there
+   although Kea has another value further outside; when a subnet, a client, a
+   class or a number of the change is not there or not gone; or when half of
+   what the change brought is missing. A single text that is missing proves
+   nothing, since Kea writes some in a way of its own: `RFC 6440` options with
+   the one it adds, whole blocks as prefixes, addresses in their short form.
+   Which these are was measured with 3.0.4, over 270 kinds of change, each of
+   them read from the file. The test `target/answer.uc` keeps the most common
+   ones, read and not read. A member that only repeated a default is there
+   still when Kea has read the file without it. The hash is the same then,
+   too, so such a change waits when nothing but `config-reload` came after it.
 4. Kea itself. A reload from elsewhere in the second of the edit or the next
    one may have come before it or after it, as when a script writes the file
    and reloads Kea. The same goes for a process that was started in the
@@ -602,6 +614,10 @@ What there is instead, in the order in which it counts:
    read. The same is done five seconds after a reload that was asked for
    through the application and of which nothing shows: procd may have
    swallowed it.
+
+Each look begins with what the last reload proves, for every daemon. The next
+reload takes the place of its note, be it for another file, and a file that is
+not looked at because a version of the partner waits would lose its proof.
 
 What is not proven is shown as not applied, and Reload on the Services page
 settles it. Beyond that question the service does not compare the
@@ -674,7 +690,13 @@ So a node never takes the file as it is: it merges it with what it
 remembers in `/etc/kea/pair/state.json`, which an upgrade of the system
 keeps (`/lib/upgrade/keep.d`). Of an item the later version
 counts, where a version made on top of another is always later than that
-one, whatever the clocks say; of a node, its own latest word. The result
+one, whatever the clocks say; of a node, its own latest word. The time of a
+version is that of the edit, by the clock of its node and never a time to
+come: a file can have any. When the version it was made from has a later
+time, because the clock was ahead then, the new one keeps that time and says
+its own behind it (`TIME-tEDIT`, in hex). It counts as later than the one it
+was made from, also on a node with `0.17.3`, and of two such versions the one
+that was edited later counts. The result
 does not depend on order or repetition, so the nodes end up with the same
 state. The file is written only when the state changed, and when all is
 told, nothing is written. If the private state is lost and the last
@@ -687,9 +709,10 @@ its own version was not the base of the one it takes, and notes that in the
 state with the name of the backup: both nodes show it until a user has
 read it, and that long the backup is not removed by newer ones. Which edit
 is the later one is up to the clocks of the nodes. Kea itself ends high
-availability when they differ by more than a minute; an edit made while a
-clock was far ahead goes on winning over edits made apart until that time
-has come. A replaced set of service switches is recorded with its
+availability when they differ by more than a minute. An edit made while a
+clock was far ahead wins over edits of a node that does not know it, until
+that time has come. It has no part in which of two edits counts that were
+both made after it. A replaced set of service switches is recorded with its
 previous values. Each acknowledgement covers only the messages shown for
 each node. At 32 unread conflicts a node waits before replacing another
 independent edit.
@@ -979,22 +1002,30 @@ and `0.13.0` showed what that split did not cover; since `0.14.0`:
   comments and layout stay. Since `0.15.2` it is read as Kea's lexer reads
   it: a comment between a name and its colon, or a name written with escapes
   (`"\u0070assword"`), does not hide a secret, and a secret written out in a
-  comment is masked too. A value without quotes, which Kea refuses, is
+  comment is masked too. A comment ends at the first `*/`, also when that is
+  `**/`, which the JSON reader of ucode takes for a part of the comment. A value without quotes, which Kea refuses, is
   masked as well, also below a comment, and quotes in that comment do not
   matter. What is in comments that follow each other is searched as a text of
   its own, in which nothing is sure: a word that is or ends like one of these
   names with a colon behind it is a name, with quotes or without, comments
   within the comment are passed over, and a comment that stands where the
   value should be is the value. That never goes beyond the comments. A
-  string in quotes in a comment between a name and its secret, or behind that
-  in the same line, is masked too: it is often the value of before. What
-  somebody wrote there in words, without a name and a colon in front of it,
-  stays, since nobody can tell it from any other remark. When a
-  file is no JSON at all, because a quote is missing or too many, nobody can
-  tell what is in quotes. Then every word that is or ends like one of these
-  names, with a colon or a quote behind it, counts as a name, also when it
-  is written with escapes, and its value up to the end of the line may be
+  member that is commented out the way it would be written, name, colon and
+  value with nothing in between, has that value masked. With anything else in
+  between nobody can tell which part is the value, and all is masked up to
+  the next line that begins with a member that is no secret. A string in
+  quotes in a comment between a name and its secret, behind that, or below it
+  up to the next member is masked too: it is often the value of before, and so
+  is one behind the word "password" in a remark. What somebody wrote there in
+  words, without quotes, stays, since nobody can tell it from any other
+  remark. When a file is no JSON at all, because a quote is missing or too
+  many, nobody can tell what is in quotes. Then all of it is taken for such a
+  comment, every word that is or ends like one of these names counts as a
+  name, also when it is written with escapes, and what may be its value is
   masked. A file with several such errors at once can still show a secret.
+  The rules were tried with some 100,000 made-up texts: configurations that
+  are commented out in any way, with remarks anywhere, with signs too many or
+  too few, and signs, names and values in any order.
   The pages that edit a file ask for it with the write-level `getConfigRaw`
   first and fall back to the masked one; a text with a masked secret is not
   saved, so a masked value cannot replace the real one.

@@ -201,6 +201,10 @@ test('of two versions made from one of a time to come, that of the later edit co
 			equal([ pair.later(third, next), pair.edited_at(next) ], [ next, 1003 ]);
 		}
 
+		let same = edited(edited(null, 'one', 1000, 'ffffffff'), 'one', 1000, '00000000');
+
+		equal([ same.time, pair.later(edited(null, 'one', 1000, 'ffffffff'), same) ], [ 1000, same ], 'in one second');
+
 		// With the clock past it all is as ever.
 		let after = edited(third, 'two', 90001, '00000000');
 
