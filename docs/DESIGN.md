@@ -575,7 +575,22 @@ What there is instead, in the order in which it counts:
    counts without the clock. A slow router needs some seconds before Kea
    begins to count, and that looks like a clock that was set back. Nobody can
    tell the two apart, and a change that this leaves in doubt waits for Save &
-   Apply.
+   Apply. A file with a time the clock never had since the service looks at it
+   is older than that, or came in a time of more than half a minute in which
+   nobody looked. It counts as read by what Kea was seen to read later, or by
+   a process that was started later. Two steps before the first look, one
+   back and one forward again, leave no trace when the file was saved between
+   them: it looks older than it is.
+
+   Kea also takes a configuration without a file (`config-set`), and gives
+   the time of that as the one of its last reading (measured with 3.0.4). So
+   when a process goes on that was started before the change, the service asks
+   for what Kea runs with, once for each reading. When nothing of what the
+   change brought is in it, or when all that the change took away is still
+   there, Kea was given something else, and the change waits. The service
+   knows what changed from its copy of the file Kea ran with before; without
+   that copy, as after an update with a change that waits, the change waits
+   for Save & Apply.
 4. Kea itself. A reload from elsewhere in the second of the edit or the next
    one may have come before it or after it, as when a script writes the file
    and reloads Kea. Nobody can tell, so the service sends `config-reload`,
@@ -585,18 +600,21 @@ What there is instead, in the order in which it counts:
    swallowed it.
 
 What is not proven is shown as not applied, and Reload on the Services page
-settles it. The service does not compare the configuration Kea returns with
-the file. `0.17.1` did, and both ways were wrong: Kea sorts the reservations
-and writes ranges as prefixes, so an equal one looked different, and a
-member that was taken out of the file cannot be told from a default.
+settles it. Beyond that question the service does not compare the
+configuration Kea returns with the file. `0.17.1` did, and both ways were
+wrong: Kea sorts the reservations and writes ranges as prefixes, so an equal
+one looked different, and a member that was taken out of the file cannot be
+told from a default. As long as the file does not change, the pages do not
+tell either when Kea was given another configuration than the one in it.
 
 A daemon without a control socket cannot be asked. Its process has to be
 younger than the note or the file, and one that was seen with another file
-has that one still. For the age of a file its last change of any kind counts
-as well (`ctime`), since a file can be put in place with the time it had
-elsewhere. The price is that a file which was only given other rights looks
-changed too. That matters as long as the service has not seen Kea with this
-file yet: it is told as not applied then, and Reload settles it.
+has that one still. The age of a file is that of its last change of any kind
+(`ctime`), which is always by the clock of this system: a file can be put in
+place with the time it had elsewhere. The price is that a file which was only
+given other rights looks changed too. That matters as long as the service has
+not seen Kea with this file yet: it is told as not applied then, and Reload
+settles it.
 
 What the service knows of the processes is in
 `/var/run/luci-app-kea/kea-seen`: their numbers and starts, when the clock was
@@ -959,8 +977,15 @@ and `0.13.0` showed what that split did not cover; since `0.14.0`:
   (`"\u0070assword"`), does not hide a secret, and a secret written out in a
   comment is masked too. A value without quotes, which Kea refuses, is
   masked as well, also below a comment, and quotes in that comment do not
-  matter. The value of a member that is commented out never goes beyond its
-  comment, or beyond the next line when that is one of the same kind. When a
+  matter. What is in comments that follow each other is searched as a text of
+  its own, in which nothing is sure: a word that is or ends like one of these
+  names with a colon behind it is a name, with quotes or without, comments
+  within the comment are passed over, and a comment that stands where the
+  value should be is the value. That never goes beyond the comments. A
+  string in quotes in a comment between a name and its secret, or behind that
+  in the same line, is masked too: it is often the value of before. What
+  somebody wrote there in words, without a name and a colon in front of it,
+  stays, since nobody can tell it from any other remark. When a
   file is no JSON at all, because a quote is missing or too many, nobody can
   tell what is in quotes. Then every word that is or ends like one of these
   names, with a colon or a quote behind it, counts as a name, also when it

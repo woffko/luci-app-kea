@@ -115,6 +115,20 @@ tell() {
 		print(runtime.control(config.context(), 'dhcp4', given));"
 }
 
+# What Kea runs with and one member more, without a file, as from a program
+# that knows nothing of files.
+give() {
+	ucode -e '
+		import * as config from "luci.kea.config";
+		import * as runtime from "luci.kea.runtime";
+		let ctx = config.context();
+		let runs = runtime.control(ctx, "dhcp4", "config-get").arguments;
+		delete runs.hash;
+		runs.Dhcp4["cache-threshold"] = 0.3;
+		let reply = runtime.control(ctx, "dhcp4", { command: "config-set", arguments: runs });
+		exit(reply.result === 0 ? 0 : 1);'
+}
+
 # Change the file as an editor does, behind the back of the application.
 write() {
 	sed "$1" "$CONF" > /etc/kea/edit.new
@@ -526,6 +540,24 @@ test_cold() {
 	check "Kea reports the new lifetime on the partner" on two "[ \"\$(live_lifetime)\" = $next ]"
 }
 
+# What Kea says of its last reading is not always about the file, and the time of
+# a file not always about this system.
+test_given() {
+	on one 'until_true 60 serves; edit 3680; sleep 4; give'
+	check "a change that waits is not applied when Kea is given another configuration" on one \
+		'sleep 8; [ "$(live_lifetime)" != 3680 ] && [ "$(status @.level)" = wait ]'
+	check "and does not get to the partner" on two '[ "$(lifetime)" != 3680 ]'
+	on one 'tell "{ command: \"config-reload\" }" >/dev/null'
+	check "it does once Kea has read it" same 3680 60
+
+	for by in 86400 -86400; do
+		on one "until_true 60 serves; edit $((3681 + (by < 0))); touch -d @\$((\$(date +%s) + $by)) \$CONF; sleep 6"
+		check "a file with a time of another system waits as well ($by)" on two '[ "$(lifetime)" = '$((3680 + (by < 0)))' ]'
+		on one 'tell "{ command: \"config-reload\" }" >/dev/null'
+		check "and is known to be applied once Kea has read it" same $((3681 + (by < 0))) 60
+	done
+}
+
 # What a change of the file does not tell by itself: a default written out is
 # the same to Kea, which then has the same hash; and a script writes the file
 # and reloads Kea within one second.
@@ -704,7 +736,7 @@ run_tests() {
 }
 
 # "leave" is the last: it takes the application off one machine.
-TESTS="${PAIR_TESTS:-start edits pages unapplied slow clock refused rollback apart port password maintenance away cold script dual cluster return leave}"
+TESTS="${PAIR_TESTS:-start edits pages unapplied slow clock given refused rollback apart port password maintenance away cold script dual cluster return leave}"
 
 if [ "${1:-}" = "--running" ]; then
 	shift

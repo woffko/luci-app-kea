@@ -110,6 +110,40 @@ landed.
 - With more virtual machines on the computer than it had time for, the tests
   on two machines failed at their first step, and none of it was a fault of
   the code. `vmstat` shows it as time taken by others.
+- The third look of the first reviewer did not let it pass either, with four
+  findings. In a member that was commented out, another comment in front of
+  the value hid it from the search, and the value showed. A file with a time
+  the clock had never shown since the service looked, as after `scp -p`, was
+  "not applied" for good, even after Kea was started again. When Kea did not
+  tell its hash at one look, that look counted as if it had, and the reading
+  before it was lost; and after a step of the clock, a configuration given to
+  Kea without a file passed for the reading of the file. And a node without a
+  copy of what Kea ran with tried a version of the partner although nobody
+  could tell whether its own change was applied.
+- What is in comments is now searched as a text of its own, with the comments
+  in it passed over. Of 1000 files made at random with such members, 999
+  showed a password before, and of 6000 none does now. The time of a file is
+  that of its last change of any kind only, since that is always by the clock
+  of the system, and one the clock never showed has a rule of its own: 6000
+  histories with such a time were added to the tests.
+- The random walk was given what it had lacked for these findings: times from
+  other systems, a hash that is not told, a lost copy, a configuration given
+  without a file, a restart of the system. It found one more way in which a
+  change that was only saved was applied on the partner, which `0.17.3` has
+  too. Kea counts `config-set` as a reading (measured with 3.0.4), so a change
+  that waited passed for read. The service now asks Kea once for each reading
+  what it runs with, and compares that with what the change brought. After
+  that, 168 walks of 1200 steps with 51,000 looks at a node with a change
+  that waits showed nothing that was not a fault of the walk.
+- That comparison has to know how Kea writes things. 251 changes of one member
+  each were read by a real Kea, and with 15 of them nothing was found again:
+  Kea has new names for the classes of a subnet, and writes in hex what tells
+  a client. These are known now, and a test on OpenWrt does the same with more
+  than 30 changes for each server, so that a later version of Kea cannot go
+  unnoticed.
+- Of 53 mutations of the new lines 52 are caught, ten of them only by tests
+  that were written for that. The one left is a safeguard that changes no
+  result.
 
 ## 2026-12-25: Release `v0.17.3`
 
