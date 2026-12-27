@@ -1121,6 +1121,7 @@ test('in a comment a secret is hidden whatever is around it', () => {
 		[ '/* "password":\n"password":"Real99"} password{ */', null ],
 		[ '/* "password":\n"secret": "Real99" */', null ],
 		[ '// "password": "the old": // Real99\n', null ],
+		[ '/* "password": "password" /*\n= \'Real99\' */', null ],
 		// In words
 		[ '// password: /* old */ "Real99"\n', `// password: /* old */ "${M}"\n` ],
 		[ '// the password was "Real99" then\n', `// the password was "${M}" then\n` ],
@@ -1182,6 +1183,10 @@ test('one error in a file does not show a secret, wherever it is', () => {
 	// The address of the partner is no secret, wherever it is.
 	equal(config.mask_known(ctx, 'http://10.0.0.1:8001/ got Real99', '{ "secret" "Real99"\n"http://10.0.0.1:8001/" }'),
 		`http://10.0.0.1:8001/ got ${config.MASK}`);
+
+	// An address that nothing else stands beside is the value.
+	equal(config.mask_known(ctx, 'http://x/Real99 and Real99', '{ /* "password": // was\n "http://x/Real99" */ "a": 1 }'), `${config.MASK} and ${config.MASK}`);
+	equal(config.mask_known(ctx, 'got http://x/Real99', '{ "password":\n"http://x/Real99" "a" 1 }'), `got ${config.MASK}`);
 });
 
 rm_rf(root);

@@ -4451,6 +4451,7 @@ test('what a change did is looked for in the place where it was made', () => {
 		[ 'and Kea got another one for the server', whole({}, {}, { x: 5 }), whole({ x: 5 }, {}), whole({ x: 6 }, { x: 6 }, { x: 6 }), true ],
 		[ 'a default, written into a subnet', whole({}, {}, { a: 'b' }), whole({}, { x: 5 }), whole({ x: 5 }, { x: 5 }, { x: 5, a: 'b' }), true ],
 		[ 'and is read', whole({}, {}, { a: 'b' }), whole({}, { x: 5 }), whole({ x: 5 }, { x: 5 }, { x: 5 }), false ],
+		[ 'a value of the subnet, and Kea has it of the server alone', whole({}, {}), whole({ x: 5 }, {}), whole({ x: 7 }, { x: 5 }, { x: 5 }), true ],
 		[ 'a text the subnet had, too', whole({ a: 'b' }, {}, { a: 'b' }), whole({}, {}, { a: 'c' }), whole({ a: 'b' }, { a: 'b' }, { a: 'b' }), true ],
 		[ 'and is read', whole({ a: 'b' }, {}, { a: 'b' }), whole({}, {}, { a: 'c' }), whole({ a: 'c' }, { a: 'c' }, { a: 'c' }), false ],
 		[ 'one that Kea has without it', whole({ x: 6 }, {}), whole({}, { y: true }), whole({ x: 6 }, { x: 6, y: true }, { x: 6 }), false ],

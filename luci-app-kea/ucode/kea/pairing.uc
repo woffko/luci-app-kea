@@ -1030,8 +1030,6 @@ export function runs_another(ran, file, runs) {
 	let left = map(filter(taken, member => (runs[member] ?? 0) >= had[member]), parts);
 
 	for (let part in left) {
-		let plain = match(part.value, /^(-?[0-9]+|true|false)$/) || match(part.place, /(^|\t)subnet=[^\t]*\t$/);
-
 		still[part.of] = true;
 
 		// A subnet, a client or a class. An option may only go by its other name now.
@@ -1043,7 +1041,7 @@ export function runs_another(ran, file, runs) {
 			if (!around || (!named('name') && !named('code')))
 				return true;
 		}
-		else if (plain && (further_outside(values, part) || part.name in TIMERS))
+		else if (further_outside(values, part) || part.name in TIMERS)
 			return true;
 	}
 

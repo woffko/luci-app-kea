@@ -1077,14 +1077,16 @@ function secrets_in(piece, word) {
 	for (let part in hidden) {
 		// Kea quotes the value. That is one of the strings, and nobody knows which
 		// of them, or what is there without quotes, surely so when there is none.
-		// One or two characters are in every message, and so are addresses.
+		// One or two characters are in every message, and so are addresses, but an
+		// address that stands there alone is the value.
 		let strings = strings_in(text, part.from, part.to);
 
 		for (let place in strings) {
 			let alone = substr(text, place.start, place.end - place.start);
 
-			push(found, { ...place, remark: length(alone) < 5 || match(alone, /:\/\/|^"[0-9]+[.:][0-9.:\/ -]*"$/) ? true :
-				piece.live ? 'words' : false });
+			let common = length(alone) < 5 || (length(strings) > 1 && match(alone, /:\/\/|^"[0-9]+[.:][0-9.:\/ -]*"$/));
+
+			push(found, { ...place, remark: common ? true : piece.live ? 'words' : false });
 		}
 
 		for (let at = part.from; at < part.to; ) {
@@ -1289,7 +1291,7 @@ function secret_values(content, tokens) {
 
 // A member written out in a comment: its name, the space around the colon,
 // the value, and the colon that says that this is the name of the next one.
-const COMMENTED_MEMBER = /"([^"\r\n]+)"([ \t\r\n]*):([ \t\r\n]*)"((\\.|[^"\\\r\n])*)"([ \t\r\n]*:)?/g;
+const COMMENTED_MEMBER = /"([^"\r\n]+)"([ \t\r\n]*):([ \t\r\n]*)"((\\.|[^"\\\r\n])*)"([ \t\r\n\/*#]*[:=])?/g;
 
 // The comments of a configuration file that write out a secret member, as
 // { start, end, text, held }: "text" is the comment with the value of each
@@ -1428,7 +1430,7 @@ function secret_texts(content) {
 		let words = remark == null ? replace(value, /[ \t](\/\/|#).*$/, '') :
 			remark ? replace(value, /[A-Za-z]+:\/\/[^ \t"]*/g, ' ') : value;
 
-		words = filter(split(words, /[ \t",:={}]+/), word => word != '');
+		words = filter(split(words, remark === false ? /[ \t",:={}\/]+/ : /[ \t",:={}]+/), word => word != '');
 
 		for (let i, word in words) {
 			let plain = match(word, /[A-Za-z0-9_.-]+/)?.[0];
