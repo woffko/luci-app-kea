@@ -712,14 +712,27 @@ while (clock(true)[0] < 120) {
 E
 }
 
+# How often the second node went down, by its console
+downs() {
+	grep -ac 'reboot: Restarting system' "$WORK/two/serial.log" || true
+}
+
 # The second node is switched off, and SECONDS later the first one changed.
 one_return() {
 	seconds="$1"
 	next="$2"
 	old="$(on two lifetime)"
+	before="$(downs)"
 	# In the background there: a connection to a machine that goes down
 	# without a word would never end.
 	on two 'sync; (sleep 1; reboot -f) >/dev/null 2>&1 &'
+	limit=60
+	# On a busy host that takes a while, and what is sent until then is lost.
+	until [ "$(downs)" -gt "$before" ]; do
+		limit=$((limit - 1))
+		[ "$limit" -gt 0 ] || break
+		sleep 1
+	done
 	sleep "$seconds"
 	on one "edit $next; apply"
 	limit=60
