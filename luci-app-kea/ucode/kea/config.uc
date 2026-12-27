@@ -1393,7 +1393,18 @@ function holds_mask(content) {
 		return all;
 	});
 
-	return held;
+	if (held || index(content, MASK) < 0)
+		return held;
+
+	// The name of a secret can be gone as well, but never the first one of the
+	// comments that belong together. Stars beside a slash are the frame of a comment.
+	let word = index(content, '\\u') < 0 ? SECRET_WORD : ESCAPED_WORD;
+
+	return length(filter(commented(content, filter(tokens, token => token.comment)), piece => {
+		let first = filter(places_of(piece.text, word), name => ord(piece.text, name.end) == 34)[0];
+
+		return first && match(substr(content, piece.start + first.end, length(piece.text) - first.end), /[^*\/]\*{8}([^*\/]|$)/);
+	})) > 0;
 }
 
 // The values of the secrets of a configuration text, as written between

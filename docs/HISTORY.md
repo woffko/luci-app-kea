@@ -160,14 +160,16 @@ landed.
   same value was in another subnet, or a part of the change was in it. And a
   file from a system whose clock was ahead gave its version a time to come:
   of two edits made apart after that the earlier one could count.
-- Each was taken as one of a kind. Texts that were commented out in any way,
-  with remarks anywhere, showed a secret in 100 of 500 with the code of that
-  audit, and signs, names and values in any order in one of 170. After the
-  new rules 100,000 such texts show none. The first of these rules put the
+- Each was taken as one of a kind. Of texts that were commented out in any
+  way, with remarks anywhere, one of 19 showed a secret with the code of that
+  audit, and one of 220 with signs, names and values in any order. With the
+  new rules none of 146,000 such texts does. The first of these rules put the
   mask in front of a slash and so ended the comment it was in, which only the
-  second kind of text found. Every new condition of the masking has a text in
-  the tests that fails without it, but for one that only saves time, and those
-  for which none could be found were taken out.
+  second kind of text found. A later one hid the name of a second secret along
+  with the first, and the text could have been written back with the stars in
+  it. Every new condition of the masking has a text in the tests that fails
+  without it, but for two that only save time, and those for which none could
+  be found were taken out.
 - What a change brought is compared by the place it is in, and what a real
   Kea makes of each of 273 kinds of change is judged right, read and not
   read, but for a few that leave Kea as it was. With 10,000 reservations that takes two seconds on the

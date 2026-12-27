@@ -500,6 +500,18 @@ test('a text with a masked secret is not written back', () => {
 	equal(config.save(ctx, 'dhcp4', '{ "Dhcp4": { "user-context": { "password": "' + config.MASK + '" } } }').error,
 		'refused: a secret in this text is masked; open the page with write access to change the file');
 	equal(fs.readfile(file), before, 'nothing was written');
+
+	// The name of the secret can be masked along with it.
+	for (let row in [ '/* "password"\n */\n  #true ,\n#// = 5\n#\n##   "secret":\n## "Real99" \t//see',
+		'/* "\\u0070assword"\n */\n  #true ,\n#// = 5\n#\n##   "secret":\n## "Real99" \t//see' ]) {
+		let found = config.mask_secrets(`{ ${row}\n "a": 1 }`).content;
+
+		equal([ index(found, 'Real99'), match(config.forbidden(ctx, 'dhcp4', found), /masked/) != null ], [ -1, true ], found);
+	}
+
+	// Stars that are only there for the looks
+	for (let row in [ '/* "password": "x" */\n/********* pools *********/', '// "password": "x"\n/********\n * pools\n ********/', '// the password: see\n// ******** pools' ])
+		equal(config.forbidden(ctx, 'dhcp4', `{ ${row}\n "a": 1 }`), null, row);
 });
 
 // Kea's lexer allows comments between a name and its colon, and escapes in
