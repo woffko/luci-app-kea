@@ -7,7 +7,7 @@
 // Needs Kea and the ucode "socket" module, so it runs on OpenWrt.
 
 import * as fs from 'fs';
-import { test, equal, ok, tmpdir, rm_rf, done } from '../lib.uc';
+import { test, equal, tmpdir, rm_rf, done } from '../lib.uc';
 import * as config from 'luci.kea.config';
 import * as pairing from 'luci.kea.pairing';
 import * as runtime from 'luci.kea.runtime';
@@ -83,10 +83,20 @@ for (let name in [ 'dhcp4', 'dhcp6' ]) {
 		'a subnet taken away': all => { all[subnets] = []; }
 	};
 
-	if (six)
+	changes['a timer of a subnet'] = (all, subnet) => { subnet['renew-timer'] = 500; };
+	changes['a time of a subnet'] = (all, subnet) => { subnet['valid-lifetime'] = 500; };
+	changes['two subnets with the same time'] = (all, subnet) => {
+		push(all[subnets], { id: 2, subnet: either('10.7.0.0/16', 'FD00:7:0::/64'), 'renew-timer': 500 });
+		subnet['renew-timer'] = 500;
+	};
+	changes['the ways to tell a client'] = all => { all['host-reservation-identifiers'] = either([ 'flex-id', 'hw-address' ], [ 'flex-id', 'duid' ]); };
+
+	if (six) {
 		changes['a delegated prefix'] = (all, subnet) => {
 			subnet['pd-pools'] = [ { prefix: 'FD00:2:0::', 'prefix-len': 48, 'delegated-len': 64 } ];
 		};
+		changes['what a relay may supply'] = all => { all['relay-supplied-options'] = [ '110', '24' ]; };
+	}
 
 	fs.writefile(file, sprintf('%J', made()));
 	system(`KEA_CONTROL_SOCKET_DIR=${root}/run KEA_PIDFILE_DIR=${root}/run KEA_LOCKFILE_DIR=${root}/run KEA_LOG_FILE_DIR=${root}/run ` +
@@ -97,24 +107,27 @@ for (let name in [ 'dhcp4', 'dhcp6' ]) {
 	for (let i = 0; i < 50 && answer('version-get').result !== 0; i++)
 		sleep(200);
 
-	test(`${binary} gives back what a change brought in a way that is known`, () => {
-		let had = pairing.plain_members(made(), '', {});
+	let load = (content, what) => {
+		fs.writefile(file, sprintf('%J', content));
+		equal(answer('config-reload').result, 0, what);
 
+		return answer('config-get').arguments;
+	};
+
+	test(`${binary} gives back what a change brought in a way that is known`, () => {
 		equal(answer('version-get').result, 0, fs.readfile(`${root}/${name}.log`));
 
+		let before = load(made(), 'the first');
+
 		for (let what, change in changes) {
-			let has = pairing.plain_members(made(change), '', {});
+			let runs = load(made(change), what);
 
-			fs.writefile(file, sprintf('%J', made(change)));
-			equal(answer('config-reload').result, 0, what);
+			equal(pairing.runs_another(made(), made(change), runs), false, `${what}, read`);
+			equal(pairing.runs_another(made(), made(change), before), true, `${what}, not read`);
 
-			let runs = pairing.plain_members(answer('config-get').arguments, '', {});
-			let brought = filter(keys(has), member => !(member in had));
-
-			if (length(brought))
-				equal(filter(brought, member => member in runs), brought, what);
-			else
-				ok(length(filter(keys(had), member => !(member in has) && !(member in runs))) > 0, what);
+			// And back
+			equal(pairing.runs_another(made(change), made(), load(made(), what)), false, `${what} taken back, read`);
+			equal(pairing.runs_another(made(change), made(), runs), true, `${what} taken back, not read`);
 		}
 	});
 

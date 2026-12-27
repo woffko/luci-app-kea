@@ -4196,7 +4196,7 @@ test('a configuration that Kea got without a file does not make a change look ap
 		[ { reservations: [ { duid: '0102030A' } ] }, { reservations: [ { duid: '01:02:03:0a', hostname: '' } ] }, true ],
 		[ { reservations: [ { duid: '0x0102030A' } ] }, { reservations: [ { duid: '01:02:03:0a', hostname: '' } ] }, true ],
 		[ { reservations: [ { 'client-id': "'My PC'" } ] }, { reservations: [ { 'client-id': '4D79205043', hostname: '' } ] }, true ],
-		[ { 'option-data': [ { code: 60, data: 'AB:1:EF' } ] }, { 'option-data': [ { code: 61, data: 'AB01EF' } ] }, true ],
+		[ { 'option-data': [ { code: 60, data: 'AB:1:EF' } ] }, { 'option-data': [ { code: 60, name: 'dhcp-class', data: 'AB01EF' } ] }, true ],
 		[ { subnet4: [ { 'client-class': 'guest' } ] }, { subnet4: [ { 'client-classes': [ 'guest' ], 'rebind-timer': 90 } ] }, true ],
 		[ { subnet4: [ { 'require-client-classes': [ 'pxe' ] } ] }, { subnet4: [ { 'evaluate-additional-classes': [ 'pxe' ], 'rebind-timer': 90 } ] }, true ],
 		[ { reservations: [ { prefixes: [ 'FD00:2:0::/64' ] } ] }, { reservations: [ { prefixes: [ 'fd00:2::/64' ], hostname: '' } ] }, true ]
@@ -4323,6 +4323,101 @@ test('but not when Kea was seen between, or nobody knows the time of the change'
 		now += 5;
 		rounds(one, two, 3);
 		equal([ one.memory.words.dhcp4.state, 'config-reload' in one.commands, lease_of(two) ], [ 'written', false, 100 ], what);
+	}
+});
+
+// Subnets often have the same values, and a program that gives Kea a configuration
+// may have a part of the change in it.
+test('what a change did is looked for in the place where it was made', () => {
+	let whole = (first, second, more) => ({ Dhcp4: { 'rebind-timer': 1800, subnet4: [
+		{ id: 1, subnet: '10.1.0.0/24', ...first }, { id: 2, subnet: '10.2.0.0/24', ...second } ], ...(more ?? {}) } });
+	let clients = (...numbers) => ({ reservations: map(numbers, number => ({ 'hw-address': '00:00:00:00:00:0' + number, 'ip-address': '10.1.0.' + number })) });
+	let option = (...values) => ({ 'option-data': map(values, value => ({ name: 'routers', ...value })) });
+	let net = (first, x) => ({ Dhcp4: { x: 6, 'shared-networks': [ { name: 'N', x, subnet4: [ { subnet: '10.1.0.0/24', ...first } ] } ] } });
+
+	for (let row in [
+		// What Kea had, the file, what Kea runs with, and whether that is another one
+		[ 'adds a value of the other subnet', whole({ x: 5 }, {}), whole({ x: 5 }, { x: 5 }), whole({ x: 5 }, { y: 9 }), true ],
+		[ 'and is read', whole({ x: 5 }, {}), whole({ x: 5 }, { x: 5 }), whole({ x: 5 }, { x: 5, y: 9 }), false ],
+		[ 'takes one away', whole({ x: 5 }, { x: 5 }), whole({ x: 5 }, {}), whole({ x: 5 }, { x: 5, y: 9 }), true ],
+		[ 'and is read', whole({ x: 5 }, { x: 5 }), whole({ x: 5 }, {}), whole({ x: 5 }, { y: 9 }), false ],
+		[ 'swaps two', whole({ x: 5 }, { x: 6 }), whole({ x: 6 }, { x: 5 }), whole({ x: 5 }, { x: 6 }), true ],
+		[ 'and is read', whole({ x: 5 }, { x: 6 }), whole({ x: 6 }, { x: 5 }), whole({ x: 6 }, { x: 5 }), false ],
+		[ 'two clients, and one of them came by itself', whole(clients(1), {}), whole(clients(1, 2, 3), {}), whole(clients(1, 2), {}), true ],
+		[ 'two taken away, and one of them by itself', whole(clients(1, 2, 3), {}), whole(clients(1), {}), whole(clients(1, 2), {}), true ],
+		[ 'and is read', whole(clients(1, 2, 3), {}), whole(clients(1), {}), whole(clients(1), {}), false ],
+		[ 'a client in the other subnet', whole(clients(1), {}), whole({}, clients(1)), whole(clients(1), { y: 9 }), true ],
+		[ 'one of three', whole({}, {}), whole({ x: 5 }, { x: 5 }, { z: 60 }), whole({ x: 5 }, { x: 5 }, { z: 3600 }), true ],
+		[ 'one text of two', whole(option({ data: '10.1.0.1' }), {}, { a: 'b' }), whole(option({ data: '10.1.0.2' }), {}, { a: 'c' }),
+			whole(option({ data: '10.1.0.1', code: 3 }), {}, { a: 'c' }), true ],
+		[ 'an option by its number', whole(option({ data: '10.1.0.1' }), {}), whole({ 'option-data': [ { code: 3, data: '10.1.0.2' } ] }, {}),
+			whole(option({ data: '10.1.0.2', code: 3 }), {}), false ],
+		// The subnets have what the server has.
+		[ 'a value the server has', whole({ 'rebind-timer': 1800 }, {}), whole({}, {}), whole({ 'rebind-timer': 1800 }, { 'rebind-timer': 1800 }), false ],
+		[ 'and one more', whole({ 'rebind-timer': 1800 }, {}), whole({ x: 1 }, {}), whole({ 'rebind-timer': 1800 }, { 'rebind-timer': 1800 }), true ],
+		[ 'that of the server', whole({}, {}), whole({}, {}, { 'rebind-timer': 60 }), whole({ 'rebind-timer': 60 }, { 'rebind-timer': 60 }, { 'rebind-timer': 60 }), false ],
+		// Of two around it the nearer one counts.
+		[ 'a value of further outside than another one', net({}, 5), net({ x: 6 }, 5), net({ x: 5 }, 5), true ],
+		[ 'that of the server, and Kea says it of the subnet', whole({ x: 6 }, {}, { x: 5 }), whole({}, { y: true }, { x: 5 }), whole({ x: 6 }, { x: 5, y: true }, { x: 5 }), true ],
+		[ 'and is read', whole({ x: 6 }, {}, { x: 5 }), whole({}, { y: true }, { x: 5 }), whole({ x: 5 }, { x: 5, y: true }, { x: 5 }), false ],
+		[ 'one that Kea has without it', whole({ x: 6 }, {}), whole({}, { y: true }), whole({ x: 6 }, { x: 6, y: true }, { x: 6 }), false ],
+		[ 'a timer, which Kea has not without it', whole({ 'renew-timer': 6 }, {}), whole({}, { y: true }), whole({ 'renew-timer': 6 }, { y: true }), true ],
+		[ 'a timer that Kea does not show', whole({}, {}), whole({ 'renew-timer': 6 }, { a: 'b', c: 'd', y: true }), whole({}, { a: 'b', c: 'd', y: true }), true ],
+		// What tells an object, taken away together with something that is there
+		[ 'a class taken away', whole({}, {}, { 'client-classes': [ { name: 'a' }, { name: 'b' } ] }), whole({ y: true }, {}, { 'client-classes': [ { name: 'a' } ] }),
+			whole({ y: true }, {}, { 'client-classes': [ { name: 'a' }, { name: 'b' } ] }), true ],
+		[ 'an option taken away', whole(option({ data: '10.1.0.1' }), {}), whole({ y: true }, {}), whole({ y: true, ...option({ data: '10.1.0.1', code: 3 }) }, {}), true ],
+		[ 'an option told by its number now', whole(option({ data: '10.1.0.1' }), {}), whole({ y: true, 'option-data': [ { code: 3, data: '10.1.0.1' } ] }, {}),
+			whole({ y: true, ...option({ data: '10.1.0.1', code: 3 }) }, {}), false ],
+		// A list is one value, in any order.
+		[ 'a list', whole({}, {}, { l: [ 'a', 'b' ] }), whole({}, {}, { l: [ 'a', 'b', 'c' ] }), whole({}, {}, { l: [ 'c', 'b', 'a' ] }), false ],
+		[ 'a list, and Kea has the one before', whole({}, {}, { l: [ 'a', 'b' ] }), whole({}, {}, { l: [ 'a' ] }), whole({}, {}, { l: [ 'b', 'a' ] }), true ],
+		[ 'a list that Kea adds one to', whole({}, {}), whole({}, {}, { 'relay-supplied-options': [ '110' ] }), whole({}, {}, { 'relay-supplied-options': [ '65', '110' ] }), false ],
+		[ 'and has not read', whole({}, {}), whole({}, {}, { 'relay-supplied-options': [ '110' ] }), whole({}, {}, { 'relay-supplied-options': [ '65' ] }), true ],
+		// What Kea writes in a way that is not known does not keep the rest from counting.
+		[ 'an unknown form', whole({}, {}), whole({}, {}, { a: 'Lan', b: 'x.y', c: 5 }), whole({}, {}, { a: 'lan.', b: 'x.y', c: 5 }), false ],
+		[ 'into a network', whole({}, {}), { Dhcp4: { 'rebind-timer': 1800, 'shared-networks': [ { name: 'N', subnet4: whole({}, {}).Dhcp4.subnet4 } ] } }, whole({}, {}), true ]
+	]) {
+		equal(pairing.runs_another(row[1], row[2], row[3]), row[4], row[0]);
+		equal(pairing.runs_another(row[1], row[2], row[2]), false, `${row[0]}: the file`);
+	}
+});
+
+test('a change in one of two subnets waits when Kea gets a configuration by another way', () => {
+	let file = (node, first, second) => jsonc.stringify({ Dhcp4: { ...jsonc.parse(kea_file(node, 150)).config.Dhcp4,
+		subnet4: [ { id: 1, subnet: '10.0.0.0/24', ...first }, { id: 2, subnet: '10.2.0.0/24', ...second } ] } });
+	let timer = { 'renew-timer': 900 };
+
+	for (let row in [ [ [ timer, {} ], [ timer, timer ] ], [ [ timer, timer ], [ timer, {} ] ], [ [ timer, {} ], [ {}, timer ] ] ]) {
+		let nodes = joined(), one = nodes[0], two = nodes[1];
+
+		edit(one, file(one, ...row[0]));
+		apply(one);
+		rounds(one, two, 3);
+
+		let before = fs.readfile(two.file);
+
+		equal([ one.memory.words.dhcp4.state, before ], [ 'runs', file(two, ...row[0]) ]);
+		now += 20;
+		save(one, file(one, ...row[1]));
+		now += 10;
+		step(one);
+		now += 10;
+
+		// As by "config-set", with another lifetime
+		one.loaded = now;
+		one.read_at = one.clock;
+		one.seen = replace(file(one, ...row[0]), '150', '260');
+
+		for (let i = 0; i < 4; i++, now += 5)
+			rounds(one, two, 1);
+
+		equal([ one.memory.words.dhcp4.state, fs.readfile(two.file) == before, fs.readfile(one.file) ],
+			[ 'written', true, file(one, ...row[1]) ], sprintf('%J', row));
+		now += 10;
+		one.read();
+		rounds(one, two, 3);
+		equal([ one.memory.words.dhcp4.state, fs.readfile(two.file) ], [ 'runs', file(two, ...row[1]) ], sprintf('%J', row));
 	}
 });
 

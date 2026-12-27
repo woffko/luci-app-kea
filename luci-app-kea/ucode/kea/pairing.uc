@@ -843,41 +843,222 @@ const NAMED_NOW = { 'client-class': 'client-classes', 'require-client-classes': 
 	'only-if-required': 'only-in-additional-list' };
 const IN_HEX = [ 'hw-address', 'duid', 'client-id', 'circuit-id', 'flex-id', 'data' ];
 
-// The members of a configuration with a plain value, as { "name=value": true },
-// wherever they are, in the way Kea 3.0.4 writes them (measured). To it a pool that
-// is a whole block is a prefix. IPv6 addresses have their short form, and what is
-// in hex has two digits for each byte, also what was text in quotes.
-export function plain_members(value, name, found) {
-	if (type(value) in [ 'object', 'array' ]) {
-		for (let key, item in (type(value) == 'object' ? value : { [name]: value }))
-			for (let one in (type(item) == 'array' ? item : [ item ]))
-				plain_members(one, key, found);
+// The member that tells an object of a list from the others, the first of these it
+// has. An option goes by its name and by its code: Kea knows both of each.
+const TOLD_BY = [ 'subnet', 'pool', 'prefix', 'hw-address', 'duid', 'client-id', 'circuit-id', 'flex-id', 'library', 'name', 'code' ];
+
+// A plain value in the way Kea 3.0.4 writes it (measured). To it a pool that is a
+// whole block is a prefix. IPv6 addresses have their short form, and what is in hex
+// has two digits for each byte, also what was text in quotes.
+function plain_value(name, value) {
+	if (type(value) != 'string')
+		return `${value}`;
+
+	let plain = replace(lc(value), /[ \t\r\n]+/g, '');
+
+	if (name == 'pool')
+		return net.range_text(plain) ?? plain;
+
+	if (name in IN_HEX) {
+		let quoted = match(value, /^[ \t]*'(.*)'[ \t]*$/);
+		let bytes = split(replace(plain, /^0x/, ''), /[:-]/);
+
+		if (quoted)
+			return hexenc(quoted[1]);
+
+		if (!length(filter(bytes, byte => !match(byte, /^[0-9a-f]+$/) || (length(byte) > 2 && length(bytes) > 1))))
+			return join('', map(bytes, byte => length(byte) == 1 ? '0' + byte : byte));
+	}
+
+	if (index(plain, ':') < 0)
+		return plain;
+
+	return join(',', map(split(plain, ','), one => join('/', map(split(one, '/'), part => net.ipv6_canonical(part) ?? part))));
+}
+
+// The members of a configuration with a plain value, as { "PLACE\nname=value": how
+// often }. The place is the objects of lists it is in, each by what tells it from
+// the others, with a tab behind it: the timer of one subnet is not that of another.
+// What has nothing to tell it by belongs to the object around it. Of an object that
+// "passed(its places, name of the list, object)" is true for, nothing is told.
+export function plain_members(value, name, found, places, passed) {
+	places ??= [ '' ];
+
+	if (type(value) == 'object') {
+		for (let key, item in value)
+			plain_members(item, key, found, places, passed);
+	}
+	else if (type(value) == 'array') {
+		let option = name in [ 'option-data', 'option-def' ];
+		let plain = filter(value, one => one != null && !(type(one) in [ 'object', 'array' ]));
+
+		// A list of plain values is one value. Its order is up to Kea, which adds
+		// the option of RFC 6440 to those that a relay may supply.
+		if (length(plain) && name == 'relay-supplied-options')
+			push(plain, 65);
+
+		if (length(plain))
+			plain_members(join(',', uniq(sort(map(plain, one => plain_value(name, one))))), name, found, places);
+
+		for (let one in value) {
+			if (!(type(one) in [ 'object', 'array' ]))
+				continue;
+
+			let own = type(one) == 'object' ? filter(TOLD_BY, key => type(one[key]) in [ 'string', 'int' ]) : [];
+			let inner = [];
+
+			for (let key in (option ? own : slice(own, 0, 1)))
+				push(inner, ...map(places, place => `${place}${option ? '\toption\t' : ''}${key}=${plain_value(key, one[key])}\t`));
+
+			if (!length(inner))
+				plain_members(one, name, found, places, passed);
+			else if (!passed || !passed(inner, name, one))
+				plain_members(one, name, found, inner, passed);
+		}
 	}
 	else if (value != null) {
-		let plain = replace(lc(`${value}`), /[ \t]+/g, '');
-		let quoted = match(`${value}`, /^[ \t]*'(.*)'[ \t]*$/);
+		for (let place in places) {
+			let member = `${place}\n${NAMED_NOW[name] ?? name}=${plain_value(name, value)}`;
 
-		if (name == 'pool')
-			plain = net.range_text(plain) ?? plain;
-		else if (name in IN_HEX && quoted)
-			plain = hexenc(quoted[1]);
-		else if (name in IN_HEX)
-			plain = join('', map(split(replace(plain, /^0x/, ''), ':'), byte => length(byte) == 1 ? '0' + byte : byte));
-		else
-			plain = join('/', map(split(plain, '/'), part => net.ipv6_canonical(part) ?? part));
-
-		found[(NAMED_NOW[name] ?? name) + '=' + plain] = true;
+			found[member] = (found[member] ?? 0) + 1;
+		}
 	}
 
 	return found;
 };
 
+// Kea shows these only where the configuration has them (measured)
+const TIMERS = [ 'renew-timer', 'rebind-timer' ];
+
+// A member as plain_members() tells it, in its parts, and what it is without its value
+function parts(member) {
+	let at = index(member, '\n');
+	let size = index(substr(member, at), '=');
+
+	return { place: substr(member, 0, at), name: substr(member, at + 1, size - 1), of: substr(member, 0, at + size),
+		value: substr(member, at + size + 1) };
+}
+
+// The values of members, as { "PLACE\nname": { value: true } }
+function values_of(members) {
+	let found = {};
+
+	for (let member in members) {
+		let part = parts(member);
+
+		(found[part.of] ??= {})[part.value] = true;
+	}
+
+	return found;
+}
+
+// The values that a member has in the nearest object around its own that has it, for
+// all that is inside, or null
+function further_outside(values, part) {
+	for (let place = part.place; place != ''; ) {
+		place = replace(place, /[^\t]*\t$/, '');
+
+		if (values[`${place}\n${part.name}`])
+			return values[`${place}\n${part.name}`];
+	}
+
+	return null;
+}
+
+// Whether a member is what its object is told by
+function tells(part) {
+	return part.name in TOLD_BY && index(part.place, `${part.name}=${part.value}\t`) >= 0;
+}
+
+// Whether what Kea runs with ("runs", its own answer) is neither the file nor made
+// from it. "ran" is the file it had before. All that the change of the file brought
+// or took away tells, but for what looks the same to Kea either way: a value that
+// the subnets have from the server, too.
+//
+// A value that was taken away is still there when nobody read the file, but also
+// when it is the one Kea has without it. It proves something where Kea has another
+// one further outside, which is the one it would have then.
+//
+// Kea writes some values in a way that is not known here, and turns "enable-queue"
+// off itself, so one that is missing proves nothing, unless
+//  - the value before the change is still in its place, or
+//  - it is a number, or yes or no, and Kea has another one, or
+//  - it is what an object is told by, a subnet or a client, or
+//  - it is half of them or more.
+export function runs_another(ran, file, runs) {
+	// There may be thousands of reservations. Those that did not change are of no
+	// interest, neither in the files nor in the answer.
+	let objects = config => {
+		let found = {};
+
+		plain_members(config, '', {}, null, (places, name, object) => {
+			if (name != 'option-data' && name != 'option-def')
+				found[`${places[0]}${name}${object}`] = true;
+
+			return name == 'reservations';
+		});
+
+		return found;
+	};
+	let of_ran = objects(ran), of_file = objects(file);
+	let had = plain_members(ran, '', {}, null, (places, name, object) => `${places[0]}${name}${object}` in of_file);
+	let has = plain_members(file, '', {}, null, (places, name, object) => `${places[0]}${name}${object}` in of_ran);
+	let values_had = values_of(had), values_has = values_of(has);
+	let as_outside = (values, member) => {
+		let part = parts(member);
+
+		return !(part.name in TOLD_BY) && further_outside(values, part)?.[part.value] == true;
+	};
+	let brought = filter(keys(has), member => has[member] > (had[member] ?? 0) &&
+		!as_outside(values_has, member) && !as_outside(values_had, member));
+	let taken = filter(keys(had), member => had[member] > (has[member] ?? 0) && !as_outside(values_has, member));
+	let near = {};
+
+	for (let member in [ ...brought, ...taken ]) {
+		let place = '';
+
+		for (let step in split(parts(member).place, '\t'))
+			near[place += step + '\t'] = true;
+	}
+
+	runs = plain_members(runs, '', {}, null, places => !length(filter(places, place => place in near)));
+
+	let missing = filter(brought, member => (runs[member] ?? 0) < has[member]);
+	let left = map(filter(taken, member => (runs[member] ?? 0) >= had[member]), parts);
+	let values = values_of(runs), still = {};
+
+	for (let part in left) {
+		let plain = match(part.value, /^(-?[0-9]+|true|false)$/) || match(part.place, /(^|\t)subnet=[^\t]*\t$/);
+		let outside = further_outside(values, part);
+
+		still[part.of] = true;
+
+		// A subnet, a client or a class. An option may only go by its other name now.
+		if (tells(part)) {
+			let around = match(part.place, /^(.*\t)?\toption\t[^\t]*\t$/);
+			let named = key => length(filter(keys(values[`${part.place}\n${key}`] ?? {}), value =>
+				`${around[1] ?? ''}\toption\t${key}=${value}\t\n${key}` in values_has));
+
+			if (!around || (!named('name') && !named('code')))
+				return true;
+		}
+		else if (plain && part.name != 'id' && (outside ? !outside[part.value] : part.name in TIMERS))
+			return true;
+	}
+
+	for (let part in map(missing, parts))
+		if (still[part.of] || tells(part) || part.name in TIMERS ||
+		    (values[part.of] && match(part.value, /^(-?[0-9]+|true|false)$/) && part.name != 'enable-queue'))
+			return true;
+
+	return length(brought) ? length(missing) * 2 >= length(brought) : length(taken) > 0 && length(left) == length(taken);
+};
+
 // Whether a daemon that goes on since before the last change of its file got
 // another configuration than that file. Kea takes one with "config-set" as well,
-// says the same of it as of a reload, and nobody applied the change then. That
-// is so when nothing of what the change brought is in what Kea runs with, or,
-// when it only took something away, that is still there. Without a copy of what
-// Kea had before, and without an answer, nobody can tell, and the change waits.
+// says the same of it as of a reload, and nobody applied the change then. Without
+// a copy of what Kea had before, and without an answer, nobody can tell, and the
+// change waits.
 function given_another(env, memory, name, here) {
 	let last = memory.reads[name];
 	let file = jsonc.parse(fs.readfile(config.path(env.ctx, name)) ?? '').config;
@@ -895,15 +1076,7 @@ function given_another(env, memory, name, here) {
 	if (type(runs) != 'object')
 		return true;
 
-	let had = plain_members(ran, '', {});
-	let has = plain_members(file, '', {});
-	let brought = filter(keys(has), member => !(member in had));
-	let taken = filter(keys(had), member => !(member in has));
-
-	runs = plain_members(runs, '', {});
-
-	last.given = { sig: here.sig, another: length(brought) ? !length(filter(brought, member => member in runs)) :
-		length(taken) > 0 && !length(filter(taken, member => !(member in runs))) };
+	last.given = { sig: here.sig, another: runs_another(ran, file, runs) };
 
 	return last.given.another;
 }
