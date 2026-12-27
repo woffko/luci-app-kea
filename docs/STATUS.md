@@ -1,6 +1,6 @@
 # Project Status
 
-Status date: 2026-12-26. Package version `0.17.4-r1`, alpha.
+Status date: 2026-12-27. Package version `0.17.4-r1`, alpha.
 
 This is a code-level inventory of what exists and what is missing. The work
 needed to close the gaps is ordered in [ROADMAP.md](ROADMAP.md). Packaging
@@ -263,8 +263,8 @@ the router and six browser tests. By hand on that machine:
   and not after "enable". The call of the application returned in 0.01
   seconds each time.
 
-`0.17.4-r1`, before its release, passed the 395 backend tests and nine
-browser tests on OpenWrt 25.12.6 under QEMU with Kea 3.0.4, and the 89 cases
+`0.17.4-r1`, before its release, passed the 406 backend tests and nine
+browser tests on OpenWrt 25.12.6 under QEMU with Kea 3.0.4, and the 95 cases
 of `test/run-pair-tests.sh` on two such machines with `ha-cluster` 2.0.0-r34
 and `owsync` 1.3.0-r9, in five parts on machines of their own. By hand:
 
@@ -784,7 +784,7 @@ Kea, on OpenWrt.
 | `test/browser/warnings.js` | Node.js + Playwright against a test target | The warnings for a file Kea does not start with on three pages, the question before a reload, the log file note and the Log Output field, the warning and the fields for the socket retries, what Overview and Services show for a daemon that does not listen and for a pair, and what the Services page says about dnsmasq. It answers the calls that would act on a service itself, and those for the state of a daemon |
 | `test/browser/import.js` | Node.js + Playwright against a test target that has the fixture static leases | The import page end to end for both protocols, including a second import |
 | `test/run-target-tests.sh` | A machine with Node.js and Playwright, against a test target; CI, against OpenWrt in QEMU | The on-target cases against the installed library and the nine browser tests in one run, with their fixtures loaded and removed |
-| `test/run-pair-tests.sh` | A machine with QEMU and the package files of `ha-cluster`; by hand | One configuration for a pair on two real systems (89 cases): start, edits on either node, an outdated page, a change not applied, a Kea that is slow to start, a clock that is set, a refusal, a Kea that does not come up, edits made apart, another port for high availability, a script that writes the file and reloads Kea, DHCPv4 and DHCPv6 together, a cluster stopped by hand, a node that was switched off, the application removed from a node |
+| `test/run-pair-tests.sh` | A machine with QEMU and the package files of `ha-cluster`; by hand | One configuration for a pair on two real systems (95 cases): start, edits on either node, an outdated page, a change not applied, a Kea that is slow to start, a clock that is set, a refusal, a Kea that does not come up, also with a change waiting, edits made apart, another port for high availability, a script that writes the file and reloads Kea, DHCPv4 and DHCPv6 together, a cluster stopped by hand, a node that was switched off, the application removed from a node |
 
 ## Known defects and limits
 

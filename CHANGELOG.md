@@ -25,6 +25,12 @@ A third round of the independent reviews, on 0.17.3.
   file, when Kea did not answer at that moment, or when its service was off
   on the other router. It could also count as applied after the clock of the
   router was set back, be it by a few seconds.
+- A node that goes back, because its server does not come up with a change of
+  the partner, went back to a change that was saved there and not applied, and
+  applied it. It now goes back to what Kea ran with. The change that was only
+  saved is in a backup, and the pages name it.
+- A node that went back could also bring an older change of its own to both
+  routers, over the later one of the partner.
 - A DHCPv6, DDNS or control agent service that was enabled or disabled on
   the Services page, and not started or stopped yet, was already started or
   stopped on the other router. It now waits for Save & Apply, and the pages
@@ -37,7 +43,8 @@ A third round of the independent reviews, on 0.17.3.
   when its quotes were missing and its name was written with escapes, or
   stood below a comment, or when a quote was missing elsewhere in the file.
   A comment with quotes in it, between a name and its value, could also make
-  them see a valid file wrongly, or one of its passwords. A long file with a
+  them see a valid file wrongly, or one of its passwords. The same goes for a
+  password in a line that is commented out. A long file with a
   value without quotes, or with a very long line, took very long to be shown.
 - A node whose address is in none of the peer URLs, as when the servers meet
   over a tunnel, could take its own earlier message for one of its partner.

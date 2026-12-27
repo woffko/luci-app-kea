@@ -70,6 +70,40 @@ landed.
   24 with the present one found none. Of 67 mutations in the code of
   this round 65 are caught. The others change no result: one makes the
   same search slower, and one a time limit nothing depends on.
+- The first reviewer looked once more, and again did not let it pass: four
+  findings, three of them in the fixes for the four before. A clock that was
+  set back on an idle pair kept every later change from another program "not
+  applied", since the sum of the steps was never taken away. What procd has
+  was taken from the note on a reload also when somebody else had Kea started
+  soon after it. A secret in a member that was commented out could show, and a
+  value behind the comment was hidden instead. The fourth one was older: a
+  node that went back put a change in place that was only saved, and its
+  reload applied it.
+- The reviewer's branch notes until when the sum counts, and takes what Kea
+  runs with from a backup with the same hash or from Kea's own answer. Some
+  steps of a few seconds still let a change through there that was only
+  saved, and Kea's answer has no passwords, so that a node with one waits.
+  Here the service keeps when the clock was set and orders both times by
+  that, and it keeps a copy of the file.
+- That the order is right was checked against histories with known times:
+  15,000 are in the tests, and another 700,000 were made with other numbers.
+  They showed two mistakes at the limits of a second that no other test had:
+  Kea says "0 seconds ago" also of a time less than a second in the future,
+  and two times cut to whole seconds differ by less than one, not by one and a
+  half. What nobody can know is left out there: a clock that was set while Kea
+  was starting, before the service first looked, and two steps within the two
+  seconds between two looks.
+- Going back had one more fault, found with the test for the first: a change
+  of the node itself that had lost against a later one of the partner passed
+  for a new one when its file was put back, and went to both routers. It is in
+  `0.17.3` as well.
+- The random walk now also makes sure that what was applied does not stay "not
+  applied", has scripts that start Kea or have it read a file some time after
+  a step of the clock, and puts files back with the time of that moment. 32
+  walks of 1200 steps, with more than 10,000 looks at a node with a change
+  that waits, showed neither. The first ones did, and that was the simulated
+  Kea: it never gave an age below zero, which the real one does after the
+  clock was set back.
 - With more virtual machines on the computer than it had time for, the tests
   on two machines failed at their first step, and none of it was a fault of
   the code. `vmstat` shows it as time taken by others.
