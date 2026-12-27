@@ -105,7 +105,7 @@ landed.
   "not applied". The other alarms were faults of the simulated Kea. It never
   gave an age below zero, which the real one does after the clock was set
   back, and a slow start made a process older that was already running. After
-  that, 96 walks of 1200 steps, with more than 30,000 looks at a node with a
+  that, 95 walks of 1200 steps, with more than 30,000 looks at a node with a
   change that waits, showed nothing.
 - With more virtual machines on the computer than it had time for, the tests
   on two machines failed at their first step, and none of it was a fault of
