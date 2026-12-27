@@ -683,8 +683,14 @@ function commented(content, comments) {
 		let closed = block && length(all) > 3 && substr(all, -2) == '*/' ? 2 : 0;
 		let text = substr(all, open, length(all) - open - closed);
 
+		// Stars in front of a line and at the end belong to the looks of the
+		// comment, but for those that stand for a secret, also right behind one or
+		// two such stars.
 		if (block)
-			text = replace(text, /(\n[ \t]*)\*([ \t])/g, '$1 $2');
+			text = replace(replace(text, /(^|\n[ \t]*)(\*+)/g, (all, lead, stars) =>
+				length(stars) in [ 8, 9, 10 ] ? lead + substr('  ', 0, length(stars) - 8) + MASK :
+				lead + replace(stars, /\*/g, ' ')), /([ \t])(\*+)$/, (all, lead, stars) =>
+				stars == MASK ? all : lead + replace(stars, /\*/g, ' '));
 
 		// Nothing in it goes on behind its end.
 		text = substr('  ', 0, open) + text + substr('\n ', 0, closed);
@@ -704,23 +710,38 @@ function commented(content, comments) {
 // A string, and what it is the name of
 const STRING = /"((\\.|[^"\\\r\n])*)"([ \t]*:[ \t]*("(\\.|[^"\\\r\n])*")?)?/g;
 
+// The strings between "from" and "to" that are neither the name of a member nor
+// its value, unless the member is a secret one
+function strings_in(content, from, to) {
+	return map(filter(places_of(substr(content, from, to - from), STRING), place => (place.found[3] ?? '') == ''),
+		place => ({ start: from + place.at, value: from + place.at, end: from + place.end, remark: true }));
+}
+
+// The end of the line that has "at" in it
+function line_end(content, at) {
+	let size = index(substr(content, at), '\n');
+
+	return size < 0 ? length(content) : at + size;
+}
+
 // The strings in the remarks on the member whose name ends in front of "at": in
-// front of its value and behind it in the same line, or alone in the next ones.
-// It may be what the value was before. A remark in words stays, nobody can tell
-// what is in it. "seen" is what was looked at already, and "noted" whether all of
-// the text is a remark.
-function remarked(content, at, seen, noted) {
+// front of its value and behind it in the same line. It may be what the value was
+// before. A remark in words stays, nobody can tell what is in it. "seen" is what
+// was looked at already. "behind" gets the place of the comment that is next to the
+// value or below it, for the lines there: see strings_below().
+function remarked(content, at, seen, behind) {
 	let found = [];
 	let colon = false;
 	let valued = false;
 	let lines = false;
 	let comma = false;
+	let last = -1;
 
 	while (true) {
 		let from = at;
 
 		at = skip_blanks(content, at);
-		lines = lines || (valued && index(substr(content, from, at - from), '\n') >= 0);
+		lines = lines || (comma && index(substr(content, from, at - from), '\n') >= 0);
 
 		let two = substr(content, at, 2);
 		let first = substr(two, 0, 1);
@@ -729,24 +750,23 @@ function remarked(content, at, seen, noted) {
 			let sign = first == '#' ? 1 : 2;
 			let size = index(substr(content, at + sign), two == '/*' ? '*/' : '\n');
 			let end = size < 0 ? length(content) : at + sign + size;
-			let remark = substr(content, at, end - at);
 
-			if (!valued && seen.at[at])
+			// One that follows another is in the same piece.
+			if (valued && behind && (last < 0 || skip_blanks(content, last) != at))
+				push(behind, at);
+
+			if (lines || (!valued && seen.at[at]))
 				break;
 
 			if (!valued)
 				seen.at[at] = true;
 
-			if (lines && !match(remark, /^(#|\/\/|\/\*)[ \t]*"[^"\r\n]*"[ \t]*,?[ \t]*$/))
-				break;
-
 			if (at >= seen.to)
-				for (let place in places_of(remark, STRING))
-					if (place.found[3] == null || place.found[3] == '')
-						push(found, { start: at + place.at, value: at + place.at, end: at + place.end, remark: true });
+				push(found, ...strings_in(content, at, end));
 
 			seen.to = max(seen.to, end);
 			at = end + (two == '/*' && size >= 0 ? 2 : 0);
+			last = valued ? at : -1;
 		}
 		else if (!valued && first in [ ':', '=' ]) {
 			colon = true;
@@ -759,14 +779,10 @@ function remarked(content, at, seen, noted) {
 		else if (first == '"') {
 			let end = string_end(content, at);
 
-			if (!end || is_name(content, end) || (valued && !noted))
+			if (!end || is_name(content, end) || valued)
 				break;
 
-			if (valued)
-				push(found, { start: at, value: at, end, remark: true });
-
 			valued = true;
-			comma = false;
 			at = end;
 		}
 		else {
@@ -778,6 +794,25 @@ function remarked(content, at, seen, noted) {
 			valued = true;
 			at += length(plain[0]);
 		}
+	}
+
+	return found;
+}
+
+// The strings in a comment from "at" on, line by line, as far as they may be
+// about the secret member in front of it: up to a line that begins with a member
+// or with a bracket.
+function strings_below(text, at) {
+	let found = [];
+
+	while (at < length(text)) {
+		let end = line_end(text, at);
+
+		if (match(substr(text, at, min(end - at, 400)), /^[ \t,]*([][{}]|"(\\.|[^"\\\r\n])*"[ \t]*:)/))
+			break;
+
+		push(found, ...strings_in(text, at, end));
+		at = end + 1;
 	}
 
 	return found;
@@ -845,11 +880,268 @@ function loose_value(content, at, known, broken, colonless) {
 const SECRET_WORD = /password|secret/ig;
 const ESCAPED_WORD = /(p|\\u00[57]0)(a|\\u00[46]1)(s|\\u00[57]3)(s|\\u00[57]3)(w|\\u00[57]7)(o|\\u00[46]f)(r|\\u00[57]2)(d|\\u00[46]4)|(s|\\u00[57]3)(e|\\u00[46]5)(c|\\u00[46]3)(r|\\u00[57]2)(e|\\u00[46]5)(t|\\u00[57]4)/ig;
 
+// A member in a comment that is written out as one is: from behind its name, a
+// colon and one value, with the end of the line, of the member or a remark next
+const PLAIN_VALUE = /^([ \t]*[:=][ \t]*)("(\\.|[^"\\\r\n])*"|\*{8}|[^] \t\r\n,{}["'\/#:*]+)[ \t\r]*([],}\n]|\/\/|#|\/\*|$)/;
+const PLAIN_LIMIT = 4000;
+
+// The same outside of comments, where a value without quotes may have blanks in it
+const PLAIN_WORDS = /^([ \t]*[:=][ \t]*)([^] \t\r\n,{}["'\/#:*]([^],{}["\/#:\r\n]*[^] \t\r\n,{}["\/#:])?)[ \t\r]*([],}\n]|$)/;
+
+// The name of a member at the beginning of a line, behind the signs that may be there
+const FIRST_MEMBER = /^[] \t,{}[]*"((\\.|[^"\\\r\n])*)"[ \t]*:/;
+
+// A colon with nothing in front of it but comments and their signs, in whatever way
+// one reads those
+const FIRST_COLON = /^[ \t\r*\/#]*([^*]*\*+\/[ \t\r*\/#]*)*[:=]/;
+
+// Whether a value or the colon in front of it is at that place of a comment
+function value_at(text, at) {
+	return ord(text, at) in [ 34, 39, 58, 61 ] || substr(text, at, 8) == MASK;
+}
+
+// The place behind all from "at" on that may stand in front of a colon or a value
+// in a comment: blanks, comments, and the signs of some that are none
+function skip_signs(text, at, known) {
+	while (true) {
+		let next = skip_comments(text, at, known);
+
+		if (!(ord(text, next) in [ 42, 47 ]) || value_at(text, next))
+			return next;
+
+		at = next + 1;
+	}
+}
+
+// The place of a colon that comes first in the line from "at" on, or -1
+function first_colon(line, at) {
+	let found = match(line, FIRST_COLON);
+
+	return found ? at + length(found[0]) - 1 : -1;
+}
+
+// What to go by in a piece of commented text: the lines that begin with a colon,
+// whatever comments are in front of it, and those that begin with the name of a
+// member that is no secret, as lists of places
+function landmarks(piece, known) {
+	let marks = { colons: [], members: [] };
+	let at = 0;
+
+	while (at <= length(piece.text)) {
+		let end = line_end(piece.text, at);
+		let line = substr(piece.text, at, min(end - at, 400));
+		let colon = first_colon(line, at);
+		let name = match(line, FIRST_MEMBER)?.[1];
+
+		if (colon < 0)
+			colon = skip_signs(piece.text, at, known);
+
+		if (ord(piece.text, colon) in [ 58, 61 ] && colon != marks.colons[-1])
+			push(marks.colons, colon);
+
+		if (name != null && !secret_member(decoded(name)))
+			push(marks.members, at);
+
+		at = end + 1;
+	}
+
+	return marks;
+}
+
+// How far the value of a secret member may go in a commented piece that is not
+// written out plainly, with the name ending in front of "at": the place where all
+// is hidden to, or 0 when the name is only mentioned. That is up to the first line
+// that begins with another member and has a value in front of it. Comments in
+// comments may hold anything: what may be read in two ways counts as the secret.
+function hidden_to(piece, at, known) {
+	let text = piece.text;
+
+	piece.marks ??= landmarks(piece, known);
+
+	let colons = piece.marks.colons, members = piece.marks.members;
+
+	while (length(colons) && colons[0] < at)
+		shift(colons);
+
+	while (length(members) && members[0] < at)
+		shift(members);
+
+	let value = at + length(match(substr(text, at, PLAIN_LIMIT), /^[ \t\r\n\/#]*/)[0]);
+
+	if (!value_at(text, value))
+		value = first_colon(substr(text, at, min(line_end(text, at) - at, 400)), at);
+
+	if (value < 0)
+		value = skip_signs(text, at, known);
+
+	if (!value_at(text, value)) {
+		if (!length(colons) || (length(members) && members[0] < colons[0]))
+			return 0;
+
+		value = colons[0];
+	}
+
+	if (ord(text, value) in [ 58, 61 ])
+		value = skip_comments(text, value + 1, known);
+
+	let closed = at;
+	let named = ord(text, value) == 34 && is_name(text, string_end(text, value));
+
+	for (let member in members) {
+		// The next member is no value, not even of one that has none.
+		if (member <= value && !(named && line_end(text, member) > value))
+			continue;
+
+		// A comment in it that goes on over that line holds that member.
+		while (closed < member) {
+			let open = index(substr(text, closed, member - closed), '/*');
+
+			if (open < 0)
+				break;
+
+			let size = index(substr(text, closed + open + 2), '*/');
+
+			if (size < 0)
+				return length(text);
+
+			closed += open + size + 4;
+		}
+
+		if (closed <= member)
+			return member;
+	}
+
+	return length(text);
+}
+
+// The places of what is secret in a piece of commented text: the values, what may
+// be one, and the remarks on them. "remark" is as replace_loose() passes it on.
+function secrets_in(piece, word) {
+	let text = piece.text;
+	let found = [];
+	let hidden = [];
+	let known = {};
+	let seen = { to: 0, at: {} };
+
+	for (let name in places_of(text, word)) {
+		let behind = substr(text, name.end, 100);
+
+		if (match(behind, /^[A-Za-z0-9._-]/))
+			continue;
+
+		let at = name.end + length(match(behind, /^[\\"']*/)[0]);
+
+		// This is no member of a configuration, or its name has lost a quote.
+		if (at == name.end && !match(substr(text, max(0, at - 100), min(at, 100)), /(^|[^\\A-Za-z0-9._-])"[A-Za-z0-9._\\-]*$/)) {
+			let value = loose_value(text, at, known, true, false);
+			let alone = value ? substr(text, value.value, value.end - value.value) : '';
+
+			// A remark stays in front of a value in quotes.
+			if (value && match(alone, /^"(\\.|[^"\\])*"$/))
+				value.start = value.value;
+
+			if (value && !match(alone, NO_STRING))
+				push(found, { ...value, remark: true });
+
+			push(found, ...remarked(text, at, seen));
+			continue;
+		}
+
+		let ahead = substr(text, at, PLAIN_LIMIT);
+		let plain = match(ahead, PLAIN_VALUE) ?? (piece.live ? match(ahead, PLAIN_WORDS) : null);
+
+		if (plain && (length(plain[0]) < PLAIN_LIMIT || at + PLAIN_LIMIT >= length(text))) {
+			let start = at + length(plain[1]);
+			let end = start + length(plain[2]);
+
+			if (!match(plain[2], NO_STRING))
+				push(found, { start, value: start, end });
+
+			// Nothing but a remark in the rest of its line
+			if (match(substr(text, end, 100), /^[ \t\r,]*([\n#]|\/\/|\/\*|$)/)) {
+				let below = line_end(text, end);
+
+				push(found, ...strings_in(text, end, below), ...strings_below(text, below + 1));
+			}
+
+			continue;
+		}
+
+		let to = hidden_to(piece, at, known);
+
+		if (!to)
+			continue;
+
+		let from = at + length(match(substr(text, at, 100), /^[ \t]*[:=]?/)[0]);
+
+		if (length(hidden) && hidden[-1].to >= from)
+			hidden[-1].to = max(hidden[-1].to, to);
+		else
+			push(hidden, { from, to });
+	}
+
+	for (let part in hidden) {
+		// Kea quotes the value. That is one of the strings, and nobody knows which
+		// of them, or what is there without quotes, surely so when there is none.
+		// One or two characters are in every message, and so are addresses.
+		let strings = strings_in(text, part.from, part.to);
+
+		for (let place in strings) {
+			let alone = substr(text, place.start, place.end - place.start);
+
+			push(found, { ...place, remark: length(alone) < 5 || match(alone, /:\/\/|^"[0-9]+[.:][0-9.:\/ -]*"$/) ? true :
+				piece.live ? 'words' : false });
+		}
+
+		for (let at = part.from; at < part.to; ) {
+			let end = min(line_end(text, at), part.to);
+			let start = at + length(match(substr(text, at, min(end - at, 400)), /^[ \t\r]*([:=][ \t\r]*)?/)[0]);
+			let line = end + 1;
+
+			while (end > start && ord(text, end - 1) in (piece.live ? [ 32, 9, 13, 44, 93, 125 ] : [ 32, 9, 13, 44 ]))
+				end--;
+
+			if (start < end && match(substr(text, start, end - start), /[^] \t,{}[]/))
+				push(found, { start, value: start, end, remark: piece.live || length(strings) ? 'words' : false });
+
+			at = line;
+		}
+	}
+
+	return found;
+}
+
+// The places in the file of those in a piece of its comments. Each part is in one
+// comment, with the signs of the comments left alone.
+function in_comments(content, piece, places) {
+	let found = [];
+	let next = 0;
+
+	for (let place in sort(places, (a, b) => a.start - b.start)) {
+		while (piece.parts[next] && piece.parts[next][1] <= piece.start + place.start)
+			next++;
+
+		for (let i = next; i < length(piece.parts) && piece.parts[i][0] < piece.start + place.end; i++) {
+			let start = skip_blanks(content, max(piece.parts[i][0], piece.start + place.start));
+			let end = min(piece.parts[i][1], piece.start + place.end);
+
+			while (end > start && ord(content, end - 1) in [ 32, 9, 10, 13 ])
+				end--;
+
+			if (start < end)
+				push(found, { start, value: start, end, remark: place.remark });
+		}
+	}
+
+	return found;
+}
+
 // The text with what "change" makes of the value of each secret member that
 // secret_values() does not find, because somebody forgot to quote it, or a
 // quote is missing or too many elsewhere, or because it is in a comment.
 // "change" gets the value, with the comments in front of one that has no quotes,
-// the value alone, and whether it is no more than a remark.
+// the value alone, and what it is when nobody can tell: a remark (true), a line in
+// which some word may be the value ("words"), or the value (false).
 //
 // Every piece between two quotes is taken for a name. When the text is no JSON
 // at all, nobody can tell what is in quotes, and every word with a colon or a
@@ -862,6 +1154,7 @@ function replace_loose(content, change) {
 	let next = 0;
 	let known = {};
 	let seen = { to: 0, at: {} };
+	let behind = [];
 	let found = [];
 	let parts = split(content, '"');
 	let at = length(parts[0]);
@@ -887,66 +1180,49 @@ function replace_loose(content, change) {
 		push(found, loose_value(content, at + 1, known, broken, broken));
 
 		if (ord(content, skip_comments(content, at + 1, known)) == 58)
-			push(found, ...remarked(content, at + 1, seen, false));
+			push(found, ...remarked(content, at + 1, seen, behind));
 	}
 
-	for (let place in broken ? words : [])
-		if (!match(substr(content, place.end, 1), /[A-Za-z0-9._-]/))
-			push(found, loose_value(content, place.end + length(match(substr(content, place.end, 100), /^[",]*/)[0]), known, broken,
-				ord(content, place.end) == 34));
+	for (let place in broken ? words : []) {
+		if (match(substr(content, place.end, 1), /[A-Za-z0-9._-]/))
+			continue;
 
-	let pieces = comments ? commented(content, comments) : [];
+		let quoted = ord(content, place.end) == 34;
+		let from = place.end + length(match(substr(content, place.end, 100), /^[",]*/)[0]);
+		let next = quoted ? skip_comments(content, from, known) : from;
+
+		// A comma in place of the colon
+		if (quoted && ord(content, next) == 44)
+			from = next + length(match(substr(content, next, 100), /^[", \t\r\n]*/)[0]);
+
+		push(found, loose_value(content, from, known, broken, quoted));
+	}
+
+	// Nobody can tell what is what in a broken text either.
+	if (broken && comments) {
+		let whole = { start: 0, text: content, parts: [ [ 0, length(content) ] ], live: true };
+
+		push(found, ...in_comments(content, whole, secrets_in(whole, word)));
+	}
+
+	let lists = comments ? [ commented(content, comments) ] : [];
 
 	if (broken && comments)
-		push(pieces, ...commented(content, comments_like(content)));
+		push(lists, commented(content, comments_like(content)));
 
-	for (let piece in pieces) {
+	for (let pieces in lists) {
 		let next = 0;
-		let done = 0;
 
-		known = {};
-		seen = { to: 0, at: {} };
-
-		for (let name in places_of(piece.text, word)) {
-			let behind = substr(piece.text, name.end, 100);
-
-			if (match(behind, /^[A-Za-z0-9._-]/))
-				continue;
-
-			let end = name.end + length(match(behind, /^[\\"']*/)[0]);
-			let value = loose_value(piece.text, end, known, true, ord(piece.text, skip_comments(piece.text, end, known)) == 34);
-			let alone = value ? substr(piece.text, value.value, value.end - value.value) : '';
-
-			if (match(alone, NO_STRING) || value?.end <= done)
-				value = null;
-
-			// A remark stays in front of a value in quotes.
-			if (value && match(alone, /^"(\\.|[^"\\])*"$/))
-				value.start = value.value;
-
-			// Without quotes around the name this is no member of a configuration.
-			if (value) {
-				value.start = max(value.start, done);
-				value.value = max(value.value, done);
-				value.remark = ord(behind) != 34;
-				done = value.remark ? done : value.end;
-			}
-
-			while (piece.parts[next][1] <= piece.start + name.at)
+		for (let at in behind) {
+			while (pieces[next] && pieces[next].start + length(pieces[next].text) <= at)
 				next++;
 
-			for (let place in [ value, ...remarked(piece.text, end, seen, true) ])
-				for (let i = next; place && i < length(piece.parts) && piece.parts[i][0] < piece.start + place.end; i++) {
-					let from = skip_blanks(content, max(piece.parts[i][0], piece.start + place.start));
-					let to = min(piece.parts[i][1], piece.start + place.end);
-
-					while (to > from && ord(content, to - 1) in [ 32, 9, 10, 13 ])
-						to--;
-
-					if (from < to)
-						push(found, { start: from, value: from, end: to, remark: place.remark });
-				}
+			if (pieces[next] && pieces[next].start <= at)
+				push(found, ...in_comments(content, pieces[next], strings_below(pieces[next].text, at - pieces[next].start)));
 		}
+
+		for (let piece in pieces)
+			push(found, ...in_comments(content, piece, secrets_in(piece, word)));
 	}
 
 	let out = [];
@@ -1133,23 +1409,33 @@ function secret_texts(content) {
 		push(found, match(substr(content, token.start + 1, 200), /^[^" \t\r\n,{}]*/)[0]);
 	}
 
+	// Whether a word can hardly be one of a language, or of what Kea says of itself
+	let made_up = word => match(word, /[0-9]|.[A-Z]/) && !match(word, /:\/\/|^[0-9.]{1,5}$/);
+
 	replace_loose(content, (all, value, remark) => {
 		// Kea does not quote what somebody noted.
-		if (remark)
+		if (remark === true)
 			return all;
 
-		value = unquoted(value);
-		push(found, trim(value));
+		let quoted = substr(value, 0, 1) == '"';
+
+		value = trim(unquoted(value));
+
+		if (!remark || made_up(value) || (quoted && length(value) > 2 && index(value, '://') < 0))
+			push(found, value);
 
 		// It may be more than the value, or begin before it: so each word of
 		// it, too. A short one may be any word of the text to hide it in.
-		let words = filter(split(replace(value, /[ \t](\/\/|#).*$/, ''), /[ \t",:={}]+/), word => word != '');
+		let words = remark == null ? replace(value, /[ \t](\/\/|#).*$/, '') :
+			remark ? replace(value, /[A-Za-z]+:\/\/[^ \t"]*/g, ' ') : value;
+
+		words = filter(split(words, /[ \t",:={}]+/), word => word != '');
 
 		for (let i, word in words) {
 			let plain = match(word, /[A-Za-z0-9_.-]+/)?.[0];
 
 			if (plain != null && (!i || length(plain) > 3) && !secret_member(plain) &&
-			    !match(plain, /^(null|true|false|https?)$/))
+			    (!remark || made_up(plain)) && !match(plain, /^(null|true|false|https?)$/))
 				push(found, word, plain);
 		}
 

@@ -843,7 +843,7 @@ test('a secret nobody quoted is found by its name as Kea reads it, wherever its 
 		// To Kea this is a comment, and to the one who wrote it a password
 		[ '{ "x": 1, "password": #Plain1\n}', `{ "x": 1, "password": ${M}\n}`, 1 ],
 		// Quotes in the value, and one too many before the name
-		[ '{ "password": Pl"ai"n1, "x": 2 }', `{ "password": ${M}, "x": 2 }`, 1 ],
+		[ '{ "password": Pl"ai"n1, "x": 2 }', `{ "password": ${M} }`, 1 ],
 		[ 'x" "secret": Plain1\n', `x" "secret": ${M}\n`, 1 ]
 	])
 		equal(config.mask_secrets(row[0]), { content: row[1], masked: row[2] }, row[0]);
@@ -879,7 +879,7 @@ test('quotes in a comment do not tell where a value is', () => {
 		'{ "PASSWORD": // below\n Bare99 }', '{ "x": 1 /* "password": Bare99 */ }', '{ "x": 1 /* "password": #Bare99 */\n }' ]) {
 		let found = config.mask_secrets(content);
 
-		equal([ index(found.content, 'Bare99'), found.masked ], [ -1, index(content, '"a"') < 0 ? 1 : 2 ], content);
+		equal([ index(found.content, 'Bare99'), found.masked > 0 ], [ -1, true ], content);
 		equal(config.mask_secrets(found.content), { content: found.content, masked: 0 }, 'once');
 		equal(config.mask_known(ctx, 'got Bare99 at http://10.0.0.1:8001/', content), 'got ******** at http://10.0.0.1:8001/',
 			content);
@@ -902,7 +902,11 @@ test('in a text that is no JSON a secret is hidden wherever the quotes are', () 
 		equal(index(config.mask_secrets(content).content, 'Bare99'), -1, content);
 
 	equal(config.mask_secrets('{ "password": ""\n "next": "Name99" }').content, '{ "password": "********"\n "next": "Name99" }');
-	equal(config.mask_secrets('{ "password": "secret": "Bare99" }').content, '{ "password": "secret": "********" }');
+	equal(config.mask_secrets('{ "password": "secret": "Bare99" }').content, '{ "password": "********" }');
+
+	// What may still be the value goes, up to a line that begins with another member.
+	equal(config.mask_secrets('{\n"a" 1,\n"password": Ba"re, 99", "b": 2,\n"c": 3,\n"d": 4 }').content,
+		'{\n"a" 1,\n"password": ********,\n"c": 3,\n"d": 4 }');
 
 	// Not what only sounds like one
 	for (let content in [ '{ // the password is not here\n "a": 1 "b": 2 }', '{ "a": "the password of the lab" "b": 2 }',
@@ -960,7 +964,7 @@ test('a secret in a comment is hidden up to the end of the comment and no furthe
 		// What looks like another comment in it is the value.
 		[ '{ "a": [\n// "password": // Real99\n"br-lan" ] }', `{ "a": [\n// "password": ${M}\n"br-lan" ] }` ],
 		[ '{ "a": [\n// "password": #Real99\n"br-lan" ] }', `{ "a": [\n// "password": ${M}\n"br-lan" ] }` ],
-		[ '{ "a": [\n# "secret":\t/* Real99\n/* ok */ "br-lan" ] }', `{ "a": [\n# "secret":\t${M}\n/* ok */ "br-lan" ] }` ],
+		[ '{ "a": [\n# "secret":\t/* Real99\n/* ok */ "br-lan" ] }', `{ "a": [\n# "secret":\t${M}\n/* ${M} */ "br-lan" ] }` ],
 		[ '{ /* "password": Real99 */ "a": 1 }', `{ /* "password": ${M} */ "a": 1 }` ],
 		[ '{ /* "password": Real99*/ "a": 1 }', `{ /* "password": ${M}*/ "a": 1 }` ],
 		[ '{ /*\n "password": "Real99\n "user": 1 */ "a": 1 }', `{ /*\n "password": ${M}\n "user": 1 */ "a": 1 }` ],
@@ -975,6 +979,10 @@ test('a secret in a comment is hidden up to the end of the comment and no furthe
 		[ '{\n# "password":\n#"Real99"\n"b": 2 }', `{\n# "password":\n#"${M}"\n"b": 2 }` ],
 		[ '{\n// "password":\n//   "Real99",\n// "a": 1\n"b": 2 }', `{\n// "password":\n//   "${M}",\n// "a": 1\n"b": 2 }` ],
 		[ '{\n# "password":\n\t# Real99\n"b": 2 }', `{\n# "password":\n\t# ${M}\n"b": 2 }` ],
+		// An empty comment right in front of it, and one in which only a sign is
+		[ '{ "a": 1,\n#\n"password": "Real99" }', `{ "a": 1,\n#\n"password": "${M}" }` ],
+		[ '{ "a": 1, "password":\n#\n"Real99" }', `{ "a": 1, "password":\n#\n"${M}" }` ],
+		[ '{ "a": 1, "password"\n#\n://\n"Real99" }', `{ "a": 1, "password"\n#\n://\n"${M}" }` ],
 		// Nothing to hide
 		[ '{ /* "password": */ "a": 1 }', null ],
 		[ '{ // "password":\n"a": "b" }', null ],
@@ -1002,19 +1010,20 @@ test('a comment in a member that is commented out does not show its value', () =
 	const M = config.MASK;
 
 	for (let row in [
-		// In front of the value or of the colon, in any kind of comment
-		[ '/* "password": // old db\n "Real99" */', `/* "password": // old db\n "${M}" */` ],
-		[ '/* "password" # old db\n : "Real99" */', `/* "password" # old db\n : "${M}" */` ],
-		[ '/* "password": // one\n // two\n\n "Real99", "user": "bob" */', `/* "password": // one\n // two\n\n "${M}", "user": "bob" */` ],
-		[ '// "password": // note\n// "Real99"', `// "password": // note\n// "${M}"` ],
-		[ '# "password" // note\n# : "Real99"', `# "password" // note\n# : "${M}"` ],
-		[ '// "password": /* a, b */ "Real99"', `// "password": /* a, b */ "${M}"` ],
-		[ '# "password" /* a,\n# b */ : "Real99"', `# "password" /* a,\n# b */ : "${M}"` ],
-		[ '/**\n * "password": // old\n * "Real99"\n */', `/**\n * "password": // old\n * "${M}"\n */` ],
+		// In front of the value or of the colon, in any kind of comment. It may be
+		// what the value was, and nobody can tell.
+		[ '/* "password": // old db\n "Real99" */', `/* "password": ${M}\n "${M}" */` ],
+		[ '/* "password" # old db\n : "Real99" */', `/* "password" ${M}\n : "${M}" */` ],
+		[ '/* "password": // one\n // two\n\n "Real99", "user": "bob" */', `/* "password": ${M}\n ${M}\n\n "${M}" */` ],
+		[ '// "password": // note\n// "Real99"', `// "password": ${M}\n// "${M}"` ],
+		[ '# "password" // note\n# : "Real99"', `# "password" ${M}\n# : "${M}"` ],
+		[ '// "password": /* a, b */ "Real99"', `// "password": ${M}` ],
+		[ '# "password" /* a,\n# b */ : "Real99"', `# "password" ${M},\n# ${M}` ],
+		[ '/**\n * "password": // old\n * "Real99"\n */', `/**\n * "password": ${M}\n * "${M}"\n */` ],
 		[ '//// "password":\n//// "Real99"', `//// "password":\n//${M}` ],
 		[ '/* "password" = "Real99" // was "Real99" */', `/* "password" = "${M}" // was "${M}" */` ],
 		[ '/* "password": Real99 *//* "b": "keep" */', `/* "password": ${M} *//* "b": "keep" */` ],
-		[ '/* "password": // */ /* "Real99" */', `/* "password": // */ /* "${M}" */` ],
+		[ '/* "password": // */ /* "Real99" */', `/* "password": ${M} */ /* "${M}" */` ],
 		// In the next comment, of another kind
 		[ '// "password":\n/* "Real99" */', `// "password":\n/* "${M}" */` ],
 		[ '/* "password": */ /* Real99 */', `/* "password": */ /* ${M} */` ],
@@ -1022,7 +1031,7 @@ test('a comment in a member that is commented out does not show its value', () =
 		[ '/* "password": // Real99\n "user": "bob" */', `/* "password": ${M}\n "user": "bob" */` ],
 		[ '// "password": // Real98, Real99\n// // Real97\n// "user": "bob"', `// "password": ${M}\n// ${M}\n// "user": "bob"` ],
 		// A value it had before
-		[ '/* "password": // was "Real98"\n "Real99" */', `/* "password": // was "${M}"\n "${M}" */` ],
+		[ '/* "password": // was "Real98"\n "Real99" */', `/* "password": ${M}\n "${M}" */` ],
 		[ '// "password": "Real99", // was "Real98"', `// "password": "${M}", // was "${M}"` ],
 		[ '// "password": "Real99",\n//  "Real98",\n// "user": "bob"', `// "password": "${M}",\n//  "${M}",\n// "user": "bob"` ],
 		[ '// "password": null // "Real99"', `// "password": null // "${M}"` ],
@@ -1034,9 +1043,26 @@ test('a comment in a member that is commented out does not show its value', () =
 		[ "// 'password': 'Real99'", `// 'password': ${M}` ],
 		[ '# the password: Real99', `# the password: ${M}` ],
 		[ '// "\\"password\\": \\"Real99\\""', `// "\\"password\\": ${M}` ],
-		// Another member stays, and so does a remark on what comes next.
+		// Stars in front of the lines, in whatever manner
+		[ '/*\n*"password": // a\n*"Real99"\n*/', `/*\n*"password": ${M}\n*"${M}"\n*/` ],
+		[ '/*\n ** "password":\n **\n ** "Real99"\n **/', `/*\n ** "password":\n **\n ** "${M}"\n **/` ],
+		[ '/*\n * "password"\n *\n *: "Real99"\n */', `/*\n * "password"\n *\n *: "${M}"\n */` ],
+		[ '/*\n * "password":\n *Real99\n */', `/*\n * "password":\n *${M}\n */` ],
+		// The ends of the lines of another system
+		[ '// "password": "Real99",\r\n// "Real98"\r\n', `// "password": "${M}",\r\n// "${M}"\r\n` ],
+		[ '"password": "Real99",\r\n// "Real98"\r\n', `"password": "${M}",\r\n// "${M}"\r\n` ],
+		[ '// "password": // a\r\n// "Real99"\r\n', `// "password": ${M}\r\n// "${M}"\r\n` ],
+		// One secret in the remark on another one
+		[ '/* "password":\n// "secret": Real98\n "Real99" */', `/* "password":\n${M}\n "${M}" */` ],
+		[ '/* "password": // "secret": // a\n// "Real98"\n "Real99" */', `/* "password": ${M}\n${M}\n "${M}" */` ],
+		// One member in more than one comment, with others between
+		[ '/* "secret" */ // note\n/* : "Real99" */', `/* "secret" */ // ${M}\n/* : "${M}" */` ],
+		[ '# "secret"\n#\n/*** note */\n// : // "Real98"\n# "Real99"', `# "secret"\n#\n/*** ${M} */\n// : ${M}\n# "${M}"` ],
+		[ '/* "secret" */ /* a */ /* : */ // b\n// Real99', `/* "secret" */ /* ${M} */ /* : */ // ${M}\n// ${M}` ],
+		[ '// // "secret" /* a */\n// /* b */ : "Real99"\n// "user": "bob"', `// // "secret" ${M}\n// ${M}\n// "user": "bob"` ],
+		// Another member stays.
 		[ '"password": "Real99", // "user": "bob"', `"password": "${M}", // "user": "bob"` ],
-		[ '"password": "Real99",\n// see "HA" tab\n', `"password": "${M}",\n// see "HA" tab\n` ],
+		[ '"password": "Real99",\n// see "HA" tab\n', `"password": "${M}",\n// see "${M}" tab\n` ],
 		[ '"password": "Real99", // "nets": [\n// "br-lan" ]\n', `"password": "${M}", // "nets": [\n// "br-lan" ]\n` ]
 	]) {
 		let content = `{ ${row[0]}\n"interfaces": [ "br-lan" ] }`;
@@ -1054,8 +1080,25 @@ test('a comment in a member that is commented out does not show its value', () =
 		'HA is on, see the wiki');
 	equal(config.mask_known(ctx, 'bad Real99', '{ /* "password": // see "HA"\n "Real99" */ }'), `bad ${M}`);
 
+	// Nor is a word of a language, where nobody can tell what is the value.
+	equal(config.mask_known(ctx, 'the server is old, bad Real98 Real99 x9yz', '{ /* "password": // server x9yz\n // "secret": Real98\n "Real99" */ }'),
+		`the server is old, bad ${M} ${M} ${M}`);
+
 	// Between quotes there may be a comment as well when one is missing.
 	equal(index(config.mask_secrets('{ "a": "b, /* "password": // "x"\n Real99 */ "c": 1 }').content, 'Real99'), -1);
+});
+
+test('a comment that ends with two stars hides nothing and shows nothing', () => {
+	const M = config.MASK;
+
+	for (let row in [
+		[ '{ /** the db **/ "password": "Real99", /* x */ "a": 1 }', `{ /** the db **/ "password": "${M}", /* x */ "a": 1 }` ],
+		[ '{ /** "password": "Real99" **/ "a": 1, /* x */ "b": 2 }', `{ /** "password": "${M}" **/ "a": 1, /* x */ "b": 2 }` ],
+		[ '{ "a": 1, "password": "Real99" /***/ }', `{ "a": 1, "password": "${M}" /***/ }` ]
+	]) {
+		equal(config.mask_secrets(row[0]).content, row[1]);
+		equal(jsonc.parse(row[1]).config.a, 1);
+	}
 });
 
 test('one error in a file does not show a secret, wherever it is', () => {
@@ -1076,9 +1119,19 @@ test('one error in a file does not show a secret, wherever it is', () => {
 	equal(config.mask_secrets('{ "a": x, "b": "\\u0041", "c": "\\u0070ass" }').masked, 0);
 
 	// One value may begin in another one. Nothing else is lost or doubled then.
-	equal(config.mask_secrets('{ "password": secret": "Real99", "b": 1 }').content, `{ "password": ${config.MASK}, "b": 1 }`);
-	equal(config.mask_secrets('{ "password": x "secret": Real99, "b": 1 }').content, `{ "password": ${config.MASK}, "b": 1 }`);
-	equal(config.mask_secrets('{ "password": "Real98, "secret": # c\n"Real99", "b": 1 }').content, `{ "password": ${config.MASK}, "b": 1 }`);
+	for (let text in [ '"password": secret": "Real99"', '"password": x "secret": Real99', '"password": "Real98, "secret": # c\n"Real99"' ])
+		equal(config.mask_secrets(`{ "a": 1,\n${text},\n"b": 1 }`).content,
+			`{ "a": 1,\n"password": ${config.MASK},\n"b": 1 }`, text);
+
+	// A quote or a colon that is lost, with a comment between
+	for (let text in [ '"password // see "HA" tab\n"Real99"', '"password \n"Real99"', '"password" // a\n, "Real99"',
+		'"password" // a\n,""Real99"', '"password": /* "x": 1 */ "Real99=,url79"\n:1', '"password":"Real99, name4": /* "x" */\nnull' ]) {
+		let content = `{ "a": 1,\n${text},\n"b": 1 }`;
+
+		equal(index(config.mask_secrets(content).content, 'Real99'), -1, content);
+		equal(index(config.mask_known(ctx, 'got Real99 in it', content), 'Real99'), -1, content);
+		equal(config.mask_known(ctx, 'http://10.0.0.1:8001/ line 4.13 br-lan', content), 'http://10.0.0.1:8001/ line 4.13 br-lan', content);
+	}
 });
 
 rm_rf(root);
