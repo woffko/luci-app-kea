@@ -153,6 +153,37 @@ landed.
 - Of 53 mutations of the new lines 52 are caught, ten of them only by tests
   that were written for that. The one left is a safeguard that changes no
   result.
+- The fourth look of the first reviewer had three findings, and did not let
+  it pass. A secret in a comment showed when its value was two comments
+  further on, or the one of before stood in quotes below it. A configuration
+  given to Kea without a file passed for the reading of a change when the
+  same value was in another subnet, or a part of the change was in it. And a
+  file from a system whose clock was ahead gave its version a time to come:
+  of two edits made apart after that the earlier one could count.
+- Each was taken as one of a kind. Texts that were commented out in any way,
+  with remarks anywhere, showed a secret in 100 of 500 with the code of that
+  audit, and signs, names and values in any order in one of 170. After the
+  new rules 100,000 such texts show none. The first of these rules put the
+  mask in front of a slash and so ended the comment it was in, which only the
+  second kind of text found. Every condition of the masking has a text in the
+  tests now that fails without it, and those for which none could be found
+  were taken out.
+- What a change brought is compared by the place it is in, and what a real
+  Kea makes of each of 273 kinds of change is judged right in both
+  directions. With 10,000 reservations that takes two seconds on the
+  computer it was written on, where the first version took twelve.
+- The time of a version is never one to come, and one that is made on top of
+  such a version has its own time behind it.
+- Found on the way, and in `0.17.3` as well: the JSON reader of ucode does
+  not take `**/` for the end of a comment. All up to the end of the next one
+  was missing without an error, in the pages and in the file the other
+  router got.
+- The random walk got edits on both nodes without the other one, subnets with
+  the same values, and a rule for the time of a version. It found one more
+  case in which an applied change stayed "not applied": Kea was started in
+  the second its file was written, so only the note of the reload proved it,
+  and a version of the partner that came in the same moment had the next
+  reload take the place of that note. Each look begins with that proof now.
 
 ## 2026-12-25: Release `v0.17.3`
 

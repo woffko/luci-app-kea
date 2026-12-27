@@ -148,6 +148,9 @@ serves() { ubus call luci.kea getDaemonState | grep -q hot-standby && ubus call 
 
 status() { "$PAIR" status | jsonfilter -e "$1" 2>/dev/null; }
 
+# The backup of what a version of the partner replaced last: replaced 1|2
+replaced() { status "@.lost[@.node=\"ha-10-77-0-$1\"].backup" | head -n 1; }
+
 codes() {
 	paste_codes="$(status '@.problems[*].node')"
 	set -- $(status '@.problems[*].code')
@@ -449,21 +452,26 @@ test_rollback() {
 		on two "until_true 30 '[ \"\$(lifetime)\" = $former ] && serves'"
 
 	# Now with a change on that node that nobody applied
+	noted="$(on two 'replaced 2')"
 	on two 'edit 3632; sleep 5'
 	on one 'edit 3633; apply'
 	check "a node with a change that waits goes back, too" \
-		on two "until_true 90 '[ -n \"\$(status @.lost[0].backup)\" ]' && until_true 30 serves"
+		on two "until_true 90 '[ \"\$(replaced 2)\" != \"$noted\" ]' && until_true 30 serves"
 	check "to what its Kea ran with, and not to the change" \
 		on two "[ \"\$(lifetime)\" = $former ] && [ \"\$(live_lifetime)\" = $former ]"
 	check "which does not get to the partner" on one '[ "$(lifetime)" = 3633 ] && [ "$(live_lifetime)" = 3633 ]'
 	check "and is in the named backup" \
-		on two 'grep -q "\"valid-lifetime\": 3632" "/etc/kea/backups/kea-dhcp4.$(status "@.lost[0].backup").conf"'
+		on two 'grep -q "\"valid-lifetime\": 3632" "/etc/kea/backups/kea-dhcp4.$(replaced 2).conf"'
 	on two 'rmdir /var/lib/kea/pair-test.csv'
 	on one 'write "s/\"name\": \"pair-test.csv\", //"; edit 3631; apply'
 	check "the next version is taken" same 3631 60
 }
 
 test_apart() {
+	# Both make their change from a file that had the time of a system whose clock
+	# is a day ahead.
+	on one 'edit 3638; touch -d "@$(($(date +%s) + 86400))" "$CONF"; apply'
+	check "a file with a time to come gets to the partner" same 3638 60
 	on two 'ip link set eth2 down'
 	sleep 2
 	on one 'edit 3640; apply'
@@ -472,8 +480,8 @@ test_apart() {
 	sleep 3
 	on two 'ip link set eth2 up'
 	check "of two edits made apart the later one counts" same 3641 90
-	check "and the node says which edit was replaced" on two '[ "$(status "@.lost[0].node")" = ha-10-77-0-1 ]'
-	backup="$(on one 'status "@.lost[0].backup"')"
+	check "and the node says which edit was replaced" on two '[ -n "$(replaced 1)" ]'
+	backup="$(on one 'replaced 1')"
 	check "the replaced edit is in the named backup" on one "grep -q '\"valid-lifetime\": 3640' /etc/kea/backups/kea-dhcp4.$backup.conf"
 }
 
@@ -563,6 +571,14 @@ test_given() {
 	check "and does not get to the partner" on two '[ "$(lifetime)" != 3680 ]'
 	on one 'tell "{ command: \"config-reload\" }" >/dev/null'
 	check "it does once Kea has read it" same 3680 60
+
+	# The other configuration has a part of the change in it.
+	on one 'write "s/\"valid-lifetime\"/\"cache-threshold\": 0.3, &/"; edit 3683; sleep 4; give'
+	check "nor when that one has a part of the change in it" on one \
+		'sleep 8; [ "$(live_lifetime)" != 3683 ] && [ "$(status @.level)" = wait ]'
+	check "which does not get to the partner either" on two '[ "$(lifetime)" = 3680 ] && ! grep -q cache-threshold "$CONF"'
+	on one 'write "s/\"cache-threshold\": 0.3, //"; edit 3680; apply'
+	check "and can be taken back" on one 'until_true 60 "[ \"\$(status @.level)\" = ok ]"'
 
 	for by in 86400 -86400; do
 		on one "until_true 60 serves; edit $((3681 + (by < 0))); touch -d @\$((\$(date +%s) + $by)) \$CONF; sleep 6"

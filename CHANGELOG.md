@@ -25,10 +25,17 @@ A third round of the independent reviews, on 0.17.3.
   file, when Kea did not answer at that moment, or when its service was off
   on the other router. It could also count as applied after the clock of the
   router was set back, be it by a few seconds, or when another program gave
-  Kea a configuration of its own over the control socket meanwhile.
+  Kea a configuration of its own over the control socket meanwhile, also one
+  with the same value in another subnet or with a part of the change in it.
 - A change that was applied could stay "not applied", also after a restart of
-  Kea, when its file had the time of another system, as after `scp -p`, or
-  when the clock of the router had been set several times.
+  Kea, when its file had the time of another system, as after `scp -p`, when
+  the clock of the router had been set several times, or when a change from
+  the other router came in at the same moment.
+- Of two changes made while the routers did not reach each other the earlier
+  one could count, when the file or a clock had been ahead before.
+- A comment that ends with two stars, `/** like this **/`, made all up to the
+  end of the next comment invisible to the pages and to the pair, although
+  Kea read it. In a pair, the other router got its file without it.
 - A node that goes back, because its server does not come up with a change of
   the partner, went back to a change that was saved there and not applied, and
   applied it. It now goes back to what Kea ran with. The change that was only
@@ -48,10 +55,11 @@ A third round of the independent reviews, on 0.17.3.
   stood below a comment, or when a quote was missing elsewhere in the file.
   A comment with quotes in it, between a name and its value, could also make
   them see a valid file wrongly, or one of its passwords. The same goes for a
-  password in a line that is commented out, also when there is another comment
-  in it. What is in quotes in a comment next to a secret is hidden as well,
-  since it is often the password of before. A long file with a
-  value without quotes, or with a very long line, took very long to be shown.
+  password in a line that is commented out, whatever comments and signs are
+  around it. What is in quotes in a comment next to a secret or below it, or
+  behind the word "password", is hidden as well, since it is often the
+  password of before. A long file with a value without quotes, or with a very
+  long line, took very long to be shown.
 - A node whose address is in none of the peer URLs, as when the servers meet
   over a tunnel, could take its own earlier message for one of its partner.
   It then kept a configuration with which its server did not find the
