@@ -497,6 +497,75 @@ test('of two edits made apart the later one counts, and the other is told of', (
 	equal([ verdict(one).lost, verdict(two).lost ], [ [], [] ]);
 });
 
+test('of two edits made apart the later one counts, whatever time a file or a clock had before', () => {
+	// What came before: a file with a time it had elsewhere, a file edited while the
+	// clock was ahead and first seen when it was set right, and a version made then
+	for (let before in [ 'none', 'foreign', 'foreign-past', 'ahead', 'version-ahead' ])
+		for (let first in [ 'one', 'two' ]) {
+			let pair_of = joined(), one = pair_of[0], two = pair_of[1], label = `${before}, first ${first}`;
+			let usual = one.env.changed;
+
+			if (before == 'version-ahead')
+				one.clock = 86400;
+
+			edit(one, kea_file(one, 150));
+
+			let placed = now;
+
+			if (before in [ 'foreign', 'foreign-past' ]) {
+				system(`touch -d @${now + (before == 'foreign' ? 86400 : -86400)} ${one.file}`);
+				one.env.changed = () => placed;
+			}
+
+			if (before == 'ahead')
+				one.env.changed = () => placed + 86400;
+
+			apply(one);
+			rounds(one, two, 4);
+			one.clock = 0;
+			equal([ lease_of(one), lease_of(two), verdict(one).level ], [ 150, 150, 'ok' ], label);
+
+			if (before != 'version-ahead')
+				equal(verdict(two).items.dhcp4.time <= now, true, label);
+
+			one.env.changed = usual;
+
+			// The last digits of a version are by chance, here the worst ones.
+			let order = first == 'one' ? [ one, two ] : [ two, one ];
+			let chance = [ one.env.random, two.env.random ];
+
+			order[0].env.random = () => 'ffffffff';
+			order[1].env.random = () => '00000000';
+			one.link = two.link = false;
+
+			for (let i, node in order) {
+				now += 9;
+				edit(node, kea_file(node, 200 + i));
+				apply(node);
+				step(node);
+			}
+
+			one.env.random = chance[0];
+			two.env.random = chance[1];
+			now += 9;
+			one.link = two.link = true;
+			rounds(one, two, 4);
+			equal([ lease_of(one), lease_of(two) ], [ 201, 201 ], label);
+
+			for (let node in [ one, two ]) {
+				let found = verdict(node);
+
+				equal([ found.level, map(found.lost, entry => [ entry.node, entry.by, now - entry.time ]) ],
+					[ 'ok', [ [ order[0].name, order[1].name, now - found.items.dhcp4.time + 11 ] ] ], label);
+				ok(found.items.dhcp4.time <= now, label);
+			}
+
+			pairing.request(two.ctx, 'seen');
+			rounds(one, two, 2);
+			equal([ verdict(one).lost, verdict(two).lost ], [ [], [] ], label);
+		}
+});
+
 test('the same edit made on both nodes is no conflict', () => {
 	let pair_of = joined(), one = pair_of[0], two = pair_of[1];
 

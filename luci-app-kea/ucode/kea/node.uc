@@ -456,7 +456,7 @@ export function env(ctx) {
 		services: () => switches(quiet),
 		// When the file of a daemon was last changed, by the clock of this system
 		changed: name => fs.stat(config.path(ctx, name))?.ctime ?? 0,
-		services_time: () => fs.stat((ctx.uci_dir ?? '/etc/config') + '/kea')?.mtime ?? 0,
+		services_time: () => fs.stat((ctx.uci_dir ?? '/etc/config') + '/kea')?.ctime ?? 0,
 		set_service: (name, enabled) => service.set_service(quiet, name, enabled).result,
 		daemon: name => daemon(quiet, name),
 		status: name => daemon_status(ctx, name),

@@ -328,13 +328,21 @@ export function requested(ctx) {
 
 // ---- the files of this node ------------------------------------------------------
 
-// An item as this node has it: { exists, mtime, sig, raw } with { text,
+// When something of this node was changed, for the order of the edits in the pair.
+// A file can come with the time it had elsewhere, so that one does not count, and
+// the clock may have been set back since. No edit is of the future: all that come
+// after it would be of the same second then, and nobody could tell the later one.
+function edited(env, at) {
+	return min(at, env.now());
+}
+
+// An item as this node has it: { exists, changed, sig, raw } with { text,
 // content, parsed } when it can be shared, or { code, detail } when it cannot.
 function local(env, name, own) {
 	if (name == pair.SERVICES) {
 		let content = sprintf('%J', env.services());
 
-		return { exists: true, mtime: env.services_time(), sig: '', text: content, content, parsed: {} };
+		return { exists: true, changed: edited(env, env.services_time()), sig: '', text: content, content, parsed: {} };
 	}
 
 	let file = config.path(env.ctx, name);
@@ -356,7 +364,7 @@ function local(env, name, own) {
 	if (last?.sig == sig && last.of == of)
 		return last.found;
 
-	let found = { exists: true, mtime: fs.stat(file)?.mtime ?? 0, sig, raw: content };
+	let found = { exists: true, changed: edited(env, env.changed(name)), sig, raw: content };
 	let part = pair.share(name, content, own);
 
 	// A copy of the partner's file: both servers would go by one name.
@@ -1413,7 +1421,7 @@ function replaced(env, memory, me, name, item, edit, backup) {
 
 	let at = max(env.now(), item.time, pair.seen(memory.state, me) + 1, (memory.lost[0]?.at ?? 0) + 1);
 
-	return { item: name, time: edit.time, by: item.author, backup, at };
+	return { item: name, time: pair.edited_at(edit), by: item.author, backup, at };
 }
 
 function take_services(env, memory, me, name, item, own, edit, words) {
@@ -1868,7 +1876,7 @@ function settle(env, memory, me, name, own, words) {
 	if (here.exists && (known ? here.code || here.text != known.text : !item)) {
 		let against = objection(env, memory, name, here);
 
-		edit = pair.successor(known, me, here.mtime, env.random(), here.content ?? '');
+		edit = pair.successor(known, me, here.changed, env.random(), here.content ?? '');
 
 		if (!item || pair.later(item, edit) == edit) {
 			if (against) {
@@ -1881,7 +1889,7 @@ function settle(env, memory, me, name, own, words) {
 				return { version: known?.version ?? '', state: 'blocked', ...against };
 			}
 
-			item = publish(env, memory, me, name, here, known, here.mtime);
+			item = publish(env, memory, me, name, here, known, here.changed);
 			env.log(`${name}: an edit made on this node goes to the pair`);
 
 			return in_file(env, memory, name, item, here);
@@ -2457,7 +2465,7 @@ export function report(env, details) {
 	let items = {};
 
 	for (let name, item in state.items)
-		items[name] = { version: item.version, time: item.time, author: item.author };
+		items[name] = { version: item.version, time: pair.edited_at(item), author: item.author };
 
 	return {
 		// Whether this node is one of several servers

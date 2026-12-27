@@ -460,15 +460,37 @@ export function later(a, b) {
 	return sprintf('%J', sorted(a)) >= sprintf('%J', sorted(b)) ? a : b;
 };
 
+// The time in a version that is not later than the one it was made from by the
+// clock: see successor().
+const TIME_OF_EDIT = /^[0-9]+-t([0-9a-f]{8})/;
+
+// When an item was edited, as far as its version tells
+export function edited_at(item) {
+	let own = match(text(item.version), TIME_OF_EDIT)?.[1];
+
+	return own ? hex(own) : item.time;
+};
+
 // A new version of an item, made from "known" ({ version, time, history }
 // or null) by the node "author" at "time"; "random" tells apart versions of
 // the same second.
+//
+// It has to be later than "known", also when that is of a time to come. Then it
+// is of the same time, and the time of the edit is in the version. later() goes
+// by the version as a text: "t" is behind all that "random" may begin with, and of
+// two edits made from "known" without knowledge of each other the later one counts.
 export function successor(known, author, time, random, content) {
-	if (known && time <= known.time)
-		time = known.time + 1;
+	let version = `${time}-${random}`;
+
+	if (known && time <= known.time) {
+		let own = match(text(known.version), TIME_OF_EDIT)?.[1];
+
+		version = sprintf('%d-t%08x%s', known.time, max(time, own ? hex(own) + 1 : 0), random);
+		time = known.time;
+	}
 
 	return {
-		version: `${time}-${random}`,
+		version,
 		time,
 		author,
 		history: known ? slice([ known.version, ...known.history ], 0, HISTORY_MAX) : [],

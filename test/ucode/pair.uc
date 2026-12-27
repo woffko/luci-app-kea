@@ -168,11 +168,48 @@ test('a version is later than the one it was made from, whatever the clock says'
 	let first = pair.successor(null, 'one', 1000, 'aa', body);
 	let second = pair.successor(first, 'two', 10, 'bb', body);
 
-	equal(second.time, 1001);
+	equal(second.time, 1000);
 	equal(second.history, [ '1000-aa' ]);
 	equal(pair.later(first, second), second);
 	equal(pair.later(second, first), second);
 	ok(pair.follows(second, '1000-aa') && !pair.follows(first, second.version));
+});
+
+test('of two versions made from one of a time to come, that of the later edit counts', () => {
+	let edited = (known, author, time, random) => pair.successor(known, author, time, random, body);
+
+	for (let start in [ 'ffffffff', '00000000', '9' ]) {
+		let known = edited(null, 'one', 90000, start);
+		let left = edited(known, 'one', 1000, 'ffffffff');
+		let right = edited(known, 'two', 1001, '00000000');
+
+		equal([ left.time, right.time ], [ 90000, 90000 ], 'the time does not go on into the future');
+		equal([ pair.edited_at(known), pair.edited_at(left), pair.edited_at(right) ], [ 90000, 1000, 1001 ]);
+		equal([ pair.later(left, right), pair.later(right, left) ], [ right, right ]);
+		equal([ pair.later(known, left), pair.later(right, known) ], [ left, right ]);
+
+		// One more on the first node, which is later than both
+		let third = edited(left, 'one', 1002, '00000000');
+
+		equal([ third.time, pair.edited_at(third) ], [ 90000, 1002 ]);
+		equal([ pair.later(third, right), pair.later(left, third) ], [ third, third ]);
+
+		// Of the same second, and with a clock that was set back
+		for (let time in [ 1002, 3 ]) {
+			let next = edited(third, 'one', time, '00000000');
+
+			equal([ pair.later(third, next), pair.edited_at(next) ], [ next, 1003 ]);
+		}
+
+		// With the clock past it all is as ever.
+		let after = edited(third, 'two', 90001, '00000000');
+
+		equal([ after.time, after.version ], [ 90001, '90001-00000000' ]);
+		equal(pair.later(after, third), after);
+
+		// A partner of 0.17.3 makes one of the next second.
+		equal(pair.later(third, { ...third, version: '90001-00000000', time: 90001 }).time, 90001);
+	}
 });
 
 test('the history of an item does not grow without end', () => {
