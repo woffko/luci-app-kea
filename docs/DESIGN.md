@@ -590,11 +590,15 @@ What there is instead, in the order in which it counts:
    there, Kea was given something else, and the change waits. The service
    knows what changed from its copy of the file Kea ran with before; without
    that copy, as after an update with a change that waits, the change waits
-   for Save & Apply.
+   for Save & Apply. A member that only repeated a default is there still
+   when Kea has read the file without it. The hash is the same then, too, so
+   such a change waits when nothing but `config-reload` came after it.
 4. Kea itself. A reload from elsewhere in the second of the edit or the next
    one may have come before it or after it, as when a script writes the file
-   and reloads Kea. Nobody can tell, so the service sends `config-reload`,
-   once, when the partner can stand in. Its answer proves that the file was
+   and reloads Kea. The same goes for a process that was started in the
+   second of the edit, however long it took to get to its file, unless what
+   it runs with shows the change. Nobody can tell, so the service sends
+   `config-reload`, once, when the partner can stand in. Its answer proves that the file was
    read. The same is done five seconds after a reload that was asked for
    through the application and of which nothing shows: procd may have
    swallowed it.

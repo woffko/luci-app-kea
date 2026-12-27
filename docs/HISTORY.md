@@ -133,8 +133,17 @@ landed.
   too. Kea counts `config-set` as a reading (measured with 3.0.4), so a change
   that waited passed for read. The service now asks Kea once for each reading
   what it runs with, and compares that with what the change brought. After
-  that, 168 walks of 1200 steps with 51,000 looks at a node with a change
-  that waits showed nothing that was not a fault of the walk.
+  that, 316 walks of 1200 steps with 96,000 looks at a node with a change
+  that waits showed none that was applied without a user. One showed a change
+  that Kea was told to read by hand and that stays "not applied" until Save &
+  Apply: the clock had been set back by more than a minute while the node
+  waited for its partner, and it does not note the readings of Kea then.
+- That comparison had two faults of its own, found before the next audit. The
+  answer of a Kea with about 1200 reservations or more was longer than the
+  application read. And one of 1120 checks on machines failed once: a script
+  had taken a default out of the file and reloaded Kea within the same
+  second, Kea was a second slower than usual, and the default was still in
+  what it ran with. The suite makes Kea slow for that case now.
 - That comparison has to know how Kea writes things. 251 changes of one member
   each were read by a real Kea, and with 15 of them nothing was found again:
   Kea has new names for the classes of a subnet, and writes in hex what tells
