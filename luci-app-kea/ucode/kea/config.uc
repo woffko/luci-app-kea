@@ -768,7 +768,7 @@ function remarked(content, at, seen, behind) {
 			at = end + (two == '/*' && size >= 0 ? 2 : 0);
 			last = valued ? at : -1;
 		}
-		else if (!valued && first in [ ':', '=' ]) {
+		else if (!valued && first == ':') {
 			colon = true;
 			at++;
 		}
@@ -1279,7 +1279,7 @@ function secret_values(content, tokens) {
 	let found = [];
 
 	for (let i = 0; i + 2 < length(list); i++)
-		if (list[i].string && list[i + 1].char == 58 && list[i + 2].string && list[i + 3]?.char != 58 &&
+		if (list[i].string && list[i + 1].char == 58 && list[i + 2].string &&
 		    secret_member(string_value(content, list[i])) &&
 		    index(substr(content, list[i + 2].start, list[i + 2].end - list[i + 2].start), '\n') < 0)
 			push(found, list[i + 2]);

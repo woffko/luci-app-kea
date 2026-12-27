@@ -843,8 +843,8 @@ const NAMED_NOW = { 'client-class': 'client-classes', 'require-client-classes': 
 	'only-if-required': 'only-in-additional-list' };
 const IN_HEX = [ 'hw-address', 'duid', 'client-id', 'circuit-id', 'flex-id', 'data' ];
 
-// The member that tells an object of a list from the others, the first of these it
-// has. An option goes by its name and by its code: Kea knows both of each.
+// The members that tell an object of a list from the others. An option goes by its
+// name and by its code: Kea knows both of each.
 const TOLD_BY = [ 'subnet', 'pool', 'prefix', 'hw-address', 'duid', 'client-id', 'circuit-id', 'flex-id', 'library', 'name', 'code' ];
 
 // A plain value in the way Kea 3.0.4 writes it (measured). To it a pool that is a
@@ -907,7 +907,7 @@ export function plain_members(value, name, found, places, passed) {
 			let own = type(one) == 'object' ? filter(TOLD_BY, key => type(one[key]) in [ 'string', 'int' ]) : [];
 			let inner = [];
 
-			for (let key in (option ? own : slice(own, 0, 1)))
+			for (let key in own)
 				push(inner, ...map(places, place => `${place}${option ? '\toption\t' : ''}${key}=${plain_value(key, one[key])}\t`));
 
 			if (!length(inner))
@@ -1009,8 +1009,7 @@ export function runs_another(ran, file, runs) {
 
 		return !(part.name in TOLD_BY) && further_outside(values, part)?.[part.value] == true;
 	};
-	let brought = filter(keys(has), member => has[member] > (had[member] ?? 0) &&
-		!as_outside(values_has, member) && !as_outside(values_had, member));
+	let brought = filter(keys(has), member => has[member] > (had[member] ?? 0) && !as_outside(values_had, member));
 	let taken = filter(keys(had), member => had[member] > (has[member] ?? 0) && !as_outside(values_has, member));
 	let near = {};
 
@@ -1042,7 +1041,7 @@ export function runs_another(ran, file, runs) {
 			if (!around || (!named('name') && !named('code')))
 				return true;
 		}
-		else if (plain && part.name != 'id' && (outside ? !outside[part.value] : part.name in TIMERS))
+		else if (plain && (outside ? !outside[part.value] : part.name in TIMERS))
 			return true;
 	}
 

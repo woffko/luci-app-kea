@@ -893,7 +893,7 @@ test('in a text that is no JSON a secret is hidden wherever the quotes are', () 
 		'{ "secret": "a\n, "password": Bare99 }', '{ "key-secret": \'Bare99\' }', '{ /* "password": "Bare99" }',
 		'{ "x": 1 "password": // "a"\n "Bare99" ', '{ "password" // a\n "" // b\n "Bare99" }',
 		'{ "password= // a\n : "Bare99" }', '{ "password" // a\n " // b\n "Bare99" }', '{ "password": "Bare99/* a */ }',
-		'{ "a: 1, // "password" // "b"\n// : "Bare99"\n}' ]) {
+		'{ "a: 1, // "password" // "b"\n// : "Bare99"\n}', '{ password #\n:\n"Bare99", "a": 1 }' ]) {
 		equal(index(config.mask_secrets(content).content, 'Bare99'), -1, content);
 		equal(index(config.mask_known(ctx, 'got Bare99 in it', content), 'Bare99'), -1, content);
 	}

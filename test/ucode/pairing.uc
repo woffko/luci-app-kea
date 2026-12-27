@@ -1216,6 +1216,40 @@ test('daemons switched on and off on both nodes apart: the replaced choice is to
 	equal(map(verdict(two).lost, entry => [ entry.node, entry.item, entry.backup ]), [ [ 'one', 'services', '' ] ]);
 });
 
+test('of two switches made apart the later one counts, also after a file with a time to come', () => {
+	for (let first in [ 'one', 'two' ]) {
+		let nodes = joined(), one = nodes[0], two = nodes[1], order = first == 'one' ? [ one, two ] : [ two, one ];
+		let at = now + 86400;
+		let flip = (node, name) => {
+			now += 9;
+			node.services = { ...node.services, [name]: !node.services[name] };
+			node.env.services_time = () => at;
+			apply(node);
+		};
+
+		one.installed = two.installed = [ 'dhcp6', 'ctrl_agent' ];
+		rounds(one, two, 1);
+		flip(one, 'dhcp6');
+		rounds(one, two, 4);
+		equal([ two.services.dhcp6, verdict(two).items.services.time <= now ], [ true, true ], first);
+
+		// The last digits of a version are by chance, here the worst ones.
+		order[0].env.random = () => 'ffffffff';
+		order[1].env.random = () => '00000000';
+		one.link = two.link = false;
+		at = now + 9;
+		flip(order[0], 'dhcp6');
+		step(order[0]);
+		at = now + 9;
+		flip(order[1], 'ctrl_agent');
+		step(order[1]);
+		one.link = two.link = true;
+		rounds(one, two, 4);
+		equal([ one.services, two.services ], [ order[1].services, order[1].services ], first);
+		equal([ one.services.dhcp6, one.services.ctrl_agent, verdict(one).lost[0]?.node ], [ true, true, first ], first);
+	}
+});
+
 test('a node that lost its memory in an upgrade still knows its own edit', () => {
 	let nodes = joined(), one = nodes[0], two = nodes[1];
 
@@ -4376,6 +4410,7 @@ test('what a change did is looked for in the place where it was made', () => {
 		{ id: 1, subnet: '10.1.0.0/24', ...first }, { id: 2, subnet: '10.2.0.0/24', ...second } ], ...(more ?? {}) } });
 	let clients = (...numbers) => ({ reservations: map(numbers, number => ({ 'hw-address': '00:00:00:00:00:0' + number, 'ip-address': '10.1.0.' + number })) });
 	let option = (...values) => ({ 'option-data': map(values, value => ({ name: 'routers', ...value })) });
+	let called = network => ({ Dhcp4: { 'shared-networks': [ { name: 'N', ...network } ] } });
 	let net = (first, x) => ({ Dhcp4: { x: 6, 'shared-networks': [ { name: 'N', x, subnet4: [ { subnet: '10.1.0.0/24', ...first } ] } ] } });
 
 	for (let row in [
@@ -4387,12 +4422,20 @@ test('what a change did is looked for in the place where it was made', () => {
 		[ 'swaps two', whole({ x: 5 }, { x: 6 }), whole({ x: 6 }, { x: 5 }), whole({ x: 5 }, { x: 6 }), true ],
 		[ 'and is read', whole({ x: 5 }, { x: 6 }), whole({ x: 6 }, { x: 5 }), whole({ x: 6 }, { x: 5 }), false ],
 		[ 'two clients, and one of them came by itself', whole(clients(1), {}), whole(clients(1, 2, 3), {}), whole(clients(1, 2), {}), true ],
+		[ 'three clients, and two of them came by themselves', whole(clients(1), {}), whole(clients(1, 2, 3, 4), {}), whole(clients(1, 2, 3), {}), true ],
 		[ 'two taken away, and one of them by itself', whole(clients(1, 2, 3), {}), whole(clients(1), {}), whole(clients(1, 2), {}), true ],
 		[ 'and is read', whole(clients(1, 2, 3), {}), whole(clients(1), {}), whole(clients(1), {}), false ],
 		[ 'a client in the other subnet', whole(clients(1), {}), whole({}, clients(1)), whole(clients(1), { y: 9 }), true ],
 		[ 'one of three', whole({}, {}), whole({ x: 5 }, { x: 5 }, { z: 60 }), whole({ x: 5 }, { x: 5 }, { z: 3600 }), true ],
 		[ 'one text of two', whole(option({ data: '10.1.0.1' }), {}, { a: 'b' }), whole(option({ data: '10.1.0.2' }), {}, { a: 'c' }),
 			whole(option({ data: '10.1.0.1', code: 3 }), {}, { a: 'c' }), true ],
+		[ 'one text of three, and Kea has the one before', whole({}, {}, { a: 'b', c: 'd', e: 'f' }), whole({}, {}, { a: 'c', c: 'e', e: 'g' }),
+			whole({}, {}, { a: 'b', c: 'e', e: 'g' }), true ],
+		[ 'one text of two, and Kea has none', whole({}, {}), whole({}, {}, { a: 'b', c: 'd' }), whole({}, {}, { a: 'b' }), true ],
+		[ 'two texts taken away, and Kea has one without it', whole({}, {}, { a: 'b', c: '' }), whole({}, {}), whole({}, {}, { c: '' }), false ],
+		[ 'the number of a subnet, which Kea gives it', whole({}, {}), { Dhcp4: { 'rebind-timer': 1800, y: true, subnet4: [ { subnet: '10.1.0.0/24' }, { subnet: '10.2.0.0/24' } ] } },
+			whole({}, {}, { y: true }), false ],
+		[ 'what Kea turns off by itself', whole({}, {}), whole({}, {}, { q: { 'enable-queue': true, a: 1, b: 2 } }), whole({}, {}, { q: { 'enable-queue': false, a: 1, b: 2 } }), false ],
 		[ 'an option by its number', whole(option({ data: '10.1.0.1' }), {}), whole({ 'option-data': [ { code: 3, data: '10.1.0.2' } ] }, {}),
 			whole(option({ data: '10.1.0.2', code: 3 }), {}), false ],
 		// The subnets have what the server has.
@@ -4403,13 +4446,18 @@ test('what a change did is looked for in the place where it was made', () => {
 		[ 'a value of further outside than another one', net({}, 5), net({ x: 6 }, 5), net({ x: 5 }, 5), true ],
 		[ 'that of the server, and Kea says it of the subnet', whole({ x: 6 }, {}, { x: 5 }), whole({}, { y: true }, { x: 5 }), whole({ x: 6 }, { x: 5, y: true }, { x: 5 }), true ],
 		[ 'and is read', whole({ x: 6 }, {}, { x: 5 }), whole({}, { y: true }, { x: 5 }), whole({ x: 5 }, { x: 5, y: true }, { x: 5 }), false ],
+		[ 'that of the server, now of the subnet', whole({}, {}, { x: 5 }), whole({ x: 5 }, {}), whole({ x: 5 }, { x: 5 }, { x: 5, y: 9 }), true ],
+		[ 'and is read', whole({}, {}, { x: 5 }), whole({ x: 5 }, {}), whole({ x: 5 }, { x: 3 }, { x: 3 }), false ],
 		[ 'one that Kea has without it', whole({ x: 6 }, {}), whole({}, { y: true }), whole({ x: 6 }, { x: 6, y: true }, { x: 6 }), false ],
+		[ 'a default', whole({}, {}, { x: 5 }), whole({}, { y: true }), whole({}, { y: true }, { x: 5 }), false ],
 		[ 'a timer, which Kea has not without it', whole({ 'renew-timer': 6 }, {}), whole({}, { y: true }), whole({ 'renew-timer': 6 }, { y: true }), true ],
 		[ 'a timer that Kea does not show', whole({}, {}), whole({ 'renew-timer': 6 }, { a: 'b', c: 'd', y: true }), whole({}, { a: 'b', c: 'd', y: true }), true ],
 		// What tells an object, taken away together with something that is there
 		[ 'a class taken away', whole({}, {}, { 'client-classes': [ { name: 'a' }, { name: 'b' } ] }), whole({ y: true }, {}, { 'client-classes': [ { name: 'a' } ] }),
 			whole({ y: true }, {}, { 'client-classes': [ { name: 'a' }, { name: 'b' } ] }), true ],
 		[ 'an option taken away', whole(option({ data: '10.1.0.1' }), {}), whole({ y: true }, {}), whole({ y: true, ...option({ data: '10.1.0.1', code: 3 }) }, {}), true ],
+		[ 'one with the name of the network', called({ 'option-data': [ { name: 'N', data: '10.1.0.1' } ] }), called({ x: 1, y: true }),
+			called({ x: 1, y: true, 'option-data': [ { name: 'N', data: '10.1.0.1' } ] }), true ],
 		[ 'an option told by its number now', whole(option({ data: '10.1.0.1' }), {}), whole({ y: true, 'option-data': [ { code: 3, data: '10.1.0.1' } ] }, {}),
 			whole({ y: true, ...option({ data: '10.1.0.1', code: 3 }) }, {}), false ],
 		// A list is one value, in any order.
