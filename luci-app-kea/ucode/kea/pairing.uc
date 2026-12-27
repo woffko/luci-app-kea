@@ -623,17 +623,21 @@ export function started_after_change(env, memory, name, here, started) {
 
 // Take down when Kea was last seen without the last reading of its file, by the
 // time since the start of the system. How long after its start that was does not
-// change when the clock is set later on, but for the rounding. Returns the time
-// from which on it was, or null.
-function note_read(env, memory, name, status, started) {
+// change when the clock is set later on, but for the rounding. When it was set
+// back before, another reading can be the same by that. Then the hash of what
+// Kea runs with tells, as far as it is known. Returns the time from which on it
+// was, or null.
+function note_read(env, memory, name, status, started, hash) {
 	let read = status.uptime - status.reload;
 	let last = memory.reads[name];
 	let same = last != null && last.started == started;
+	let other = text(hash) != '' && text(last?.hash) != '' && hash != last.hash;
 
-	if (!same || read > last.read + 2 || read < last.read - 2)
+	if (!same || other || read > last.read + 2 || read < last.read - 2)
 		memory.reads[name] = last = { started, read, after: same ? last.at : started };
 
 	last.at = env.mono() - 1;
+	last.hash = text(hash);
 
 	return last.after;
 }
@@ -644,9 +648,9 @@ function note_read(env, memory, name, status, started) {
 // nobody can tell. A clock that was set back makes a change look older than it
 // is. When it may have come after Kea read the file and only looks older, it
 // does not count as read.
-export function when_read(env, memory, name, here, status) {
+export function when_read(env, memory, name, here, status, hash) {
 	let started = env.daemon(name).started;
-	let from = note_read(env, memory, name, status, started);
+	let from = note_read(env, memory, name, status, started, hash);
 	let all = stretches(env, memory, started, status.uptime);
 	let at = env.now() - status.reload;
 	let changed = changed_at(env, name, here);
@@ -798,15 +802,19 @@ function started_for_another(env, memory, name, asked, status) {
 function has_read(env, memory, name, here, status) {
 	let asked = env.asked(name);
 	let started = env.daemon(name).started;
-	let read = when_read(env, memory, name, here, status);
 	let last = memory.loaded[name];
+	let hash = text(last?.hash);
+
+	if (hash != '' && last.sig != here.sig)
+		hash = env.hash(name);
+
+	let read = when_read(env, memory, name, here, status, hash);
 	let same = last != null && ((contents(last.sig) != '' && contents(last.sig) == contents(here.sig)) ||
 		(here.text != null && last.text == here.text));
 
 	if (last?.sig == here.sig)
 		return true;
 
-	let hash = text(last?.hash) != '' ? env.hash(name) : '';
 	let kept = hash != '' && hash == last.hash;
 
 	if (same && kept)

@@ -99,11 +99,14 @@ landed.
   `0.17.3` as well.
 - The random walk now also makes sure that what was applied does not stay "not
   applied", has scripts that start Kea or have it read a file some time after
-  a step of the clock, and puts files back with the time of that moment. 32
-  walks of 1200 steps, with more than 10,000 looks at a node with a change
-  that waits, showed neither. The first ones did, and that was the simulated
-  Kea: it never gave an age below zero, which the real one does after the
-  clock was set back.
+  a step of the clock, and puts files back with the time of that moment. It
+  found one more: a file that Kea read just as long after its start by the
+  clock as the one before, since the clock was set back in between, stayed
+  "not applied". The other alarms were faults of the simulated Kea. It never
+  gave an age below zero, which the real one does after the clock was set
+  back, and a slow start made a process older that was already running. After
+  that, 96 walks of 1200 steps, with more than 30,000 looks at a node with a
+  change that waits, showed nothing.
 - With more virtual machines on the computer than it had time for, the tests
   on two machines failed at their first step, and none of it was a fault of
   the code. `vmstat` shows it as time taken by others.

@@ -568,8 +568,10 @@ What there is instead, in the order in which it counts:
    back shows the same time twice. A change counts as read only when it came
    first in every way in which both can have been. What the service saw at an
    earlier look counts too: Kea had not read the file then, and how long after
-   its start it read one does not depend on the clock. Of what was before the
-   first look, the age Kea gives for itself has to tell, which the kernel
+   its start it read one does not depend on the clock. When it was set back in
+   between, two readings can seem to be as long after the start, and then the
+   hash Kea gives for what it runs with tells them apart. Of what was before
+   the first look, the age Kea gives for itself has to tell, which the kernel
    counts without the clock. A slow router needs some seconds before Kea
    begins to count, and that looks like a clock that was set back. Nobody can
    tell the two apart, and a change that this leaves in doubt waits for Save &

@@ -263,7 +263,7 @@ the router and six browser tests. By hand on that machine:
   and not after "enable". The call of the application returned in 0.01
   seconds each time.
 
-`0.17.4-r1`, before its release, passed the 407 backend tests and nine
+`0.17.4-r1`, before its release, passed the 408 backend tests and nine
 browser tests on OpenWrt 25.12.6 under QEMU with Kea 3.0.4, and the 95 cases
 of `test/run-pair-tests.sh` on two such machines with `ha-cluster` 2.0.0-r34
 and `owsync` 1.3.0-r9, in five parts on machines of their own. By hand:

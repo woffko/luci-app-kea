@@ -3941,6 +3941,25 @@ test('when Kea read its file is told by the last look without that, too', () => 
 	equal([ one.memory.reads.dhcp4.after, one.memory.reads.dhcp4.started ], [ now, now ]);
 });
 
+test('a reading that is as long after the start by the clock as the last one is another one', () => {
+	let nodes = joined(), one = nodes[0], two = nodes[1];
+
+	one.start();
+	step(one);
+
+	// The clock makes up for the time until Kea reads the next file.
+	now += 10;
+	one.clock = -33;
+	step(one);
+	now += 20;
+	edit(one, kea_file(one, 200));
+	now += 3;
+	one.read();
+	now += 2;
+	rounds(one, two, 3);
+	equal([ one.memory.words.dhcp4.state, lease_of(two) ], [ 'runs', 200 ]);
+});
+
 test('what procd has of a file is that of the first process after a request, and not of a later one', () => {
 	// Somebody else has Kea started with another file, soon after an Apply or
 	// later, and puts the former one back.
