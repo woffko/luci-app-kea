@@ -591,14 +591,14 @@ What there is instead, in the order in which it counts:
    waits, the change waits for Save & Apply.
 
    A value counts with the place it is in: the subnet, pool, client, class or
-   option it belongs to. The same timer in the next subnet says nothing. What
-   the subnets have from the network or the server around them anyway is left
-   out. Kea was given something else, and the change waits, when an old value
-   is still in the place of a new one; when what was taken away is still there
-   although Kea has another value further outside; when a subnet, a client, a
-   class or a number of the change is not there or not gone; or when half of
-   what the change brought is missing. A single text that is missing proves
-   nothing, since Kea writes some in a way of its own: `RFC 6440` options with
+   option it belongs to. The same timer in the next subnet says nothing. Nor
+   does a value that Kea also says of the server or the network around it:
+   every subnet inside has that one, with the change and without it. Kea was
+   given something else, and the change waits, when an old value is still in
+   the place of a new one; when what was taken away is still there although Kea
+   has another value further outside; when a subnet, a client, a class or a
+   number of the change is not there or not gone; or when half of what the
+   change brought is missing. A single text that is missing proves nothing, since Kea writes some in a way of its own: `RFC 6440` options with
    the one it adds, whole blocks as prefixes, addresses in their short form.
    Which these are was measured with 3.0.4, over 270 kinds of change, each of
    them read from the file. The test `target/answer.uc` keeps the most common

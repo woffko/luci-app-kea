@@ -972,8 +972,8 @@ function tells(part) {
 
 // Whether what Kea runs with ("runs", its own answer) is neither the file nor made
 // from it. "ran" is the file it had before. All that the change of the file brought
-// or took away tells, but for what looks the same to Kea either way: a value that
-// the subnets have from the server, too.
+// or took away tells, but for a value that Kea says of the server, too, or of the
+// network: it says that of each subnet inside then, with the change and without it.
 //
 // A value that was taken away is still there when nobody read the file, but also
 // when it is the one Kea has without it. It proves something where Kea has another
@@ -1003,14 +1003,8 @@ export function runs_another(ran, file, runs) {
 	let of_ran = objects(ran), of_file = objects(file);
 	let had = plain_members(ran, '', {}, null, (places, name, object) => `${places[0]}${name}${object}` in of_file);
 	let has = plain_members(file, '', {}, null, (places, name, object) => `${places[0]}${name}${object}` in of_ran);
-	let values_had = values_of(had), values_has = values_of(has);
-	let as_outside = (values, member) => {
-		let part = parts(member);
-
-		return !(part.name in TOLD_BY) && further_outside(values, part)?.[part.value] == true;
-	};
-	let brought = filter(keys(has), member => has[member] > (had[member] ?? 0) && !as_outside(values_had, member));
-	let taken = filter(keys(had), member => had[member] > (has[member] ?? 0) && !as_outside(values_has, member));
+	let brought = filter(keys(has), member => has[member] > (had[member] ?? 0));
+	let taken = filter(keys(had), member => had[member] > (has[member] ?? 0));
 	let near = {};
 
 	for (let member in [ ...brought, ...taken ]) {
@@ -1022,13 +1016,21 @@ export function runs_another(ran, file, runs) {
 
 	runs = plain_members(runs, '', {}, null, places => !length(filter(places, place => place in near)));
 
+	let values = values_of(runs), values_has = values_of(has), still = {};
+	let of_its_own = member => {
+		let part = parts(member);
+
+		return !(member in runs) || part.name in TOLD_BY || !further_outside(values, part)?.[part.value];
+	};
+
+	brought = filter(brought, of_its_own);
+	taken = filter(taken, of_its_own);
+
 	let missing = filter(brought, member => (runs[member] ?? 0) < has[member]);
 	let left = map(filter(taken, member => (runs[member] ?? 0) >= had[member]), parts);
-	let values = values_of(runs), still = {};
 
 	for (let part in left) {
 		let plain = match(part.value, /^(-?[0-9]+|true|false)$/) || match(part.place, /(^|\t)subnet=[^\t]*\t$/);
-		let outside = further_outside(values, part);
 
 		still[part.of] = true;
 
@@ -1041,7 +1043,7 @@ export function runs_another(ran, file, runs) {
 			if (!around || (!named('name') && !named('code')))
 				return true;
 		}
-		else if (plain && (outside ? !outside[part.value] : part.name in TIMERS))
+		else if (plain && (further_outside(values, part) || part.name in TIMERS))
 			return true;
 	}
 
