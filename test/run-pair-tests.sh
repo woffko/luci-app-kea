@@ -211,11 +211,13 @@ config sync_group 'dhcp'
 B
 /etc/init.d/ha-cluster enable
 /etc/init.d/ha-cluster restart >/dev/null 2>&1
-# ha-cluster needs a moment before it answers about its nodes.
+# rpcd answers for ha-cluster. Now and then it hangs when it starts while apk
+# still writes one of its plugins, and only a restart helps then, no reload.
 tries=15
 until /usr/libexec/luci-app-kea/setup-from-dnsmasq > /tmp/setup.json; do
 	tries=\$((tries - 1))
 	[ "\$tries" -gt 0 ] || { cat /tmp/setup.json; exit 1; }
+	[ \$((tries % 5)) -gt 0 ] || /etc/init.d/rpcd restart
 	sleep 2
 done
 # The leases are Kea's from here on: dnsmasq keeps the port as long as it
