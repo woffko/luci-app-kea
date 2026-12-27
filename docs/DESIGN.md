@@ -717,7 +717,8 @@ service.
 
 **What a node goes back to** is the file its Kea ran with, not the one that
 was in place. The two differ when a change was saved there and not applied:
-to put that one back would apply it, and pass it on. So the service keeps a
+to put that one back would apply it, and pass it on. The same goes for a file
+of which nobody can tell whether Kea has read it. So the service keeps a
 copy of the file whenever it sees Kea run with a new one, as
 `/var/run/luci-app-kea/running-*`, which only root can read and which a
 restart of the system empties. The change that was only saved is out of its

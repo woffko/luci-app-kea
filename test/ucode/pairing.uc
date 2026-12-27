@@ -4050,6 +4050,21 @@ test('a node goes back to what Kea ran with, not to a change that was saved', ()
 	}
 });
 
+test('a node does not go back to a file of which nobody can tell whether Kea has read it', () => {
+	let nodes = crossed(node => {
+		// Saved in the second of a reload from elsewhere, which had another one
+		now += 20;
+		edit(node, kea_file(node, 188));
+		node.read();
+		save(node, kea_file(node, 189));
+	}), one = nodes[0], two = nodes[1];
+
+	carry(two, one);
+	rounds(one, two, 4);
+	equal([ fs.readfile(one.file), one.up, lease_of(two) ], [ '// as it runs\n' + kea_file(one, 110), true, 200 ]);
+	equal(length(verdict(one).lost), 1);
+});
+
 test('a node that was ended while it went back does so at the next start', () => {
 	let nodes = crossed(node => {
 		edit(node, kea_file(node, 189));

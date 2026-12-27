@@ -1537,12 +1537,13 @@ function take(env, memory, me, name, item, here, own, edit, words) {
 		return waits(objection);
 
 	// A change that was saved here and not applied gives way to this version.
-	// Should Kea not come up with it, that is no reason to apply the change.
-	let runs_other = daemon.running && (!here.exists ||
-		(status.reachable ? has_read(env, memory, name, here, status) : has_started_with(env, memory, name, here)) === false);
-	let ran = runs_other ? fs.readfile(running_file(ctx, name)) : null;
+	// Should Kea not come up with it, that is no reason to apply the change,
+	// nor one of which nobody can tell.
+	let applied = !daemon.running || (here.exists &&
+		(status.reachable ? has_read(env, memory, name, here, status) : has_started_with(env, memory, name, here)));
+	let ran = applied !== true ? fs.readfile(running_file(ctx, name)) : null;
 
-	if (runs_other && here.exists && ran == null)
+	if (applied === false && here.exists && ran == null)
 		return held_word(item.version, { name });
 
 	// What the file is compared to when the node goes back to it. Without that
