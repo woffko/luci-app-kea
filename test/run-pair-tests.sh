@@ -383,6 +383,12 @@ test_clock() {
 	on two '/etc/init.d/kea start'
 	on one 'write "/^\/\/ a remark/d"'
 	check "both are the same afterwards" same 3672 120
+
+	# Some time after the step, and with nothing but the time to tell it by
+	on one 'until_true 60 serves; set_clock -10; sleep 12; edit 3673; sleep 3
+		tell "{ command: \"config-reload\" }" >/dev/null'
+	check "a change that Kea has read counts as applied with the clock set back before" same 3673 30
+	on one 'set_clock 10'
 	for node in one two; do on "$node" '/etc/init.d/sysntpd start'; done
 }
 
@@ -405,6 +411,17 @@ test_rollback() {
 	check "a node whose Kea does not come up goes back" says one 'ha-10-77-0-2:does-not-run' 90
 	check "and serves with its former file" \
 		on two "until_true 30 '[ \"\$(lifetime)\" = $former ] && serves'"
+
+	# Now with a change on that node that nobody applied
+	on two 'edit 3632; sleep 5'
+	on one 'edit 3633; apply'
+	check "a node with a change that waits goes back, too" \
+		on two "until_true 90 '[ -n \"\$(status @.lost[0].backup)\" ]' && until_true 30 serves"
+	check "to what its Kea ran with, and not to the change" \
+		on two "[ \"\$(lifetime)\" = $former ] && [ \"\$(live_lifetime)\" = $former ]"
+	check "which does not get to the partner" on one '[ "$(lifetime)" = 3633 ] && [ "$(live_lifetime)" = 3633 ]'
+	check "and is in the named backup" \
+		on two 'grep -q "\"valid-lifetime\": 3632" "/etc/kea/backups/kea-dhcp4.$(status "@.lost[0].backup").conf"'
 	on two 'rmdir /var/lib/kea/pair-test.csv'
 	on one 'write "s/\"name\": \"pair-test.csv\", //"; edit 3631; apply'
 	check "the next version is taken" same 3631 60
@@ -658,11 +675,14 @@ test_return() {
 }
 
 test_leave() {
+	check "nobody else can read the copies of what Kea runs with" on two \
+		'[ -s /var/run/luci-app-kea/running-dhcp4 ] && ! ls -l /var/run/luci-app-kea/running-* | grep -qv "^-rw-------"'
 	on two 'apk del luci-app-kea >/dev/null 2>&1'
 	check "the partner of a node without the application says so" says one 'ha-10-77-0-2:left'
 	check "Kea goes on there" on two 'pidof kea-dhcp4 >/dev/null'
 	check "and nothing of the pair is left there" on two \
-		'[ ! -e /etc/config/kea-pair ] && [ ! -e /etc/kea/pair ] && [ ! -e /var/run/luci-app-kea/kea-seen ] && ! uci -q get ha-cluster.kea'
+		'[ ! -e /etc/config/kea-pair ] && [ ! -e /etc/kea/pair ] && [ ! -e /var/run/luci-app-kea/kea-seen ] &&
+			[ -z "$(ls /var/run/luci-app-kea/running-* 2>/dev/null)" ] && ! uci -q get ha-cluster.kea'
 }
 
 run_tests() {
