@@ -54,7 +54,8 @@ function leave() {
 	if (node.delist(ctx) && node.cluster_runs(ctx))
 		system(CLUSTER + ' reload </dev/null >/dev/null 2>&1');
 
-	// Both hold the secrets of the configuration.
+	// They hold the secrets of the configuration.
+	pairing.forget_running(ctx);
 	fs.unlink(pairing.shared_file(ctx));
 	fs.unlink(pairing.memory_file(ctx));
 	fs.unlink(pairing.seen_file(ctx));
@@ -131,6 +132,11 @@ function run() {
 			prepare();
 
 		was_named = named;
+
+		// What has a time by the clock can be told better from what comes when
+		// Kea is looked at right after that was set.
+		if (pairing.watch_clock(env, memory))
+			next = 0;
 
 		let now = traces();
 
