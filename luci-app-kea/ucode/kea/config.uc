@@ -570,7 +570,8 @@ function skip_comments(content, at, known) {
 		if (!line && (two != '/*' || known.open))
 			break;
 
-		let size = index(substr(content, at + 2), line ? '\n' : '*/');
+		let sign = substr(two, 0, 1) == '#' ? 1 : 2;
+		let size = index(substr(content, at + sign), line ? '\n' : '*/');
 
 		if (size < 0 && !line) {
 			known.open = true;
@@ -578,7 +579,7 @@ function skip_comments(content, at, known) {
 		}
 
 		push(passed, at);
-		at = size < 0 ? length(content) : at + 2 + size + (line ? 1 : 2);
+		at = size < 0 ? length(content) : at + sign + size + (line ? 1 : 2);
 	}
 
 	for (let place in passed)
@@ -628,76 +629,158 @@ function skip_strays(content, at, known) {
 	}
 }
 
-// Whether a comment goes to the end of its line, and the place of the first
-// character in it.
-function is_line(content, token) {
-	return substr(content, token.start, 2) != '/*';
+// The places where "pattern" is found in a text: [ { at, end, found } ]
+function places_of(content, pattern) {
+	let all = match(content, pattern) ?? [];
+	let result = [];
+	let at = 0;
+
+	for (let i, part in length(all) ? split(content, pattern) : []) {
+		at += length(part);
+
+		if (all[i]) {
+			push(result, { at, end: at + length(all[i][0]), found: all[i] });
+			at += length(all[i][0]);
+		}
+	}
+
+	return result;
 }
 
-function inside(content, token) {
-	return token.start + (substr(content, token.start, 1) == '#' ? 1 : 2);
+// All in a text that looks like a comment, also between quotes. With one quote
+// too many or too few nobody can tell what is between them.
+function comments_like(content) {
+	let found = [];
+	let done = 0;
+
+	for (let sign in places_of(content, /\/\*|\/\/|#/g)) {
+		if (sign.at < done)
+			continue;
+
+		let block = sign.found[0] == '/*';
+		let size = index(substr(content, sign.end), block ? '*/' : '\n');
+
+		done = size < 0 ? length(content) : sign.end + size + (block ? 2 : 0);
+		push(found, { start: sign.at, end: done });
+	}
+
+	return found;
 }
 
-// The value of a member that is written out in the comment "comments[i]" and
-// whose name ends in front of "at": { start, value, end }, or null. It never
-// goes on behind the comment, whatever signs of another one are in it. Only a
-// member that was commented out line by line does so in the next line.
-function commented_value(content, at, comments, i) {
+// What is written in the comments of a text: { start, text, parts } for those
+// with nothing but blanks between them. A piece of a file is often commented out
+// line by line, and goes on in the next one. The text has a blank for each sign
+// that makes it a comment, so that every place in it is one in the file.
+// "parts" are the places [ from, to ] of what is in each of the comments.
+function commented(content, comments) {
+	let found = [];
+	let last = null;
+
+	for (let token in comments) {
+		let all = substr(content, token.start, token.end - token.start);
+		let block = substr(all, 0, 2) == '/*';
+		let open = substr(all, 0, 1) == '#' ? 1 : 2;
+		let closed = block && length(all) > 3 && substr(all, -2) == '*/' ? 2 : 0;
+		let text = substr(all, open, length(all) - open - closed);
+
+		if (block)
+			text = replace(text, /(\n[ \t]*)\*([ \t])/g, '$1 $2');
+
+		// Nothing in it goes on behind its end.
+		text = substr('  ', 0, open) + text + substr('\n ', 0, closed);
+
+		if (last && skip_blanks(content, last.end) == token.start)
+			push(last.text, substr(content, last.end, token.start - last.end), text);
+		else
+			push(found, last = { start: token.start, text: [ text ], parts: [] });
+
+		push(last.parts, [ token.start + open, token.end - closed ]);
+		last.end = token.end;
+	}
+
+	return map(found, piece => ({ ...piece, text: join('', piece.text) }));
+}
+
+// A string, and what it is the name of
+const STRING = /"((\\.|[^"\\\r\n])*)"([ \t]*:[ \t]*("(\\.|[^"\\\r\n])*")?)?/g;
+
+// The strings in the remarks on the member whose name ends in front of "at": in
+// front of its value and behind it in the same line, or alone in the next ones.
+// It may be what the value was before. A remark in words stays, nobody can tell
+// what is in it. "seen" is what was looked at already, and "noted" whether all of
+// the text is a remark.
+function remarked(content, at, seen, noted) {
+	let found = [];
 	let colon = false;
-	let limit;
+	let valued = false;
+	let lines = false;
+	let comma = false;
 
 	while (true) {
-		let token = comments[i];
+		let from = at;
 
-		limit = is_line(content, token) ? token.end : token.end - 2;
 		at = skip_blanks(content, at);
+		lines = lines || (valued && index(substr(content, from, at - from), '\n') >= 0);
 
-		if (at < limit) {
-			if (colon)
+		let two = substr(content, at, 2);
+		let first = substr(two, 0, 1);
+
+		if (first == '#' || two == '//' || two == '/*') {
+			let sign = first == '#' ? 1 : 2;
+			let size = index(substr(content, at + sign), two == '/*' ? '*/' : '\n');
+			let end = size < 0 ? length(content) : at + sign + size;
+			let remark = substr(content, at, end - at);
+
+			if (!valued && seen.at[at])
 				break;
 
-			if (ord(content, at) != 58)
-				return null;
+			if (!valued)
+				seen.at[at] = true;
 
+			if (lines && !match(remark, /^(#|\/\/|\/\*)[ \t]*"[^"\r\n]*"[ \t]*,?[ \t]*$/))
+				break;
+
+			if (at >= seen.to)
+				for (let place in places_of(remark, STRING))
+					if (place.found[3] == null || place.found[3] == '')
+						push(found, { start: at + place.at, value: at + place.at, end: at + place.end, remark: true });
+
+			seen.to = max(seen.to, end);
+			at = end + (two == '/*' && size >= 0 ? 2 : 0);
+		}
+		else if (!valued && first in [ ':', '=' ]) {
 			colon = true;
 			at++;
-			continue;
 		}
+		else if (valued && !comma && first == ',') {
+			comma = true;
+			at++;
+		}
+		else if (first == '"') {
+			let end = string_end(content, at);
 
-		let next = comments[++i];
+			if (!end || is_name(content, end) || (valued && !noted))
+				break;
 
-		if (!next || !is_line(content, token) || !is_line(content, next) || skip_blanks(content, token.end) != next.start)
-			return null;
+			if (valued)
+				push(found, { start: at, value: at, end, remark: true });
 
-		at = inside(content, next);
+			valued = true;
+			comma = false;
+			at = end;
+		}
+		else {
+			let plain = valued || !colon ? null : match(substr(content, at, 100), /^('[^'\r\n]*'|[^] \t\r\n,{}["\/#]+)/);
+
+			if (!plain)
+				break;
+
+			valued = true;
+			at += length(plain[0]);
+		}
 	}
 
-	// A list, an object, or no value
-	if (match(substr(content, at, 1), /^[],{}[]/))
-		return null;
-
-	let quoted = ord(content, at) == 34;
-	let end = quoted ? string_end(content, at) : 0;
-
-	if (end && end <= limit) {
-		let behind = substr(content, end, min(limit - end, 100));
-
-		// The name of the next member
-		if (match(behind, /^[ \t\r\n]*:/))
-			return null;
-
-		if (!match(behind, /^[ \t]*[^] \t\r\n,}\/#]/))
-			return { start: at, value: at, end };
-	}
-
-	let stops = quoted ? [ 10, 13 ] : [ 10, 13, 44, 123, 125 ];
-
-	end = at;
-
-	while (end < limit && !(ord(content, end) in stops))
-		end++;
-
-	return { start: at, value: at, end };
+	return found;
 }
 
 // The value of a member whose name ends in front of "at", or null when it has
@@ -731,13 +814,15 @@ function loose_value(content, at, known, broken, colonless) {
 	let first = ord(content, value);
 	let end = first == 34 ? string_end(content, value) : 0;
 
-	// What is a name is the next one, and the "comment" the value: #x is one
-	// to Kea.
-	if (is_name(content, end)) {
-		if (value == start)
-			return null;
+	// What is a name is the next one, and a list or an object is no secret. Then
+	// what looks like comments in front of it may be the value: #x is one to Kea.
+	if (is_name(content, end) || match(substr(content, value, 1), /^([],{}[]|$)/)) {
+		end = value;
 
-		return { start, value: start, end: start + length(match(substr(content, start, 1000), /^[^\r\n]*/)[0]) };
+		while (end > start && ord(content, end - 1) in [ 32, 9, 10, 13 ])
+			end--;
+
+		return end > start ? { start, value: start, end } : null;
 	}
 
 	// What is in front of a string may be the value of a member in a comment.
@@ -745,13 +830,8 @@ function loose_value(content, at, known, broken, colonless) {
 	    /^[ \t]*[^] \t\r\n,}\/#]/))
 		return { start, value, end };
 
-	// A list or an object is no secret, and neither is a missing value. But
-	// what looks like a comment there may be one.
-	if (match(substr(content, value, 1), /^([],{}[]|$)/))
-		value = start;
-
 	// Nobody knows where one ends that has a quote too few or too many.
-	let stops = first == 34 && value != start || ord(content, value) == 34 ? [ 10, 13 ] : [ 10, 13, 44, 123, 125 ];
+	let stops = ord(content, value) == 34 ? [ 10, 13 ] : [ 10, 13, 44, 123, 125 ];
 
 	end = value;
 
@@ -767,53 +847,106 @@ const ESCAPED_WORD = /(p|\\u00[57]0)(a|\\u00[46]1)(s|\\u00[57]3)(s|\\u00[57]3)(w
 
 // The text with what "change" makes of the value of each secret member that
 // secret_values() does not find, because somebody forgot to quote it, or a
-// quote is missing or too many elsewhere. "change" gets the value, with the
-// comments in front of one that has no quotes, and the value alone.
+// quote is missing or too many elsewhere, or because it is in a comment.
+// "change" gets the value, with the comments in front of one that has no quotes,
+// the value alone, and whether it is no more than a remark.
 //
-// Every piece between two quotes is taken for a name, wherever it is: also in
-// a comment. When the text is no JSON at all, nobody can tell what is in
-// quotes, and every word with a colon or a quote behind it is taken for a name:
-// what is hidden in vain does less harm there than what is not. Only those who
-// may not change a file get to see such a text.
+// Every piece between two quotes is taken for a name. When the text is no JSON
+// at all, nobody can tell what is in quotes, and every word with a colon or a
+// quote behind it is taken for a name: what is hidden in vain does less harm
+// there than what is not. So it is in a comment, which may hold anything. Only
+// those who may not change a file get to see such a text.
 function replace_loose(content, change) {
 	let broken = jsonc.parse(content).error != null;
 	let comments = null;
 	let next = 0;
 	let known = {};
+	let seen = { to: 0, at: {} };
 	let found = [];
 	let parts = split(content, '"');
 	let at = length(parts[0]);
+	let word = index(content, '\\u') < 0 ? SECRET_WORD : ESCAPED_WORD;
+	let words = places_of(content, word);
+
+	if (length(words))
+		comments = filter(jsonc.tokens(content), token => token.comment);
 
 	// "at" is the place of the quote in front of the piece
-	for (let i = 1; i + 1 < length(parts); i++) {
+	for (let i = 1; comments && i + 1 < length(parts); i++) {
 		at += length(parts[i]) + 1;
 
 		if (!secret_member(decoded(parts[i])))
 			continue;
 
-		comments ??= filter(jsonc.tokens(content), token => token.comment);
-
 		while (next < length(comments) && comments[next].end <= at)
 			next++;
 
 		if (next < length(comments) && comments[next].start < at)
-			push(found, commented_value(content, at + 1, comments, next));
-		else
-			push(found, loose_value(content, at + 1, known, broken, broken));
+			continue;
+
+		push(found, loose_value(content, at + 1, known, broken, broken));
+
+		if (ord(content, skip_comments(content, at + 1, known)) == 58)
+			push(found, ...remarked(content, at + 1, seen, false));
 	}
 
-	at = 0;
+	for (let place in broken ? words : [])
+		if (!match(substr(content, place.end, 1), /[A-Za-z0-9._-]/))
+			push(found, loose_value(content, place.end + length(match(substr(content, place.end, 100), /^[",]*/)[0]), known, broken,
+				ord(content, place.end) == 34));
 
-	let word = index(content, '\\u') < 0 ? SECRET_WORD : ESCAPED_WORD;
-	let words = broken ? match(content, word) ?? [] : [];
+	let pieces = comments ? commented(content, comments) : [];
 
-	for (let i, part in length(words) ? split(content, word) : []) {
-		let behind = substr(part, 0, 1);
+	if (broken && comments)
+		push(pieces, ...commented(content, comments_like(content)));
 
-		if (i && !match(behind, /[A-Za-z0-9._-]/))
-			push(found, loose_value(content, at + length(match(part, /^[",]*/)[0]), known, broken, behind == '"'));
+	for (let piece in pieces) {
+		let next = 0;
+		let done = 0;
 
-		at += length(part) + length(words[i]?.[0] ?? '');
+		known = {};
+		seen = { to: 0, at: {} };
+
+		for (let name in places_of(piece.text, word)) {
+			let behind = substr(piece.text, name.end, 100);
+
+			if (match(behind, /^[A-Za-z0-9._-]/))
+				continue;
+
+			let end = name.end + length(match(behind, /^[\\"']*/)[0]);
+			let value = loose_value(piece.text, end, known, true, ord(piece.text, skip_comments(piece.text, end, known)) == 34);
+			let alone = value ? substr(piece.text, value.value, value.end - value.value) : '';
+
+			if (match(alone, NO_STRING) || value?.end <= done)
+				value = null;
+
+			// A remark stays in front of a value in quotes.
+			if (value && match(alone, /^"(\\.|[^"\\])*"$/))
+				value.start = value.value;
+
+			// Without quotes around the name this is no member of a configuration.
+			if (value) {
+				value.start = max(value.start, done);
+				value.value = max(value.value, done);
+				value.remark = ord(behind) != 34;
+				done = value.remark ? done : value.end;
+			}
+
+			while (piece.parts[next][1] <= piece.start + name.at)
+				next++;
+
+			for (let place in [ value, ...remarked(piece.text, end, seen, true) ])
+				for (let i = next; place && i < length(piece.parts) && piece.parts[i][0] < piece.start + place.end; i++) {
+					let from = skip_blanks(content, max(piece.parts[i][0], piece.start + place.start));
+					let to = min(piece.parts[i][1], piece.start + place.end);
+
+					while (to > from && ord(content, to - 1) in [ 32, 9, 10, 13 ])
+						to--;
+
+					if (from < to)
+						push(found, { start: from, value: from, end: to, remark: place.remark });
+				}
+		}
 	}
 
 	let out = [];
@@ -826,7 +959,7 @@ function replace_loose(content, change) {
 			continue;
 
 		let all = substr(content, place.start, place.end - place.start);
-		let made = change(all, alone);
+		let made = change(all, alone, place.remark);
 
 		// There may be another one in the comments in front of it.
 		if (made == all)
@@ -872,7 +1005,7 @@ function secret_values(content, tokens) {
 	let found = [];
 
 	for (let i = 0; i + 2 < length(list); i++)
-		if (list[i].string && list[i + 1].char == 58 && list[i + 2].string &&
+		if (list[i].string && list[i + 1].char == 58 && list[i + 2].string && list[i + 3]?.char != 58 &&
 		    secret_member(string_value(content, list[i])) &&
 		    index(substr(content, list[i + 2].start, list[i + 2].end - list[i + 2].start), '\n') < 0)
 			push(found, list[i + 2]);
@@ -1000,7 +1133,11 @@ function secret_texts(content) {
 		push(found, match(substr(content, token.start + 1, 200), /^[^" \t\r\n,{}]*/)[0]);
 	}
 
-	replace_loose(content, (all, value) => {
+	replace_loose(content, (all, value, remark) => {
+		// Kea does not quote what somebody noted.
+		if (remark)
+			return all;
+
 		value = unquoted(value);
 		push(found, trim(value));
 
