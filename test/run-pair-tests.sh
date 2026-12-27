@@ -138,6 +138,9 @@ write() {
 
 edit() { write "s/\"valid-lifetime\": *[0-9]*/\"valid-lifetime\": $1/"; }
 
+# Until a second has just begun
+new_second() { ucode -e 'while (clock()[1] > 50000000) sleep(5);'; }
+
 # set_clock SECONDS: by how much, back with a minus
 set_clock() { date -s "@$(($(date +%s) + $1))" >/dev/null; }
 
@@ -377,8 +380,19 @@ test_slow() {
 	check "nor when the service of the pair is started again" on one \
 		'/etc/init.d/kea-pair restart; sleep 8; [ "$(status @.level)" = wait ]'
 	check "and it does not get to the partner" on two '[ "$(lifetime)" != 3661 ] && [ "$(live_lifetime)" != 3661 ]'
-	on one 'mv /usr/sbin/kea-dhcp4.real /usr/sbin/kea-dhcp4; apply'
+	on one 'apply'
 	check "it does once it is applied" same 3661 60
+
+	# Kea starts in the second of the change, and reads it some seconds later.
+	# What is taken away goes on by default.
+	on one 'write "s/\"valid-lifetime\"/\"match-client-id\": true, &/"; apply'
+	check "a default that is written out gets to the partner" on two \
+		'until_true 60 "grep -q match-client-id $CONF && [ \"\$(status @.level)\" = ok ]"'
+	on one 'until_true 60 serves; sleep 12; new_second
+		write "s/\"match-client-id\": true, //"; /etc/init.d/kea reload'
+	check "and so does a script that takes it out and reloads the slow Kea in the same second" on two \
+		'until_true 60 "! grep -q match-client-id $CONF && [ \"\$(status @.level)\" = ok ]"'
+	on one 'mv /usr/sbin/kea-dhcp4.real /usr/sbin/kea-dhcp4'
 }
 
 # The clock is set while everything runs. More than half a minute between the

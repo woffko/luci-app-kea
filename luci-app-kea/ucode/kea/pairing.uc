@@ -641,6 +641,17 @@ export function started_after_change(env, memory, name, started) {
 	return !length(filter(changes, change => change.to + CLOCK_NOISE > started));
 };
 
+// Whether a process was started in the second its file was last changed in, as by
+// a script that writes the file and has Kea read it. Nobody can tell which was
+// first then, however long Kea took to get to its file. Only for one that was not
+// started after the change, see above.
+function started_with_change(env, memory, name, started) {
+	let changes = changes_of(env, memory, name, stretches(env, memory, started, env.status(name).uptime));
+
+	return started != null && !length(filter(changes, change =>
+		change.from > started + CLOCK_NOISE || change.to - change.from > 1 + CLOCK_NOISE));
+}
+
 // Take down when Kea was last seen without the last reading of its file, by the
 // time since the start of the system. How long after its start that was does not
 // change when the clock is set later on, but for the rounding. When it was set
@@ -938,8 +949,12 @@ function has_read(env, memory, name, here, status) {
 
 	let for_another = started_for_another(env, memory, name, asked, status);
 
-	if (read.after && !for_another)
-		return started_after_change(env, memory, name, started) || !given_another(env, memory, name, here);
+	if (read.after && !for_another) {
+		if (started_after_change(env, memory, name, started) || !given_another(env, memory, name, here))
+			return true;
+
+		return last?.pid != null && last.pid != status.pid && started_with_change(env, memory, name, started) ? null : false;
+	}
 
 	// Before the next one: other rights given to the file since make it look
 	// changed after Kea read it.

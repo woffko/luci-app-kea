@@ -4161,6 +4161,102 @@ test('a configuration that Kea got without a file does not make a change look ap
 	}
 });
 
+// Kea writes the members out which the file leaves to their default. So those that
+// a change took away are still in what it runs with, also after it read the change.
+test('a script that writes the file and starts Kea in the same second has applied it, be Kea slow or not', () => {
+	let file = (node, lease, more) => jsonc.stringify({ Dhcp4: { ...jsonc.parse(kea_file(node, lease)).config.Dhcp4, ...more } });
+
+	for (let row in [
+		// Seconds until Kea says it read its file, how long before the change it was started, and the word on
+		// it. In the last but one it had opened the file before.
+		[ 0, 0, 'runs' ], [ 1, 0, 'runs' ], [ 2, 0, 'runs' ], [ 5, 0, 'runs' ], [ 2, 0, 'runs', true ], [ 5, 2, 'written' ]
+	]) {
+		let nodes = joined(), one = nodes[0], two = nodes[1];
+		let command = one.env.command;
+		let full = text => ({ Dhcp4: { 'match-client-id': true, ...json(text).Dhcp4 } });
+
+		one.digest = two.digest = text => sprintf('%J', sort(keys(full(text).Dhcp4))) + json(text).Dhcp4['valid-lifetime'];
+		one.env.command = (name, order) => {
+			let reply = command(name, order);
+
+			return order.command == 'config-get' ? { ...reply, arguments: full(one.seen) } : reply;
+		};
+
+		edit(one, file(one, 150, { 'match-client-id': true }));
+		apply(one);
+		rounds(one, two, 5);
+		equal([ one.memory.words.dhcp4.state, lease_of(two), json(two.seen).Dhcp4['match-client-id'] ], [ 'runs', 150, true ]);
+		now += 60;
+		step(one);
+		now += 1;
+
+		let old = one.seen;
+
+		if (row[1]) {
+			one.start();
+			now += row[1];
+		}
+
+		save(one, file(one, 150, {}));
+
+		if (!row[1])
+			one.start();
+
+		one.loaded = now += row[0];
+		one.read_at = one.clock;
+		one.seen = row[3] ? old : fs.readfile(one.file);
+		now += 1;
+		rounds(one, two, 5);
+		equal([ one.memory.words.dhcp4.state, one.seen == fs.readfile(one.file), json(two.seen).Dhcp4['match-client-id'] ],
+			[ row[2], true, row[2] == 'runs' ? null : true ], sprintf('%J', row));
+	}
+});
+
+test('but not when Kea was seen between, or nobody knows the time of the change', () => {
+	for (let what in [ 'seen', 'no time', 'first look' ]) {
+		let nodes = joined(), one = nodes[0], two = nodes[1];
+
+		now += 60;
+		pairing.watch_clock(one.env, one.memory);
+		step(one);
+		now += 1;
+		one.start();
+
+		if (what == 'seen') {
+			step(one);
+			save(one, kea_file(one, 240));
+		}
+		else if (what == 'first look') {
+			save(one, kea_file(one, 240));
+			one.loaded = now += 2;
+			one.seen = kea_file(one, 230);
+			delete one.memory.loaded.dhcp4;
+		}
+		else {
+			// Nobody looked for a while, and the clock never showed that time.
+			now += 40;
+			save(one, kea_file(one, 240));
+			one.env.changed = () => 2900000000;
+			now += 20;
+			pairing.watch_clock(one.env, one.memory);
+		}
+
+		step(one);
+		now += 10;
+		step(one);
+		equal(one.memory.words.dhcp4.state, 'written', what);
+
+		// As by "config-set"
+		one.commands = [];
+		one.loaded = now;
+		one.read_at = one.clock;
+		one.seen = kea_file(one, 260);
+		now += 5;
+		rounds(one, two, 3);
+		equal([ one.memory.words.dhcp4.state, 'config-reload' in one.commands, lease_of(two) ], [ 'written', false, 100 ], what);
+	}
+});
+
 test('a reading of which nobody can tell what it was does not apply a change', () => {
 	for (let what in [ 'no copy', 'no answer' ]) {
 		let nodes = joined(), one = nodes[0], two = nodes[1];
