@@ -3,6 +3,7 @@
 import * as fs from 'fs';
 import { test, equal, ok, tmpdir, rm_rf, mode, done } from './lib.uc';
 import * as config from 'luci.kea.config';
+import * as jsonc from 'luci.kea.jsonc';
 
 // These tests replace the Kea binary with a validator that accepts any JSON
 // object, so they run on any machine. test/ucode/target/config.uc repeats
@@ -936,6 +937,73 @@ test('the password in a URL is a secret in what a reader sees, too', () => {
 
 	equal(masked, { content: '{ "url": "http://admin:' + config.MASK + '@10.0.0.1:8001/", "other": "http://10.0.0.1:8001/a@b" }',
 		masked: 1 });
+});
+
+test('a secret in a comment is hidden up to the end of the comment and no further', () => {
+	const M = config.MASK;
+
+	for (let row in [
+		// What looks like another comment in it is the value.
+		[ '{ "a": [\n// "password": // Real99\n"br-lan" ] }', `{ "a": [\n// "password": ${M}\n"br-lan" ] }` ],
+		[ '{ "a": [\n// "password": #Real99\n"br-lan" ] }', `{ "a": [\n// "password": ${M}\n"br-lan" ] }` ],
+		[ '{ "a": [\n# "secret":\t/* Real99\n/* ok */ "br-lan" ] }', `{ "a": [\n# "secret":\t${M}\n/* ok */ "br-lan" ] }` ],
+		[ '{ /* "password": Real99 */ "a": 1 }', `{ /* "password": ${M} */ "a": 1 }` ],
+		[ '{ /* "password": Real99*/ "a": 1 }', `{ /* "password": ${M}*/ "a": 1 }` ],
+		[ '{ /*\n "password": "Real99\n "user": 1 */ "a": 1 }', `{ /*\n "password": ${M}\n "user": 1 */ "a": 1 }` ],
+		[ '{ /* "password": Real99, "user": "x" */ "a": 1 }', `{ /* "password": ${M}, "user": "x" */ "a": 1 }` ],
+		[ '{ // "password": "a\\"Real99"\n"a": 1 }', `{ // "password": "${M}"\n"a": 1 }` ],
+		[ '{ // "password": "a"Real99"\n"a": 1 }', `{ // "password": "${M}"\n"a": 1 }` ],
+		[ '{ "password": /* "password": Real98 */ "Real99" }', `{ "password": /* "password": ${M} */ "${M}" }` ],
+		[ '{ /* "password": "Real99 */ "a": 1 }', `{ /* "password": ${M} */ "a": 1 }` ],
+		[ '{ // "password": "a\\", Real99"\n"a": 1 }', `{ // "password": "${M}"\n"a": 1 }` ],
+		[ '{ "a": /* "password": "Real99 */ "" }', `{ "a": /* "password": ${M} */ "" }` ],
+		// Commented out line by line
+		[ '{\n# "password":\n#"Real99"\n"b": 2 }', `{\n# "password":\n#"${M}"\n"b": 2 }` ],
+		[ '{\n// "password":\n//   "Real99",\n// "a": 1\n"b": 2 }', `{\n// "password":\n//   "${M}",\n// "a": 1\n"b": 2 }` ],
+		[ '{\n# "password":\n\t# Real99\n"b": 2 }', `{\n# "password":\n\t# ${M}\n"b": 2 }` ],
+		// Nothing to hide
+		[ '{ /* "password": */ "a": 1 }', null ],
+		[ '{ // "password":\n"a": "b" }', null ],
+		[ '{ // "password"\n"a": "b" }', null ],
+		[ '{ // "password":\n/* "x" */ "a": "b" }', null ],
+		[ '{ // "password": {\n"a": "b" }', null ],
+		[ '{ // "password":\n"a": "b" // "c"\n}', null ],
+		[ '{ /* "password": */ // "x"\n"a": "b" }', null ],
+		[ '{\n// "password":\n// "user": "x"\n"a": "b" }', null ],
+		[ '{ /* the "password" is "x" */ "a": "b" }', null ],
+		[ '{ // "password": null\n"a": "b" }', null ]
+	]) {
+		let found = config.mask_secrets(row[0]);
+
+		equal(found.content, row[1] ?? row[0], row[0]);
+		equal(jsonc.parse(found.content).error, null, found.content);
+
+		if (row[1])
+			equal(index(config.mask_known(ctx, 'bad Real99 on br-lan', row[0]), 'Real99'), -1, row[0]);
+	}
+});
+
+test('one error in a file does not show a secret, wherever it is', () => {
+	for (let text in [
+		// The name with escapes, and a quote is missing
+		'{ "\\u0070assword: "Real99" }', '{ "p\\u0061ssw\\u006Frd": "Real99 }', '{ "key-\\u0053e\\u0063ret" "Real99" }',
+		// In a comment, or around one
+		'{ "a": x, // "password": // Real99\n"b": "c" }', '{ "a": x, /* "password": Real99 */ "b": "c" }',
+		'{ "a": x, "password": /* "secret": Real99 */ "Real99" }', '{ "a": x, "password"/* "secret": #Real99\n */: true }',
+		'{ "a": x, /* "secret": "b"\t*/"password": # it"s\nReal99 }',
+		// More than one line in a string
+		'{ "a": x, "password": "a\\", Real99" }', '{ password": "a\\", Real99" }',
+		'{ "url": http://x/, "password":\n "Real99" }',
+		'{ "a": "x", "password": "Real99\n, "b": "c" }', '{ "password": "a\\"b" Real99 }'
+	])
+		equal(index(config.mask_secrets(text).content, 'Real99'), -1, text);
+
+	equal(config.mask_secrets('{ "a": x, "b": "\\u0041", "c": "\\u0070ass" }').masked, 0);
+
+	// One value may begin in another one. Nothing else is lost or doubled then.
+	equal(config.mask_secrets('{ "password": secret": "Real99", "b": 1 }').content, `{ "password": ${config.MASK}, "b": 1 }`);
+	equal(config.mask_secrets('{ "password": x "secret": Real99, "b": 1 }').content, `{ "password": ${config.MASK}, "b": 1 }`);
+	equal(config.mask_secrets('{ "password": "Real98, "secret": # c\n"Real99", "b": 1 }').content, `{ "password": ${config.MASK}, "b": 1 }`);
 });
 
 rm_rf(root);

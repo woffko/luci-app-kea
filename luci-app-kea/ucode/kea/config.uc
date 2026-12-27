@@ -628,12 +628,84 @@ function skip_strays(content, at, known) {
 	}
 }
 
+// Whether a comment goes to the end of its line, and the place of the first
+// character in it.
+function is_line(content, token) {
+	return substr(content, token.start, 2) != '/*';
+}
+
+function inside(content, token) {
+	return token.start + (substr(content, token.start, 1) == '#' ? 1 : 2);
+}
+
+// The value of a member that is written out in the comment "comments[i]" and
+// whose name ends in front of "at": { start, value, end }, or null. It never
+// goes on behind the comment, whatever signs of another one are in it. Only a
+// member that was commented out line by line does so in the next line.
+function commented_value(content, at, comments, i) {
+	let colon = false;
+	let limit;
+
+	while (true) {
+		let token = comments[i];
+
+		limit = is_line(content, token) ? token.end : token.end - 2;
+		at = skip_blanks(content, at);
+
+		if (at < limit) {
+			if (colon)
+				break;
+
+			if (ord(content, at) != 58)
+				return null;
+
+			colon = true;
+			at++;
+			continue;
+		}
+
+		let next = comments[++i];
+
+		if (!next || !is_line(content, token) || !is_line(content, next) || skip_blanks(content, token.end) != next.start)
+			return null;
+
+		at = inside(content, next);
+	}
+
+	// A list, an object, or no value
+	if (match(substr(content, at, 1), /^[],{}[]/))
+		return null;
+
+	let quoted = ord(content, at) == 34;
+	let end = quoted ? string_end(content, at) : 0;
+
+	if (end && end <= limit) {
+		let behind = substr(content, end, min(limit - end, 100));
+
+		// The name of the next member
+		if (match(behind, /^[ \t\r\n]*:/))
+			return null;
+
+		if (!match(behind, /^[ \t]*[^] \t\r\n,}\/#]/))
+			return { start: at, value: at, end };
+	}
+
+	let stops = quoted ? [ 10, 13 ] : [ 10, 13, 44, 123, 125 ];
+
+	end = at;
+
+	while (end < limit && !(ord(content, end) in stops))
+		end++;
+
+	return { start: at, value: at, end };
+}
+
 // The value of a member whose name ends in front of "at", or null when it has
 // none: { start, value, end }. Without quotes it is all up to the end of the
 // line or of the member, and "start" is that of the comments in front of it.
 // In a "broken" text quotes may be anywhere. With "colonless" the colon may be
 // missing as well.
-function loose_value(content, at, known, broken, colonless, in_comment) {
+function loose_value(content, at, known, broken, colonless) {
 	let start = skip_comments(content, at, known);
 
 	if (ord(content, start) == 58 || (broken && ord(content, start) == 61))
@@ -645,14 +717,16 @@ function loose_value(content, at, known, broken, colonless, in_comment) {
 		return null;
 
 	let value = skip_comments(content, start, known);
-	let strays = false;
 
-	if (broken) {
-		let behind = skip_strays(content, value, known);
+	// Of a text that is in order this is a number or a list, or a string that
+	// was found before.
+	if (!broken) {
+		let plain = match(substr(content, value, 100), /^[^] \t\r\n,:"\/#{}[]+/);
 
-		strays = behind != value;
-		value = behind;
+		return plain ? { start, value, end: value + length(plain[0]) } : null;
 	}
+
+	value = skip_strays(content, value, known);
 
 	let first = ord(content, value);
 	let end = first == 34 ? string_end(content, value) : 0;
@@ -666,18 +740,15 @@ function loose_value(content, at, known, broken, colonless, in_comment) {
 		return { start, value: start, end: start + length(match(substr(content, start, 1000), /^[^\r\n]*/)[0]) };
 	}
 
-	if (end && !(broken && match(substr(content, end, 100), end - value == 2 ? /^[ \t]*[^] \t\r\n,}]/ :
-	    /^[ \t]*[^] \t\r\n,}\/#]/)))
-		return { start: strays ? start : value, value, end };
+	// What is in front of a string may be the value of a member in a comment.
+	if (end && !match(substr(content, end, 100), end - value == 2 ? /^[ \t]*[^] \t\r\n,}]/ :
+	    /^[ \t]*[^] \t\r\n,}\/#]/))
+		return { start, value, end };
 
 	// A list or an object is no secret, and neither is a missing value. But
-	// what looks like a comment there may be one, unless the text is in order.
-	if (match(substr(content, value, 1), /^([],{}[]|$)/)) {
-		if (!broken && !in_comment(at))
-			return null;
-
+	// what looks like a comment there may be one.
+	if (match(substr(content, value, 1), /^([],{}[]|$)/))
 		value = start;
-	}
 
 	// Nobody knows where one ends that has a quote too few or too many.
 	let stops = first == 34 && value != start || ord(content, value) == 34 ? [ 10, 13 ] : [ 10, 13, 44, 123, 125 ];
@@ -689,6 +760,10 @@ function loose_value(content, at, known, broken, colonless, in_comment) {
 
 	return { start, value, end };
 }
+
+// What the name of a secret member ends with, also with escapes in it
+const SECRET_WORD = /password|secret/ig;
+const ESCAPED_WORD = /(p|\\u00[57]0)(a|\\u00[46]1)(s|\\u00[57]3)(s|\\u00[57]3)(w|\\u00[57]7)(o|\\u00[46]f)(r|\\u00[57]2)(d|\\u00[46]4)|(s|\\u00[57]3)(e|\\u00[46]5)(c|\\u00[46]3)(r|\\u00[57]2)(e|\\u00[46]5)(t|\\u00[57]4)/ig;
 
 // The text with what "change" makes of the value of each secret member that
 // secret_values() does not find, because somebody forgot to quote it, or a
@@ -704,15 +779,6 @@ function replace_loose(content, change) {
 	let broken = jsonc.parse(content).error != null;
 	let comments = null;
 	let next = 0;
-	// Asked for one place after the other
-	let in_comment = at => {
-		comments ??= filter(jsonc.tokens(content), token => token.comment);
-
-		while (next < length(comments) && comments[next].end < at)
-			next++;
-
-		return next < length(comments) && comments[next].start < at;
-	};
 	let known = {};
 	let found = [];
 	let parts = split(content, '"');
@@ -722,21 +788,32 @@ function replace_loose(content, change) {
 	for (let i = 1; i + 1 < length(parts); i++) {
 		at += length(parts[i]) + 1;
 
-		if (secret_member(decoded(parts[i])))
-			push(found, loose_value(content, at + 1, known, broken, broken, in_comment));
+		if (!secret_member(decoded(parts[i])))
+			continue;
+
+		comments ??= filter(jsonc.tokens(content), token => token.comment);
+
+		while (next < length(comments) && comments[next].end <= at)
+			next++;
+
+		if (next < length(comments) && comments[next].start < at)
+			push(found, commented_value(content, at + 1, comments, next));
+		else
+			push(found, loose_value(content, at + 1, known, broken, broken));
 	}
 
 	at = 0;
 
-	for (let i, part in broken ? split(content, /password|secret/i) : []) {
+	let word = index(content, '\\u') < 0 ? SECRET_WORD : ESCAPED_WORD;
+	let words = broken ? match(content, word) ?? [] : [];
+
+	for (let i, part in length(words) ? split(content, word) : []) {
 		let behind = substr(part, 0, 1);
 
 		if (i && !match(behind, /[A-Za-z0-9._-]/))
-			push(found, loose_value(content, at + length(match(part, /^[",]*/)[0]), known, broken, behind == '"',
-				in_comment));
+			push(found, loose_value(content, at + length(match(part, /^[",]*/)[0]), known, broken, behind == '"'));
 
-		at += length(part);
-		at += lc(substr(content, at, 8)) == 'password' ? 8 : 6;
+		at += length(part) + length(words[i]?.[0] ?? '');
 	}
 
 	let out = [];
@@ -745,11 +822,20 @@ function replace_loose(content, change) {
 	for (let place in sort(filter(found, place => place != null), (a, b) => a.start - b.start || b.end - a.end)) {
 		let alone = substr(content, place.value, place.end - place.value);
 
-		if (place.start < done || match(trim(alone), NO_STRING))
+		if (place.end <= done || match(trim(alone), NO_STRING))
 			continue;
 
-		push(out, substr(content, done, place.start - done),
-			change(substr(content, place.start, place.end - place.start), alone));
+		let all = substr(content, place.start, place.end - place.start);
+		let made = change(all, alone);
+
+		// There may be another one in the comments in front of it.
+		if (made == all)
+			continue;
+
+		// One that begins in what was replaced goes along with it.
+		if (place.start >= done)
+			push(out, substr(content, done, place.start - done), made);
+
 		done = place.end;
 	}
 
@@ -1246,18 +1332,11 @@ export function pin_backup(ctx, name, id) {
 	return keep_backups(ctx, kept);
 };
 
-// Copy the current config file into the backup directory and drop the
-// oldest backups beyond ctx.backup_keep. Returns the backup id, '' when
-// there is no file to back up, or null on failure.
-export function backup(ctx, name) {
-	let file = path(ctx, name);
-
-	if (!is_file(file))
-		return '';
-
-	let content = fs.readfile(file);
-
-	if (content == null || !mkdir_p(ctx.backup_dir, 0o700))
+// Put a text into the backup directory as a former version of a file and drop
+// the oldest backups beyond ctx.backup_keep. Returns the backup id, or null on
+// failure.
+export function keep_text(ctx, name, content) {
+	if (!mkdir_p(ctx.backup_dir, 0o700))
 		return null;
 
 	fs.chmod(ctx.backup_dir, 0o700);
@@ -1288,6 +1367,18 @@ export function backup(ctx, name) {
 		fs.unlink(backup_path(ctx, name, ids[i]));
 
 	return id;
+};
+
+// The same with the present file. Returns '' when there is none.
+export function backup(ctx, name) {
+	let file = path(ctx, name);
+
+	if (!is_file(file))
+		return '';
+
+	let content = fs.readfile(file);
+
+	return content != null ? keep_text(ctx, name, content) : null;
 };
 
 export function list_backups(ctx, name) {
