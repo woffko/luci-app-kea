@@ -456,6 +456,16 @@ if (sockets) {
 			{ result: 0, arguments: { command: 'status-get', sockets: { status: 'ready' } } });
 	});
 
+	test('the reply of a daemon with a large configuration is read whole', () => {
+		serve('large');
+
+		let reply = runtime.control(sctx, 'dhcp4', 'config-get');
+
+		equal(reply.result, 0);
+		equal(length(reply.arguments.reservations), 5000);
+		equal(reply.arguments.reservations[4999].hostname, sprintf('host-%0250d', 4999));
+	});
+
 	test('a daemon that takes the command and does not answer is not waited for', () => {
 		serve('silent');
 
