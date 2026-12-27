@@ -165,13 +165,18 @@ landed.
   audit, and signs, names and values in any order in one of 170. After the
   new rules 100,000 such texts show none. The first of these rules put the
   mask in front of a slash and so ended the comment it was in, which only the
-  second kind of text found. Every condition of the masking has a text in the
-  tests now that fails without it, and those for which none could be found
-  were taken out.
+  second kind of text found. Every new condition of the masking has a text in
+  the tests that fails without it, but for one that only saves time, and those
+  for which none could be found were taken out.
 - What a change brought is compared by the place it is in, and what a real
-  Kea makes of each of 273 kinds of change is judged right in both
-  directions. With 10,000 reservations that takes two seconds on the
+  Kea makes of each of 273 kinds of change is judged right, read and not
+  read, but for a few that leave Kea as it was. With 10,000 reservations that takes two seconds on the
   computer it was written on, where the first version took twelve.
+- A dozen mutations of that comparison were not caught at first. While tests
+  for them were written, random configurations showed one more fault: a default
+  that was written into a subnet passed for read, since Kea says of every
+  subnet what it has from the server. What Kea itself says of the server and
+  the network tells that now.
 - The time of a version is never one to come, and one that is made on top of
   such a version has its own time behind it.
 - Found on the way, and in `0.17.3` as well: the JSON reader of ucode does
