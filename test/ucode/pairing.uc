@@ -2325,6 +2325,49 @@ function joined6() {
 	return nodes;
 }
 
+// Kea is started in the second in which its file was written, so only the note of the
+// reload tells that it has read it, and the next reload takes the place of that note.
+test('what a reload proved is known after the next one, also of a file that was not looked at', () => {
+	for (let what in [ 'a version of the partner waits', 'a version of the partner comes in the same look' ]) {
+		let nodes = joined6(), one = nodes[0], two = nodes[1];
+		let waits = what == 'a version of the partner waits';
+
+		if (waits) {
+			// Saved there and not applied, and later than what follows here
+			two.clock = 900;
+			edit6(two, kea_file6(two, 1100));
+			rounds(one, two, 2);
+			equal([ one.memory.words.dhcp6.state, one.memory.words.dhcp6.code ], [ 'waits', 'author' ], what);
+			now += 60;
+			edit6(one, kea_file6(one, 1200));
+			apply(one);
+			step(one);
+			now += 60;
+			edit(one, kea_file(one, 300));
+			apply(one);
+			rounds(one, two, 2);
+			now += 60;
+			edit(two, kea_file(two, 310));
+			now += 5;
+			two.start();
+		}
+		else {
+			edit(two, kea_file(two, 310));
+			apply(two);
+			step(two);
+			carry(two, one);
+			edit6(one, kea_file6(one, 1200));
+			apply(one);
+		}
+
+		rounds(one, two, 4);
+		equal([ one.memory.words.dhcp4.state, lease_of(one), lease6_of(one) ], [ 'runs', 310, 1200 ], what);
+
+		if (!waits)
+			equal([ one.memory.words.dhcp6.state, lease6_of(two), verdict(one).level ], [ 'runs', 1200, 'ok' ], what);
+	}
+});
+
 test('an edit that makes no difference to Kea is applied like any other', () => {
 	// Kea gives the same hash with another order of the reservations, or with
 	// a default written out.

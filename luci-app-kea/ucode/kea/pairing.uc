@@ -1264,6 +1264,31 @@ function hindrance(status) {
 	return null;
 }
 
+// Note which daemons have read their file, where the last reload that somebody asked
+// for tells. The next one takes its place, be it for another file, and then nobody
+// can tell any more. So this comes before anything is changed, and also for a file
+// that is not looked at now, because a version of the partner waits.
+function note_asked(env, memory, own) {
+	for (let name in config.CONFIG_ORDER) {
+		let asked = env.asked(name);
+		let daemon = env.daemon(name);
+
+		if (text(asked?.sig) == '' || asked.sig == memory.loaded[name]?.sig || !daemon.running)
+			continue;
+
+		let here = local(env, name, own);
+
+		if (!here.exists || here.sig != asked.sig)
+			continue;
+
+		let status = env.status(name);
+
+		if (status.reachable ? has_read(env, memory, name, here, status) :
+		    (status.reason in NO_SOCKET && has_started_with(env, memory, name, here)))
+			note_loaded(env, memory, name, here, status.pid ?? daemon.pid, () => status.reachable ? env.hash(name) : '');
+	}
+}
+
 // Whether this node runs the daemons that are switched on, and no others:
 // true, false, or null when none runs. /etc/init.d/kea has procd keep an
 // instance of every one that is switched on, also of one that ended by itself.
@@ -2280,6 +2305,9 @@ export function step(env, memory) {
 
 	if (memory.state.enabled && named) {
 		let words = memory.trial ? memory.words : {};
+
+		if (!memory.trial)
+			note_asked(env, memory, own);
 
 		for (let name in pair.ITEMS) {
 			if (memory.trial || (env.installed && !env.installed())) {
