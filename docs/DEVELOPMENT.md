@@ -309,7 +309,7 @@ TARGET_SSH="ssh root@<target>" BASE_URL=http://<target> \
 
 The script copies the tests to the target, runs the backend tests against
 the installed library, loads the fixtures the browser tests need, runs the
-nine browser tests, and removes the fixtures again, also when a test
+ten browser tests, and removes the fixtures again, also when a test
 failed. The rest of this section is what it does, step by step, for running
 one test by hand.
 
@@ -435,7 +435,7 @@ node test/browser/screenshots.js ha ha-checks
 - **Tests on OpenWrt in QEMU**: boots the official OpenWrt image, installs
   Kea from the OpenWrt package repository and the package of the build job,
   and runs `test/run-target-tests.sh`: the backend tests on the router and
-  the nine browser tests. A failed run keeps its screenshots and the console
+  the ten browser tests. A failed run keeps its screenshots and the console
   of the machine as the artifact `target-test-failure`. The job takes two to
   six minutes. Starting the machine, installing Kea and running the tests is
   about a minute and a half of that, with KVM, which the runner lets the job

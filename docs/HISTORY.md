@@ -29,6 +29,14 @@ landed.
   that was ahead more than once. In 19,000 random cases of edits made apart the
   later one won each time; with `0.17.4` the earlier one did in 8 of 100, with
   clocks that are wrong far more often than real ones.
+- Four agents reviewed the changes, one part each, and four others tried to
+  refute what they found. 25 of 26 findings held, and are fixed. The worst
+  ones were new in this version, before its release: `\u0000` in front of a password switched off the
+  search for secrets, a daemon that was switched off on a node of a pair could
+  not be applied, and Revert on one node undid what the partner had changed
+  meanwhile. 5500 random files and 45 chosen ones, judged by the real Kea 3.0.4,
+  show no secret in a file that names one, and no valid file is withheld from a
+  reader but one with lists more than 30 deep.
 
 ## 2026-12-28: Release `v0.17.4`
 
