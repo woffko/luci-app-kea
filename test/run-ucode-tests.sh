@@ -55,7 +55,7 @@ run() {
 FILES="test/ucode/net.uc test/ucode/jsonc.uc test/ucode/config.uc test/ucode/pair.uc test/ucode/pairing.uc test/ucode/importer.uc test/ucode/runtime.uc test/ucode/openwrt.uc test/ucode/cluster.uc test/ucode/setup.uc"
 
 if [ "$TARGET" = 1 ]; then
-	FILES="$FILES test/ucode/target/config.uc test/ucode/target/service.uc test/ucode/target/import.uc test/ucode/target/runtime.uc test/ucode/target/node.uc test/ucode/target/answer.uc"
+	FILES="$FILES test/ucode/target/config.uc test/ucode/target/service.uc test/ucode/target/import.uc test/ucode/target/runtime.uc test/ucode/target/node.uc test/ucode/target/changes.uc test/ucode/target/answer.uc"
 fi
 
 FAILED=0

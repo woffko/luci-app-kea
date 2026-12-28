@@ -63,12 +63,9 @@ return baseclass.extend({
 		});
 	},
 
-	/*
-	 * Show the lines a save would change. "lines" is the result of
-	 * model.lineDiff(); "note" is an optional remark shown above them.
-	 */
-	showChanges: function(lines, note) {
-		var body = lines.length ?
+	/* The lines that differ between two texts, from model.lineDiff() */
+	renderChanges: function(lines) {
+		return lines.length ?
 			E("pre", {
 				"class": "kea-changes",
 				"style": "max-height: 28rem; overflow: auto; white-space: pre-wrap; tab-size: 2"
@@ -77,10 +74,16 @@ return baseclass.extend({
 					[ line.op === "@" ? "…" : line.op + " " + line.text ]);
 			})) :
 			E("p", { "class": "kea-changes" }, _("There are no changes."));
+	},
 
+	/*
+	 * Show the lines a save would change. "lines" is the result of
+	 * model.lineDiff(); "note" is an optional remark shown above them.
+	 */
+	showChanges: function(lines, note) {
 		ui.showModal(_("Changes"), [
 			note ? E("p", {}, [ note ]) : "",
-			body,
+			this.renderChanges(lines),
 			E("div", { "class": "right" }, [
 				E("button", { "class": "btn", "click": ui.hideModal }, _("Close"))
 			])

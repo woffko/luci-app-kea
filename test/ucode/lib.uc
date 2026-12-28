@@ -6,6 +6,11 @@ import * as fs from 'fs';
 
 let count = 0;
 let failed = 0;
+let skipped = 0;
+
+// TEST_PART=2/4 runs every fourth test, from the second on: for a file whose
+// tests do not build on each other, to have its parts run side by side.
+const PART = match(getenv('TEST_PART') ?? '', /^([0-9]+)\/([0-9]+)$/);
 
 export function deep_equal(a, b) {
 	if (type(a) != type(b))
@@ -48,6 +53,11 @@ export function ok(value, label) {
 
 export function test(name, fn) {
 	count++;
+
+	if (PART && count % +PART[2] != +PART[1] % +PART[2]) {
+		skipped++;
+		return;
+	}
 
 	try {
 		fn();

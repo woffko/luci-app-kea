@@ -1695,7 +1695,7 @@ function roll_back(env, memory) {
 		let restored = current != null && config.restore(env.ctx, name, trial.ran ?? trial.backup, trial.written, (id, sig) => {
 			trial.restoring = sig;
 			return save_memory(env.ctx, memory);
-		});
+		}, true);
 
 		if (!restored?.result)
 			return { version: trial.version, state: 'failed', code: 'rollback-failed' };

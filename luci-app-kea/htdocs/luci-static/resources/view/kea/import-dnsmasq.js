@@ -3,6 +3,7 @@
 "require view";
 "require ui";
 "require kea.backend as backend";
+"require kea.changes as changes";
 "require kea.dialogs as dialogs";
 "require kea.pairbox as pairbox";
 
@@ -135,7 +136,9 @@ return view.extend({
 		});
 
 		if (result.changed)
-			lines.push("", _("Reload or restart Kea on the Services page to apply the new reservations."));
+			lines.push("", _("The new reservations are not applied yet. Apply them with Unsaved Changes at the top of the page."));
+
+		changes.refresh();
 
 		ui.addNotification(null, E("pre", { "style": "white-space: pre-wrap" }, [ lines.join("\n") ]), "info");
 	},

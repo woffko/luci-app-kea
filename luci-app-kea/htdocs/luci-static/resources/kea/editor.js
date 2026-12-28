@@ -95,14 +95,15 @@ function createView(familyName) {
 			var parsed = model.parseConfig(response.content || "{}");
 
 			this.revision = response.revision;
-			this.parseError = parsed.error;
+			/* A file with a secret and an error is not shown to who may only read. */
+			this.parseError = response.withheld ? response.validation || _("hidden") : parsed.error;
 			this.config = parsed.config;
 			this.hasComments = parsed.hasComments;
 			/* What the file on disk has that Kea will not start with. */
 			this.warnings = response.warnings || [];
-			this.tabs = parsed.error ? [] : model.buildTabs(familyName, parsed.config, this.interfaces);
-			this.global = parsed.error ? null : model.buildGlobal(familyName, parsed.config);
-			this.ha = parsed.error ? null : haModel.build(familyName, parsed.config);
+			this.tabs = this.parseError ? [] : model.buildTabs(familyName, parsed.config, this.interfaces);
+			this.global = this.parseError ? null : model.buildGlobal(familyName, parsed.config);
+			this.ha = this.parseError ? null : haModel.build(familyName, parsed.config);
 
 			if (this.active === HA && !this.showsHa())
 				this.active = 0;
@@ -718,6 +719,10 @@ function createView(familyName) {
 				return Promise.resolve();
 
 			if (model.deepEqual(config, this.config)) {
+				/* What was saved before may still wait to be applied. */
+				if (apply)
+					return backend.applyWaiting();
+
 				backend.notify(_("There are no changes to save."));
 				return Promise.resolve();
 			}

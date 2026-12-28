@@ -23,11 +23,11 @@ var ITEM_LABELS = {
 var PROBLEMS = {
 	"silent": _("%1$s has said nothing about the shared configuration yet. It needs this version of luci-app-kea, and ha-cluster running on both nodes."),
 	"behind": _("%1$s has not taken over the latest change of %2$s yet."),
-	"not-applied": _("%2$s: a change is saved on %1$s and not applied there. Reload Kea on the Services page of that node; the other node takes the change once %1$s runs with it."),
+	"not-applied": _("%2$s: a change is saved on %1$s and not applied there. Apply it on that node, with Unsaved Changes at the top of the page or with Reload on the Services page; the other node takes the change once %1$s runs with it."),
 	"author": _("%1$s waits with %2$s until the other node runs with the new configuration."),
 	"partner-away": _("%1$s has a newer configuration of %2$s waiting and goes on with the former one, because its partner cannot stand in for it at the moment. It takes the new one when the partner is back."),
 	"maintenance": _("%1$s is in maintenance and takes the newer configuration of %2$s when that is over."),
-	"unapplied": _("%1$s has a change of %3$s that is saved and not applied. To take the configuration of %2$s would apply it along, so that waits. Reload Kea on the Services page of that node."),
+	"unapplied": _("%1$s has a change of %3$s that is saved and not applied. To take the configuration of %2$s would apply it along, so that waits. Apply it on that node, with Unsaved Changes at the top of the page or with Reload on the Services page."),
 	"unapplied-invalid": _("%1$s has a file for %3$s that Kea does not accept. To take the configuration of %2$s would have Kea read that file as well, so that waits. Correct the file on that node."),
 	"no-status": _("%1$s has a newer configuration of %2$s waiting. Kea there does not answer on its control socket, so it is not known whether the other node can stand in for it. Restart Kea on that node."),
 	"starting": _("%1$s has the new configuration, and %2$s is still starting there."),

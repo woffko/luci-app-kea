@@ -337,7 +337,7 @@ function started(pid) {
 	return pid && length(words) > 19 ? +words[19] / 100.0 : null;
 }
 
-function daemon(ctx, name) {
+export function daemon(ctx, name) {
 	let known = config.CONFIGS[name];
 	let state = instances_of(ctx, 'kea')[known.instance];
 
@@ -351,7 +351,7 @@ function daemon(ctx, name) {
 		pid: state?.pid,
 		started: started(state?.pid)
 	};
-}
+};
 
 function daemon_status(ctx, name) {
 	let reply = runtime.control(ctx, name, 'status-get');

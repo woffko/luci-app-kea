@@ -2,6 +2,7 @@
 "require baseclass";
 "require rpc";
 "require ui";
+"require kea.changes as changes";
 "require kea.dialogs as dialogs";
 
 /*
@@ -28,6 +29,20 @@ var callSaveConfig = rpc.declare({
 	object: "luci.kea",
 	method: "saveConfig",
 	params: [ "name", "content", "base" ],
+	expect: { "": {} }
+});
+
+/* What is saved and not in force, with the texts of the files */
+var callWaitingRaw = rpc.declare({
+	object: "luci.kea",
+	method: "getWaitingRaw",
+	expect: { waiting: [] }
+});
+
+var callRevertWaiting = rpc.declare({
+	object: "luci.kea",
+	method: "revertWaiting",
+	params: [ "revisions" ],
 	expect: { "": {} }
 });
 
@@ -571,6 +586,8 @@ return baseclass.extend({
 				return false;
 			}
 
+			changes.refresh();
+
 			if (withEffect(result.warnings, "no-start").length)
 				self.notifyWarnings(name, withEffect(result.warnings, "no-start"));
 
@@ -593,6 +610,8 @@ return baseclass.extend({
 			if (!saved)
 				return false;
 
+			changes.refresh();
+
 			/* What only matters at the next boot is shown on the page, not here. */
 			warnings = withEffect(saved.warnings, "no-start");
 
@@ -602,7 +621,7 @@ return baseclass.extend({
 			if (!apply) {
 				if (!warnings.length)
 					notify(self.daemonName(name) + ": " +
-						_("configuration saved. Reload or restart Kea to apply it."));
+						_("configuration saved, not applied yet. Apply it with Save & Apply, or with Unsaved Changes at the top of the page."));
 
 				return true;
 			}
@@ -624,13 +643,101 @@ return baseclass.extend({
 
 		return callInitAction(action, false).then(function(result) {
 			if (!result || !result.reason)
-				return result;
+				return changes.refresh().then(function() {
+					return result;
+				});
 
 			return dialogs.ask(restart ? _("Restart Kea") : _("Reload Kea"), [
 				E("p", {}, [ RELOAD_REASONS[result.reason] || RELOAD_REASONS["partner-away"] ]),
 				E("p", {}, _("Clients may get no answer until Kea has read its files and is ready again, usually for less than half a minute. Addresses in use stay valid."))
 			], restart ? _("Restart anyway") : _("Reload anyway")).then(function(confirmed) {
 				return confirmed ? callInitAction(action, true) : { later: true };
+			}).then(function(answer) {
+				return changes.refresh().then(function() {
+					return answer;
+				});
+			});
+		});
+	},
+
+	/*
+	 * What is saved and not in force: [ { name, kind } ], see changes.uc. Who may
+	 * change the files gets their texts with it.
+	 */
+	getWaiting: function() {
+		return callWaitingRaw().catch(function() {
+			return changes.refresh();
+		}).then(function(items) {
+			return Array.isArray(items) ? items : [];
+		});
+	},
+
+	/*
+	 * Save & Apply without anything new to save: what was saved before is what
+	 * the user wants applied. "items" is what getWaiting() gave, if it was asked.
+	 * On a node of a pair the service may know of a change nobody made on a page.
+	 */
+	applyWaiting: function(items) {
+		var self = this;
+
+		return Promise.all([
+			items ? Promise.resolve(items) : this.getWaiting(),
+			this.getPair()
+		]).then(function(data) {
+			var waiting = data[0];
+			var state = data[1] || {};
+			var names = waiting.map(function(item) {
+				return item.name;
+			});
+
+			(state.problems || []).forEach(function(problem) {
+				if (problem.node === state.me && problem.code === "not-applied" && names.indexOf(problem.item) < 0)
+					names.push(problem.item);
+			});
+
+			if (!names.length) {
+				notify(_("There are no changes to save or to apply."));
+				return false;
+			}
+
+			return self.applyConfigs(names.filter(function(name) {
+				return !waiting.some(function(item) {
+					return item.name === name && item.kind === "off";
+				});
+			}), [].concat.apply([], waiting.map(function(item) {
+				return withEffect(item.warnings, "no-start");
+			})), waiting.filter(function(item) {
+				return item.kind === "on";
+			}).map(function(item) {
+				return item.name;
+			}));
+		});
+	},
+
+	/* Every file goes back to what Kea runs with, and every switch, too. */
+	revertWaiting: function(items) {
+		var self = this;
+		var revisions = {};
+
+		items.forEach(function(item) {
+			if (item.kind === "file")
+				revisions[item.name] = item.revision;
+		});
+
+		return callRevertWaiting(revisions).then(function(result) {
+			if (result && result.result) {
+				/* What the page shows is what was taken back. */
+				window.location.reload();
+				return true;
+			}
+
+			if (result && result.changed)
+				notify(_("Nothing was taken back: the file was changed meanwhile. Look at the changes again."), "danger");
+			else
+				self.notifyFailure(result, _("Failed to take the changes back."));
+
+			return changes.refresh().then(function() {
+				return false;
 			});
 		});
 	},
@@ -644,14 +751,37 @@ return baseclass.extend({
 	 * is asked before it is reloaded.
 	 */
 	applyConfig: function(name, warnings) {
+		return this.applyConfigs([ name ], warnings);
+	},
+
+	/*
+	 * The same for more than one daemon: one reload is for all of them.
+	 * "switched" has those that were switched on, which are to run afterwards.
+	 */
+	applyConfigs: function(names, warnings, switched) {
 		var self = this;
-		var daemon = this.daemonName(name);
+		var label = function(list) {
+			return list.map(function(name) {
+				return self.daemonName(name);
+			}).join(", ") || "Kea";
+		};
+		var daemon = label(names);
 
 		return L.resolveDefault(callServices(), {}).then(function(services) {
-			if (!isRunning(services, name)) {
-				notify(daemon + ": " + _("configuration saved. The service is not running; start it from the Services page."));
+			var stopped = names.filter(function(name) {
+				return !isRunning(services, name) && (switched || []).indexOf(name) < 0;
+			});
+
+			if (stopped.length)
+				notify(label(stopped) + ": " + _("configuration saved. The service is not running; start it from the Services page."));
+
+			if (names.length && stopped.length === names.length)
 				return false;
-			}
+
+			names = names.filter(function(name) {
+				return stopped.indexOf(name) < 0;
+			});
+			daemon = label(names);
 
 			if (!warnings || !warnings.length)
 				return true;
@@ -684,12 +814,16 @@ return baseclass.extend({
 				return wait(RELOAD_SETTLE_MS).then(function() {
 					return L.resolveDefault(callServices(), {});
 				}).then(function(after) {
-					if (isRunning(after, name)) {
+					var failed = names.filter(function(name) {
+						return !isRunning(after, name);
+					});
+
+					if (!failed.length) {
 						notify(daemon + ": " + _("configuration saved and applied.") + clusterNote(result));
 						return true;
 					}
 
-					notify(daemon + ": " + _("the service is not running after the reload. Check the system log."), "danger");
+					notify(label(failed) + ": " + _("the service is not running after the reload. Check the system log."), "danger");
 					return false;
 				});
 			});

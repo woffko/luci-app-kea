@@ -10,12 +10,15 @@ import * as runtime from 'luci.kea.runtime';
 import * as setup from 'luci.kea.setup';
 import * as node from 'luci.kea.node';
 import * as pairing from 'luci.kea.pairing';
+import * as changes from 'luci.kea.changes';
 
 // rpcd plugin for luci-app-kea. The work is done by the luci.kea.* modules;
 // this file only maps ubus methods to them. Method names and reply shapes
 // are what the LuCI views expect and must stay stable.
 
 const ctx = config.context();
+
+changes.watch(ctx);
 
 function dhcp_hosts() {
 	let hosts = [];
@@ -192,7 +195,7 @@ const methods = {
 	setService: {
 		args: { name: 'name', enabled: true },
 		call: function(request) {
-			return service.set_service(ctx, request.args.name, request.args.enabled);
+			return changes.set_service(ctx, request.args.name, request.args.enabled);
 		}
 	},
 
@@ -206,7 +209,33 @@ const methods = {
 					return { result: false, error: 'the partner cannot stand in', reason };
 			}
 
-			return service.init_action(ctx, request.args.action);
+			let reply = service.init_action(ctx, request.args.action);
+
+			if (reply.result && request.args.action in [ 'start', 'reload', 'restart' ])
+				changes.applied(ctx);
+
+			return reply;
+		}
+	},
+
+	// What was saved and is not in force yet. Every page of LuCI asks for it.
+	getWaiting: {
+		call: function() {
+			return { waiting: changes.waiting(ctx) };
+		}
+	},
+
+	// The same with the texts of the files, for a user who may change them.
+	getWaitingRaw: {
+		call: function() {
+			return { waiting: changes.waiting(ctx, true) };
+		}
+	},
+
+	revertWaiting: {
+		args: { revisions: {} },
+		call: function(request) {
+			return changes.revert(ctx, request.args.revisions);
 		}
 	},
 

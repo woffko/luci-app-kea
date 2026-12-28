@@ -3,6 +3,7 @@
 "require view";
 "require ui";
 "require kea.backend as backend";
+"require kea.changes as changes";
 "require kea.pairbox as pairbox";
 
 var callStatus = rpc.declare({
@@ -285,7 +286,9 @@ return view.extend({
 
 			self.pendingServices = {};
 			if (!silent)
-				ui.addNotification(null, E("p", _("Kea service settings saved. Restart Kea to apply changed components.")), "info");
+				ui.addNotification(null, E("p", _("Kea service settings saved, not applied yet. Apply them with Save & Apply, or with Unsaved Changes at the top of the page.")), "info");
+
+			changes.refresh();
 
 			return self.refresh().then(function() {
 				return true;
@@ -301,18 +304,23 @@ return view.extend({
 		var self = this;
 		var wasRunning = hasAnyRunningService(this.services || {});
 
+		/* What was saved before may still wait to be applied. */
+		if (!Object.keys(this.pendingServices || {}).length)
+			return backend.applyWaiting().then(function() {
+				return self.refresh();
+			});
+
 		return this.savePendingServices(true).then(function(saved) {
-			if (!saved) {
-				ui.addNotification(null, E("p", _("No Kea service setting changes to apply.")), "info");
+			/* The reason was told. */
+			if (!saved)
 				return;
-			}
 
 			if (!wasRunning) {
 				ui.addNotification(null, E("p", _("Kea service settings saved. Start Kea manually when ready.")), "info");
 				return self.refresh();
 			}
 
-			return self.handleInitAction("restart", _("Kea service settings saved. Restart Kea to apply changed components."));
+			return self.handleInitAction("restart", _("Kea service settings saved, not applied yet. Apply them with Save & Apply, or with Unsaved Changes at the top of the page."));
 		});
 	},
 
@@ -327,6 +335,8 @@ return view.extend({
 		var asks = action === "reload" || action === "restart";
 
 		return (asks ? backend.reloadKea(action === "restart") : callInitAction(action)).then(function(result) {
+			changes.refresh();
+
 			if (result && result.later) {
 				if (typeof later === "string")
 					ui.addNotification(null, E("p", later), "info");

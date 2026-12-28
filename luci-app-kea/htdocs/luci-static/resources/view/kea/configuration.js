@@ -94,6 +94,10 @@ return view.extend({
 			return Promise.resolve();
 
 		if (this.textarea.value === this.currentConfig.content) {
+			/* What was saved before may still wait to be applied. */
+			if (apply)
+				return backend.applyWaiting();
+
 			backend.notify(_("There are no changes to save."));
 			return Promise.resolve();
 		}
@@ -124,7 +128,7 @@ return view.extend({
 				return backend.restoreBackup(name, id).then(function(restored) {
 					if (restored)
 						backend.notify(backend.daemonName(name) + ": " +
-							_("backup restored. Reload or restart Kea to apply it."));
+							_("backup restored, not applied yet. Apply it with Save & Apply, or with Unsaved Changes at the top of the page."));
 
 					return self.loadConfig(name);
 				});
@@ -198,6 +202,8 @@ return view.extend({
 		this.editorNode.replaceChildren(
 			E("div", { "class": "cbi-section" }, [
 				E("h3", [ config.path || this.currentName ]),
+				config.withheld ? E("div", { "class": "alert-message warning kea-withheld" },
+					_("This file has a secret in it and an error, so nobody can tell where the secret begins and ends. Only a user who may change the file gets to see it.")) : "",
 				this.textarea,
 				this.syntaxNode,
 				E("div", { "class": "right", "style": "margin-top: .5rem" }, E("button", {

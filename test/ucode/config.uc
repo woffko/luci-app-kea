@@ -468,23 +468,25 @@ const DDNS = '{\n' +
 	'\t}\n' +
 	'}\n';
 
-test('a reader gets the passwords and secrets of a file masked, and nothing else changed', () => {
+test('a reader gets the passwords and secrets of a file masked, and no comment', () => {
 	let masked = config.mask_secrets(DDNS);
 
-	equal(masked.masked, 2);
+	equal([ masked.masked, masked.withheld ], [ 3, false ]);
 	ok(index(masked.content, '"secret": "' + config.MASK + '"') > 0, 'the TSIG secret');
 	ok(index(masked.content, '"basic-auth-password" : "' + config.MASK + '"') > 0, 'with the space before the colon kept');
 	ok(index(masked.content, '"password-file": "/etc/kea/pw"') > 0, 'a path to a secret stays');
 	ok(index(masked.content, '"password-hint": "none"') > 0 && index(masked.content, '"secretary": "x"') > 0,
 		'other names that only contain the word stay');
-	ok(index(masked.content, '// the key the DNS server knows') > 0, 'comments stay');
+	equal(index(masked.content, 'the key the DNS server knows'), -1, 'nobody can tell what is in a comment');
+	ok(index(masked.content, '// [hidden]\n') > 0);
+	equal(length(split(masked.content, '\n')), length(split(DDNS, '\n')), 'every line keeps its number');
 	equal(index(masked.content, 'c2VjcmV0'), -1);
 
 	fs.writefile(config.path(ctx, 'dhcp_ddns'), DDNS);
 
 	let reply = config.read_masked(ctx, 'dhcp_ddns');
 
-	equal(reply.masked, 2);
+	equal(reply.masked, 3);
 	equal(index(reply.content, 'c2VjcmV0'), -1);
 	equal(config.read(ctx, 'dhcp_ddns').content, DDNS, 'a writer reads the file as it is');
 	fs.unlink(config.path(ctx, 'dhcp_ddns'));
@@ -501,16 +503,19 @@ test('a text with a masked secret is not written back', () => {
 		'refused: a secret in this text is masked; open the page with write access to change the file');
 	equal(fs.readfile(file), before, 'nothing was written');
 
-	// The name of the secret can be masked along with it.
-	for (let row in [ '/* "password"\n */\n  #true ,\n#// = 5\n#\n##   "secret":\n## "Real99" \t//see',
-		'/* "\\u0070assword"\n */\n  #true ,\n#// = 5\n#\n##   "secret":\n## "Real99" \t//see' ]) {
-		let found = config.mask_secrets(`{ ${row}\n "a": 1 }`).content;
+	// Also when only a comment was hidden, or the password of a URL
+	for (let text in [ '{ "a": 1 // the password was Real99\n }', '{ "a": 1 # secret: Real99\n }', '{ /*\n * password\n * Real99\n */ "a": 1 }',
+		'{ "url": "http://admin:Real99@10.0.0.1:8001/" }' ]) {
+		let found = config.mask_secrets(text).content;
 
 		equal([ index(found, 'Real99'), match(config.forbidden(ctx, 'dhcp4', found), /masked/) != null ], [ -1, true ], found);
+		equal(config.forbidden(ctx, 'dhcp4', text), null, text);
 	}
 
-	// Stars that are only there for the looks
-	for (let row in [ '/* "password": "x" */\n/********* pools *********/', '// "password": "x"\n/********\n * pools\n ********/', '// the password: see\n// ******** pools' ])
+	// Stars that are only there for the looks, and a word that is not alone
+	for (let row in [ '/* "password": "x" */\n/********* pools *********/', '// "password": "x"\n/********\n * pools\n ********/',
+		'// the password: see\n// ******** pools', '/*\n * "basic-auth-password": "x"\n * ********\n */', '// Note: "password" for HA\n// ********',
+		'// "password": "********"', '// a [hidden] pool' ])
 		equal(config.forbidden(ctx, 'dhcp4', `{ ${row}\n "a": 1 }`), null, row);
 });
 
@@ -527,22 +532,39 @@ test('a secret is masked also behind comments and escapes', () => {
 		'// "password": "old-one", left in a comment\n';
 	let masked = config.mask_secrets(text);
 
-	equal(masked.masked, 3);
-
-	for (let secret in [ 'c2VjcmV0', 'hunter2', 'p4ss', 'old-one' ])
-		equal(index(masked.content, secret), -1, secret);
-
-	ok(index(masked.content, '"secret" /* the key */ : "' + config.MASK + '"') > 0, 'the layout and comments stay');
-	ok(index(masked.content, '// "password": "' + config.MASK + '", left in a comment') > 0, 'a member in a comment is masked');
-	ok(index(masked.content, 'text in a value is not a member') > 0);
+	equal(masked.content, '{ "DhcpDdns": { "tsig-keys": [ {\n' +
+		'\t"name": "k",\n' +
+		'\t"secret" /* [hidden] */ : "********",\n' +
+		'\t"\\u0070assword": # [hidden]\n\t\t"********",\n' +
+		'\t"user-password"\n\t// [hidden]\n\t: "********",\n' +
+		'\t"comment": "\\"password\\": text in a value is not a member"\n' +
+		'} ] } }\n' +
+		'// [hidden]\n');
+	equal(masked.masked, 7);
+	equal(config.mask_secrets(masked.content), { content: masked.content, masked: 0, withheld: false }, 'once');
 	equal(config.forbidden(ctx, 'dhcp_ddns', masked.content),
 		'a secret in this text is masked; open the page with write access to change the file');
 	equal(config.forbidden(ctx, 'dhcp_ddns', text), null);
-	equal(config.forbidden(ctx, 'dhcp_ddns', '{ "DhcpDdns": {} } // "secret": "' + config.MASK + '"'),
-		'a secret in this text is masked; open the page with write access to change the file',
-		'also a mask in a comment is not written back');
-	equal(config.mask_secrets('{ "secret": "unterminated'), { content: '{ "secret": "' + config.MASK + '"', masked: 1 });
 });
+
+test('a value that is no string is a secret as well', () => {
+	for (let row in [
+		[ '{ "password": 12345, "a": 1 }', '{ "password": "********", "a": 1 }' ],
+		[ '{ "password": -1.5e3 }', '{ "password": "********" }' ],
+		[ '{ "password": [ "Real99", 1 ], "a": [ 1 ] }', '{ "password": "********", "a": [ 1 ] }' ],
+		[ '{ "password": /* x */ { "x": "Real99", "secret": [ {} ] }, "a": 1 }', '{ "password": /* [hidden] */ "********", "a": 1 }' ],
+		[ '{ "password": "", "PASSWORD": "Real99" }', '{ "password": "********", "PASSWORD": "********" }' ],
+		[ '{ "password": null, "key-secret" : true, "a": 1 }', null ],
+		[ '[ { "password": null }, "password", "x" ]', null ]
+	])
+		equal(config.mask_secrets(row[0]).content, row[1] ?? row[0], row[0]);
+});
+
+test('without a secret in it a file is shown as it is, whatever else is wrong with it', () => {
+	for (let content in [ '{ "a": 1 // see "HA" tab\n }', '{ "a": 1 "b": 2 # x\n', '', '{ "a": "\\u0041" /* x', '{ "url": "http://10.0.0.1:8001/a@b" // x\n }' ])
+		equal(config.mask_secrets(content), { content, masked: 0, withheld: false });
+});
+
 
 test('an include is allowed only of a *.json or *.conf file directly in the configuration directory', () => {
 	const include = path => sprintf('{ "Dhcp4": { <?include "%s"?> } }', path);
@@ -641,12 +663,17 @@ test('what Kea quotes from the files reaches a reader masked', () => {
 	let reply = config.read_masked(echo, 'dhcp_ddns');
 
 	equal(index(reply.validation, 'hunter'), -1, 'as written');
-	ok(index(reply.validation, '"secret": "' + config.MASK + '"') > 0);
+	equal(reply.validation, 'the file has an error [hidden]', 'with a wrong escape a file is not in order');
 	equal(index(config.validate_all(echo).dhcp_ddns.output, 'hunter'), -1, 'in validate');
 	equal(config.mask_known(ctx, 'a line with hunter\\q2, top\\u0073ecret, topsecret and included-pw'),
 		sprintf('a line with %s, %s, %s and %s', config.MASK, config.MASK, config.MASK, config.MASK),
 		'as written, as read, and from a file it may include');
 	equal(config.mask_known(ctx, null), null);
+
+	fs.writefile(ddns, '{ "DhcpDdns": { "tsig-keys": [ { "name": "k", "secret": "hunter\\t2" } ] } }');
+	fs.writefile(extra, '{ "basic-auth-password": "included-pw" }');
+	equal(config.read_masked(echo, 'dhcp_ddns').validation,
+		'Bad escape in { "DhcpDdns": { "tsig-keys": [ { "name": "k", "secret": "' + config.MASK + '" } ] } }');
 
 	fs.unlink(extra);
 
@@ -799,406 +826,258 @@ test('an edit during validation is detected before replacement', () => {
 	equal(fs.readfile(file), body(22));
 });
 
-test('a secret somebody forgot to quote is masked as well', () => {
-	let text = '{ "DhcpDdns": { "tsig-keys": [ { "name": "k", "secret": Bare99 }, { "secret" : two words 7 , "a": 1 } ],\n' +
-		'\t// "password": Commented99\n\t"key-password": 12345\n, "secret": null, "secret-file": plain, "port": 53001 } }';
-	let masked = config.mask_secrets(text);
+/* ---- what the audits and the texts made at random found, before no comment was shown ---- */
 
-	equal(masked, { masked: 4, content: replace(replace(replace(replace(text, 'Bare99', config.MASK), 'two words 7', config.MASK),
-		'Commented99', config.MASK), '12345', config.MASK) });
-	fs.writefile(config.path(ctx, 'dhcp_ddns'), text);
+// Whole files, most of them with something wrong
+const FILES = [
+	'{ "\\u0070assword": Plain1 }',
+	'{} // "\\u0070assword": Plain1\n',
+	'{} // "\\u0070assword": "Plain1"\n',
+	'{ "password": // below\n "Plain1" }',
+	'{ "password": // below\n Plain1 }',
+	'{ "password": /* two\n lines */ Plain1 }',
+	'{ "x": 1, "password": #Plain1\n}',
+	'{ "basic-auth-password": // see "HA" tab\n "Real99" }',
+	'{ "secret" /* "a" */ : /* it"s */ "Real99", "x": 1 }',
+	'{ "PASSWORD": "Real99", "Key-SECRET": "Real98" }',
+	'{ "password": /* of */ { "x": "Real98" } }',
+	'{ "password": // "hint"\n Bare99\n }',
+	'{ "password": /* "hint" */\n Bare99, "x": 1 }',
+	'{ "password": # it"s below\n // "here"\n Bare99 }',
+	'{ "password" // "a"\n : Bare99 }',
+	'{ "PASSWORD": // below\n Bare99 }',
+	'{ "x": 1 /* "password": Bare99 */ }',
+	'{ "x": 1 /* "password": #Bare99 */\n }',
+	'{ "password: "Bare99" }',
+	'{ PASSWORD: Bare99 }',
+	'{ password": "Bare99" }',
+	'{ password: Bare99 }',
+	'{ "password": "Bare99 }',
+	'{ "password": Bare99" }',
+	'{ "password" "Bare99" }',
+	'{ "password"= "Bare99" }',
+	'{ "password"": "Bare99" }',
+	'{ "a": "b, "password": "Bare99" }',
+	'{ "a": b", "password": "Bare99" }',
+	'{ "secret": "a\n, "password": Bare99 }',
+	'{ "key-secret": \'Bare99\' }',
+	'{ /* "password": "Bare99" }',
+	'{ "x": 1 "password": // "a"\n "Bare99" ',
+	'{ "password" // a\n "" // b\n "Bare99" }',
+	'{ "password= // a\n : "Bare99" }',
+	'{ "password" // a\n " // b\n "Bare99" }',
+	'{ "password": "Bare99/* a */ }',
+	'{ "a: 1, // "password" // "b"\n// : "Bare99"\n}',
+	'{ password #\n:\n"Bare99", "a": 1 }',
+	'{ "password": "a"Bare99" }',
+	'{ "password": ""Bare99" }',
+	'{ "password": "a, Bare99\n }',
+	'{ "a": [\n// "password": // Real99\n"br-lan" ] }',
+	'{ "a": [\n// "password": #Real99\n"br-lan" ] }',
+	'{ "a": [\n# "secret":\t/* Real99\n/* ok */ "br-lan" ] }',
+	'{ /* "password": Real99 */ "a": 1 }',
+	'{ /* "password": Real99*/ "a": 1 }',
+	'{ /*\n "password": "Real99\n "user": 1 */ "a": 1 }',
+	'{ /* "password": Real99, "user": "x" */ "a": 1 }',
+	'{ // "password": "a\\"Real99"\n"a": 1 }',
+	'{ // "password": "a"Real99"\n"a": 1 }',
+	'{ "password": /* "password": Real98 */ "Real99" }',
+	'{ /* "password": "Real99 */ "a": 1 }',
+	'{ // "password": "a\\", Real99"\n"a": 1 }',
+	'{ "a": /* "password": "Real99 */ "" }',
+	'{\n# "password":\n#"Real99"\n"b": 2 }',
+	'{\n// "password":\n//   "Real99",\n// "a": 1\n"b": 2 }',
+	'{\n# "password":\n\t# Real99\n"b": 2 }',
+	'{ "a": 1,\n#\n"password": "Real99" }',
+	'{ "a": 1, "password":\n#\n"Real99" }',
+	'{ "a": 1, "password"\n#\n://\n"Real99" }',
+	'{ /* "password": */ // Real99\n"a": "b" }',
+	'{ /** the db **/ "password": "Real99", /* x */ "a": 1 }',
+	'{ /** "password": "Real99" **/ "a": 1, /* x */ "b": 2 }',
+	'{ "a": 1, "password": "Real99" /***/ }',
+	'{ "\\u0070assword: "Real99" }',
+	'{ "p\\u0061ssw\\u006Frd": "Real99 }',
+	'{ "key-\\u0053e\\u0063ret" "Real99" }',
+	'{ "a": x, // "password": // Real99\n"b": "c" }',
+	'{ "a": x, /* "password": Real99 */ "b": "c" }',
+	'{ "a": x, "password": /* "secret": Real99 */ "Real99" }',
+	'{ "a": x, "password"/* "secret": #Real99\n */: true }',
+	'{ "a": x, /* "secret": "b"\t*/"password": # it"s\nReal99 }',
+	'{ "a": x, "password": "a\\", Real99" }',
+	'{ password": "a\\", Real99" }',
+	'{ "url": http://x/, "password":\n "Real99" }',
+	'{ "a": "x", "password": "Real99\n, "b": "c" }',
+	'{ "password": "a\\"b" Real99 }'
+];
 
-	let reply = config.read_masked(ctx, 'dhcp_ddns');
+const M = config.MASK;
 
-	for (let secret in [ 'Bare99', 'two words', 'Commented99', '12345' ])
-		equal(index(sprintf('%J', reply), secret), -1, secret);
+// What stands in a file between two brackets
+const PIECES = [
+	'/* "password": // old db\n "Real99" */',
+	'/* "password" # old db\n : "Real99" */',
+	'/* "password": // one\n // two\n\n "Real99", "user": "bob" */',
+	'// "password": // note\n// "Real99"',
+	'# "password" // note\n# : "Real99"',
+	'// "password": /* a, b */ "Real99"',
+	'# "password" /* a,\n# b */ : "Real99"',
+	'/**\n * "password": // old\n * "Real99"\n */',
+	'//// "password":\n//// "Real99"',
+	'/* "password" = "Real99" // was "Real99" */',
+	'/* "password": Real99 *//* "b": "keep" */',
+	'/* "password": // */ /* "Real99" */',
+	'// "password":\n/* "Real99" */',
+	'/* "password": */ /* Real99 */',
+	'/* "password": // Real99\n "user": "bob" */',
+	'// "password": // Real98, Real99\n// // Real97\n// "user": "bob"',
+	'/* "password": // was "Real98"\n "Real99" */',
+	'// "password": "Real99", // was "Real98"',
+	'// "password": "Real99",\n//  "Real98",\n// "user": "bob"',
+	'// "password": null // "Real99"',
+	'"password": // "Real98",\n "Real99",',
+	'"password" /* "Real98" */ : "Real99" /* "Real97" */,',
+	'"password": "Real99", // was "Real98"',
+	'"password": "Real99",\n// "Real98",\n',
+	"// 'password': 'Real99'",
+	'# the password: Real99',
+	'// "\\"password\\": \\"Real99\\""',
+	'/*\n*"password": // a\n*"Real99"\n*/',
+	'/*\n ** "password":\n **\n ** "Real99"\n **/',
+	'/*\n * "password"\n *\n *: "Real99"\n */',
+	'/*\n * "password":\n *Real99\n */',
+	'// "password": "Real99",\r\n// "Real98"\r\n',
+	'"password": "Real99",\r\n// "Real98"\r\n',
+	'// "password": // a\r\n// "Real99"\r\n',
+	'/* "password":\n// "secret": Real98\n "Real99" */',
+	'/* "password": // "secret": // a\n// "Real98"\n "Real99" */',
+	'/* "secret" */ // note\n/* : "Real99" */',
+	'# "secret"\n#\n/*** note */\n// : // "Real98"\n# "Real99"',
+	'/* "secret" */ /* a */ /* : */ // b\n// Real99',
+	'// // "secret" /* a */\n// /* b */ : "Real99"\n// "user": "bob"',
+	'"password": "Real99", // "user": "bob"',
+	'"password": "Real99",\n// see "HA" tab\n',
+	'"password": "Real99", // "nets": [\n// "br-lan" ]\n',
+	'/* "password" \'Real99\' */',
+	`/* "password" ${M}Real99 */`,
+	'/* "password"\n// old\n// : "Real99"\n*/',
+	'/* "password" * //: "Real99" */',
+	'// password: //\n//* Real99\n',
+	'/* "password": /* "x\n"user": "Real99" */',
+	'// "password": /* x\n// "user": 1 */ Real99\n',
+	'/* "password"\n"secret": [ "Real99" ] */',
+	'/* "password":\n"password":"Real99"} password{ */',
+	'/* "password":\n"secret": "Real99" */',
+	'// "password": "the old": // Real99\n',
+	'/* "password": "password" /*\n= \'Real99\' */',
+	'// password: /* old */ "Real99"\n',
+	'// the password was "Real99" then\n',
+	'/* "password": Real99//x] */',
+	'/* "password": Real99 *********/',
+	'x" "secret": Plain1\n',
+	'"password": secret": "Real99"',
+	'"password": x "secret": Real99',
+	'"password": "Real98, "secret": # c\n"Real99"',
+	'"password // see "HA" tab\n"Real99"',
+	'"password \n"Real99"',
+	'"password" // a\n, "Real99"',
+	'"password" // a\n,""Real99"',
+	'"password": /* "x": 1 */ "Real99=,url79"\n:1',
+	'"password":"Real99, name4": /* "x" */\nnull',
+	'"password": "new", // was "Real99": rotated 2026',
+	'"password": "new", // "old": "Real99"',
+	'"password": "new",\n// "Real99": old\n',
+	'"basic-auth-password": /* was "Real99": x */ "new",',
+	'// "basic-auth-password":\n// "Real99": note\n',
+	'// the password is Real99 now\n',
+	'/* ftp://user:Real99@host/ */',
+	'"url": "http:\\/\\/admin:Real99@10.0.0.1:8001\\/",',
+	'"url": "http://admin\\u003aReal99@10.0.0.1:8001/",',
+	'"a": \'x\', "password": \'Real99\',',
+	'"a": 1,, "password": "Real99",',
+	'"password": NaN Real99,'
+];
 
-	// Nor is it written back
-	equal(config.save(ctx, 'dhcp_ddns', reply.content, config.revision(config.path(ctx, 'dhcp_ddns'))).result, false);
-	equal(fs.readfile(config.path(ctx, 'dhcp_ddns')), text);
+const SECRET = /(Real|Bare|Plain)[0-9]+/;
 
-	// Also when only a comment has it, which Kea does not mind
-	text = '{ "DhcpDdns": { "port": 53001 // "password": Commented99\n } }';
-	fs.writefile(config.path(ctx, 'dhcp_ddns'), text);
-	reply = config.read_masked(ctx, 'dhcp_ddns');
-	equal(index(reply.content, 'Commented99'), -1);
-
-	equal(index(config.mask_known(ctx, 'unexpected Commented99', text), 'Commented99'), -1);
-
-	let saved = config.save(ctx, 'dhcp_ddns', reply.content, config.revision(config.path(ctx, 'dhcp_ddns')));
-
-	equal(saved.result, false);
-	ok(index(sprintf('%J', saved), 'masked') >= 0, sprintf('%J', saved));
-	equal(fs.readfile(config.path(ctx, 'dhcp_ddns')), text);
-
-	// Or behind a member without its comma
-	equal(config.mask_secrets('{ "port": 1 "x": 2 "secret": Bare99 }').content,
-		`{ "port": 1 "x": 2 "secret": ${config.MASK} }`);
-});
-
-test('a secret nobody quoted is found by its name as Kea reads it, wherever its value stands', () => {
-	const M = config.MASK;
-
-	for (let row in [
-		// The name with an escape, in a member and in a comment
-		[ '{ "\\u0070assword": Plain1 }', `{ "\\u0070assword": ${M} }`, 1 ],
-		[ '{} // "\\u0070assword": Plain1\n', `{} // "\\u0070assword": ${M}\n`, 1 ],
-		[ '{} // "\\u0070assword": "Plain1"\n', `{} // "\\u0070assword": "${M}"\n`, 0 ],
-		// No secret at all, with a remark on it
-		[ '{ "password": null // not set\n}', '{ "password": null // not set\n}', 0 ],
-		[ '{ "password": null /* none */, "x": 1 }', '{ "password": null /* none */, "x": 1 }', 0 ],
-		[ '{ "password": nullify }', `{ "password": ${M} }`, 1 ],
-		// Behind a remark, which stays only in front of a value in quotes
-		[ '{ "password": // below\n "Plain1" }', `{ "password": // below\n "${M}" }`, 1 ],
-		[ '{ "password": // below\n Plain1 }', `{ "password": ${M} }`, 1 ],
-		[ '{ "password": /* two\n lines */ Plain1 }', `{ "password": ${M} }`, 1 ],
-		// To Kea this is a comment, and to the one who wrote it a password
-		[ '{ "x": 1, "password": #Plain1\n}', `{ "x": 1, "password": ${M}\n}`, 1 ],
-		// Quotes in the value, and one too many before the name
-		[ '{ "password": Pl"ai"n1, "x": 2 }', `{ "password": ${M} }`, 1 ],
-		[ 'x" "secret": Plain1\n', `x" "secret": ${M}\n`, 1 ]
-	])
-		equal(config.mask_secrets(row[0]), { content: row[1], masked: row[2] }, row[0]);
-
-	equal(index(config.mask_secrets('{ "password": #Plain1,\n "x": 1 }').content, 'Plain1'), -1);
-
-	// A long line without commas, which a call for each member would not end
-	let line = '{ ';
-
-	for (let i = 0; i < 3000; i++)
-		line += `"k${i}": ${i} `;
-
-	equal(substr(config.mask_secrets(line + '"secret": Plain1 }').content, -13), `": ${M} }`);
-});
-
-test('quotes in a comment do not tell where a value is', () => {
-	// Valid, with the secret in quotes or none: only the secret is replaced, and
-	// what is in quotes next to it, which may be the one of before.
-	for (let file in [
-		[ '{ "basic-auth-password": // see "HA" tab\n "Real99" }', '{ "basic-auth-password": // see "********" tab\n "********" }' ],
-		[ '{ "secret" /* "a" */ : /* it"s */ "Real99", "x": 1 }', '{ "secret" /* "********" */ : /* it"s */ "********", "x": 1 }' ],
-		[ '{ "PASSWORD": "Real99", "Key-SECRET": "Real98" }', '{ "PASSWORD": "********", "Key-SECRET": "********" }' ],
-		[ '{ "key-secret": /* unset */ null }', null ],
-		[ '{ "key-secret": // not "set"\n null, "x": 1 }', '{ "key-secret": // not "********"\n null, "x": 1 }' ],
-		[ '{ "password": /* of */ { "x": "Real98" } }', null ]
-	]) {
-		equal(config.mask_secrets(file[0]).content, file[1] ?? file[0]);
-		equal(config.mask_known(ctx, 'http://10.0.0.1:8001/ null', file[0]), 'http://10.0.0.1:8001/ null', file[0]);
-	}
-
-	for (let content in [ '{ "password": // "hint"\n Bare99\n }', '{ "password": /* "hint" */\n Bare99, "x": 1 }',
-		'{ "password": # it"s below\n // "here"\n Bare99 }', '{ "password" // "a"\n : Bare99 }',
-		'{ "PASSWORD": // below\n Bare99 }', '{ "x": 1 /* "password": Bare99 */ }', '{ "x": 1 /* "password": #Bare99 */\n }' ]) {
+test('a reader sees no secret of a file, in order or not, in a comment or not', () => {
+	for (let content in [ ...FILES, ...map(PIECES, piece => `{ ${piece}\n"interfaces": [ "br-lan" ] }`),
+		...map(PIECES, piece => `{ "a": x, ${piece}\n"interfaces": [ "br-lan" ] }`) ]) {
 		let found = config.mask_secrets(content);
 
-		equal([ index(found.content, 'Bare99'), found.masked > 0 ], [ -1, true ], content);
-		equal(config.mask_secrets(found.content), { content: found.content, masked: 0 }, 'once');
-		equal(config.mask_known(ctx, 'got Bare99 at http://10.0.0.1:8001/', content), 'got ******** at http://10.0.0.1:8001/',
-			content);
+		equal(match(found.content, SECRET), null, content);
+		equal(config.mask_secrets(found.content).content, found.content, 'once');
+
+		if (found.withheld) {
+			equal(found.content, '');
+			continue;
+		}
+
+		// What Kea reads is the same but for the secrets, on the same lines.
+		equal([ jsonc.parse(content).error, jsonc.parse(found.content).error ], [ null, null ], content);
+		equal(length(split(found.content, '\n')), length(split(content, '\n')), content);
+		equal(keys(jsonc.parse(found.content).config), keys(jsonc.parse(content).config), content);
+		ok(config.save(ctx, 'dhcp_ddns', found.content).result === false, 'nor is it written back');
 	}
 });
 
-test('in a text that is no JSON a secret is hidden wherever the quotes are', () => {
-	for (let content in [ '{ "password: "Bare99" }', '{ PASSWORD: Bare99 }', '{ password": "Bare99" }', '{ password: Bare99 }',
-		'{ "password": "Bare99 }', '{ "password": Bare99" }', '{ "password" "Bare99" }', '{ "password"= "Bare99" }',
-		'{ "password"": "Bare99" }', '{ "a": "b, "password": "Bare99" }', '{ "a": b", "password": "Bare99" }',
-		'{ "secret": "a\n, "password": Bare99 }', '{ "key-secret": \'Bare99\' }', '{ /* "password": "Bare99" }',
-		'{ "x": 1 "password": // "a"\n "Bare99" ', '{ "password" // a\n "" // b\n "Bare99" }',
-		'{ "password= // a\n : "Bare99" }', '{ "password" // a\n " // b\n "Bare99" }', '{ "password": "Bare99/* a */ }',
-		'{ "a: 1, // "password" // "b"\n// : "Bare99"\n}', '{ password #\n:\n"Bare99", "a": 1 }' ]) {
-		equal(index(config.mask_secrets(content).content, 'Bare99'), -1, content);
-		equal(index(config.mask_known(ctx, 'got Bare99 in it', content), 'Bare99'), -1, content);
+test('a reader learns only where the error is in a file with a secret that is not in order', () => {
+	let ddns = config.path(ctx, 'dhcp_ddns');
+	let said = '';
+	let echo = config.context({ ...ctx, validator: (name, file) => ({ valid: false, output: said }) });
+
+	for (let content in FILES) {
+		fs.writefile(ddns, content);
+		said = `${ddns}:3.5-12: syntax error, unexpected ${jsonc.strip_comments(content)}`;
+
+		let reply = config.read_masked(echo, 'dhcp_ddns');
+
+		equal(match(sprintf('%J', reply), SECRET), null, content);
+		equal(match(sprintf('%J', config.validate_all(echo)), SECRET), null, content);
+
+		if (reply.withheld)
+			equal([ reply.content, reply.validation ], [ '', 'error at 3.5-12 [hidden]' ]);
 	}
 
-	for (let content in [ '{ "password": "a"Bare99" }', '{ "password": ""Bare99" }', '{ "password": "a, Bare99\n }' ])
-		equal(index(config.mask_secrets(content).content, 'Bare99'), -1, content);
+	// The one that is not in order may be another one that Kea includes.
+	let other = ctx.conf_dir + '/peers.json';
 
-	equal(config.mask_secrets('{ "password": ""\n "next": "Name99" }').content, '{ "password": "********"\n "next": "Name99" }');
-	equal(config.mask_secrets('{ "password": "secret": "Bare99" }').content, '{ "password": "********" }');
-
-	// What may still be the value goes, up to a line that begins with another member.
-	equal(config.mask_secrets('{\n"a" 1,\n"password": Ba"re, 99", "b": 2,\n"c": 3,\n"d": 4 }').content,
-		'{\n"a" 1,\n"password": ********,\n"c": 3,\n"d": 4 }');
-
-	// Not what only sounds like one
-	for (let content in [ '{ // the password is not here\n "a": 1 "b": 2 }', '{ "a": "the password of the lab" "b": 2 }',
-		'{ "password-file": "Name99", }}', '{ "secrets": "Name99", }}', '{ "passwords" "Name99" }',
-		'{ "password": null, "a" "Name99" }', '{ "type": "password", "a": "Name99" "b" }' ])
-		equal(config.mask_secrets(content), { content, masked: 0 });
-
-	equal(config.mask_secrets('{ "password": "********", "a" 1 }').content, '{ "password": "********", "a" 1 }');
+	fs.writefile(ddns, '{ "a": 1 }');
+	fs.writefile(other, '"password": Real99');
+	said = 'got Real99';
+	equal(config.read_masked(echo, 'dhcp_ddns').validation, 'the file has an error [hidden]');
+	fs.unlink(other);
+	fs.unlink(ddns);
 });
 
-test('many names of secrets in comments take no longer than others', () => {
-	let line = '// "password": //';
-	let found = config.mask_secrets('{\n' + join('\n', map(split(sprintf('%4000s', ''), ''), () => line)) + '\n}');
+test('in what Kea says its secrets are masked for a user who may change the file, too', () => {
+	let content = '{ "Dhcp4": { "a-password": "LongSecret99", "b-password": "*", "key-secret": 12345, "url": "http://admin:UrlPass99@10.0.0.1:8001/" } }';
 
-	equal(found.masked, 4000);
+	equal(config.mask_known(ctx, 'invalid port UrlPass99@10.0.0.1 in http://admin:UrlPass99@10.0.0.1:8001/', content),
+		`invalid port ${M}@10.0.0.1 in http://admin:${M}@10.0.0.1:8001/`);
+	equal(config.mask_known(ctx, 'error in LongSecret99 here', content), `error in ${M} here`);
+	equal(config.mask_known(ctx, 'got 12345', content), `got ${M}`);
+	equal(config.mask_known(ctx, 'http://10.0.0.1:8001/ null', '{ "password": null, "a": "http://10.0.0.1:8001/" }'), 'http://10.0.0.1:8001/ null');
 
-	// The same in a comment of its own, in which it is one name after the other
+	// In a text that is not in order this is what stands behind the name.
+	for (let broken in [ '{ "a": { "secret": "Open99 } }\n', '{ "secret": Open99 }', '{ basic_auth_password: \'Open99\' }', '{ "secret" "Open99" }' ])
+		equal(config.mask_known(ctx, 'bad string Open99 here', broken), `bad string ${M} here`, broken);
+
+	// A word in a comment is not looked for.
+	equal(config.mask_known(ctx, 'HA is on, see the wiki', '{ "password": // see "HA"\n "Real99" } // password: see the wiki'),
+		'HA is on, see the wiki');
+});
+
+test('a large file with many secrets is masked in a moment', () => {
+	let line = '"password": "x", // "password": //';
+	let text = '{\n' + join('\n', map(split(sprintf('%4000s', ''), ''), () => line)) + '\n"a": "' + sprintf('%60000s', '') + 'b" }';
 	let start = clock(true);
 
-	line = '// // "password": //';
-	found = config.mask_secrets('{\n' + join('\n', map(split(sprintf('%2000s', ''), ''), () => line)) + '\n}');
-	equal(found.masked, 2000);
+	equal(config.mask_secrets(text).masked, 8000);
+	equal(config.forbidden(ctx, 'dhcp4', text), null);
 
 	let whole = clock(true)[0] - start[0];
 
 	ok(whole < 8, `${whole} seconds`);
-	equal(config.mask_secrets('{ "password": "x", "a": "' + sprintf('%60000s', '') + 'b" }').masked, 1);
-});
-
-test('mask_known hides URL passwords, unquoted and underscore secrets without expanding MASK', () => {
-	let content = '{ "Dhcp4": { "a-password": "LongSecret99", "b-password": "*", "basic_auth_password": "UndSec99", "secret": UnquotedSec99, "url": "http://admin:UrlPass99@10.0.0.1:8001/" } }';
-	let url_out = config.mask_known(ctx, 'invalid port UrlPass99@10.0.0.1 in http://admin:UrlPass99@10.0.0.1:8001/', content);
-	let unq_out = config.mask_known(ctx, 'unexpected identifier: UnquotedSec99', content);
-	let und_out = config.mask_known(ctx, 'bad key UndSec99', content);
-	let star_out = config.mask_known(ctx, 'error in LongSecret99 here', content);
-
-	equal(index(url_out, 'UrlPass99'), -1, url_out);
-	equal(index(unq_out, 'UnquotedSec99'), -1, unq_out);
-	equal(index(und_out, 'UndSec99'), -1, und_out);
-	equal(star_out, 'error in ' + config.MASK + ' here');
-	equal(config.mask_known(ctx, 'bad string Open99 here', '{ "a": { "secret": "Open99 } }\n'), 'bad string ' + config.MASK + ' here');
-});
-
-test('the password in a URL is a secret in what a reader sees, too', () => {
-	let masked = config.mask_secrets('{ "url": "http://admin:UrlPass99@10.0.0.1:8001/", "other": "http://10.0.0.1:8001/a@b" }');
-
-	equal(masked, { content: '{ "url": "http://admin:' + config.MASK + '@10.0.0.1:8001/", "other": "http://10.0.0.1:8001/a@b" }',
-		masked: 1 });
-});
-
-test('a secret in a comment is hidden up to the end of the comment and no further', () => {
-	const M = config.MASK;
-
-	for (let row in [
-		// What looks like another comment in it is the value.
-		[ '{ "a": [\n// "password": // Real99\n"br-lan" ] }', `{ "a": [\n// "password": ${M}\n"br-lan" ] }` ],
-		[ '{ "a": [\n// "password": #Real99\n"br-lan" ] }', `{ "a": [\n// "password": ${M}\n"br-lan" ] }` ],
-		[ '{ "a": [\n# "secret":\t/* Real99\n/* ok */ "br-lan" ] }', `{ "a": [\n# "secret":\t${M}\n/* ${M} */ "br-lan" ] }` ],
-		[ '{ /* "password": Real99 */ "a": 1 }', `{ /* "password": ${M} */ "a": 1 }` ],
-		[ '{ /* "password": Real99*/ "a": 1 }', `{ /* "password": ${M}*/ "a": 1 }` ],
-		[ '{ /*\n "password": "Real99\n "user": 1 */ "a": 1 }', `{ /*\n "password": ${M}\n "user": 1 */ "a": 1 }` ],
-		[ '{ /* "password": Real99, "user": "x" */ "a": 1 }', `{ /* "password": ${M}, "user": "x" */ "a": 1 }` ],
-		[ '{ // "password": "a\\"Real99"\n"a": 1 }', `{ // "password": "${M}"\n"a": 1 }` ],
-		[ '{ // "password": "a"Real99"\n"a": 1 }', `{ // "password": "${M}"\n"a": 1 }` ],
-		[ '{ "password": /* "password": Real98 */ "Real99" }', `{ "password": /* "password": ${M} */ "${M}" }` ],
-		[ '{ /* "password": "Real99 */ "a": 1 }', `{ /* "password": ${M} */ "a": 1 }` ],
-		[ '{ // "password": "a\\", Real99"\n"a": 1 }', `{ // "password": "${M}"\n"a": 1 }` ],
-		[ '{ "a": /* "password": "Real99 */ "" }', `{ "a": /* "password": ${M} */ "" }` ],
-		// Commented out line by line
-		[ '{\n# "password":\n#"Real99"\n"b": 2 }', `{\n# "password":\n#"${M}"\n"b": 2 }` ],
-		[ '{\n// "password":\n//   "Real99",\n// "a": 1\n"b": 2 }', `{\n// "password":\n//   "${M}",\n// "a": 1\n"b": 2 }` ],
-		[ '{\n# "password":\n\t# Real99\n"b": 2 }', `{\n# "password":\n\t# ${M}\n"b": 2 }` ],
-		// An empty comment right in front of it, and one in which only a sign is
-		[ '{ "a": 1,\n#\n"password": "Real99" }', `{ "a": 1,\n#\n"password": "${M}" }` ],
-		[ '{ "a": 1, "password":\n#\n"Real99" }', `{ "a": 1, "password":\n#\n"${M}" }` ],
-		[ '{ "a": 1, "password"\n#\n://\n"Real99" }', `{ "a": 1, "password"\n#\n://\n"${M}" }` ],
-		// Nothing to hide
-		[ '{ /* "password": */ "a": 1 }', null ],
-		[ '{ // "password":\n"a": "b" }', null ],
-		[ '{ // "password"\n"a": "b" }', null ],
-		[ '{ // "password":\n"a": /* "x" */ "b" }', null ],
-		[ '{ // "password": {\n"a": "b" }', null ],
-		[ '{ // "password":\n"a": "b" // "c"\n}', null ],
-		[ '{ /* "password": */ // Real99\n"a": "b" }', `{ /* "password": */ // ${M}\n"a": "b" }` ],
-		[ '{ /* "password": */ // "x": "y"\n"a": "b" }', null ],
-		[ '{\n// "password":\n// "user": "x"\n"a": "b" }', null ],
-		[ '{ /* the "password" is "x" */ "a": "b" }', null ],
-		[ '{ // "password": null\n"a": "b" }', null ]
-	]) {
-		let found = config.mask_secrets(row[0]);
-
-		equal(found.content, row[1] ?? row[0], row[0]);
-		equal(jsonc.parse(found.content).error, null, found.content);
-
-		if (row[1])
-			equal(index(config.mask_known(ctx, 'bad Real99 on br-lan', row[0]), 'Real99'), -1, row[0]);
-	}
-});
-
-test('a comment in a member that is commented out does not show its value', () => {
-	const M = config.MASK;
-
-	for (let row in [
-		// In front of the value or of the colon, in any kind of comment. It may be
-		// what the value was, and nobody can tell.
-		[ '/* "password": // old db\n "Real99" */', `/* "password": ${M}\n "${M}" */` ],
-		[ '/* "password" # old db\n : "Real99" */', `/* "password" ${M}\n : "${M}" */` ],
-		[ '/* "password": // one\n // two\n\n "Real99", "user": "bob" */', `/* "password": ${M}\n ${M}\n\n "${M}" */` ],
-		[ '// "password": // note\n// "Real99"', `// "password": ${M}\n// "${M}"` ],
-		[ '# "password" // note\n# : "Real99"', `# "password" ${M}\n# : "${M}"` ],
-		[ '// "password": /* a, b */ "Real99"', `// "password": ${M}` ],
-		[ '# "password" /* a,\n# b */ : "Real99"', `# "password" ${M},\n# ${M}` ],
-		[ '/**\n * "password": // old\n * "Real99"\n */', `/**\n * "password": ${M}\n * "${M}"\n */` ],
-		[ '//// "password":\n//// "Real99"', `//// "password":\n//${M}` ],
-		[ '/* "password" = "Real99" // was "Real99" */', `/* "password" = "${M}" // was "${M}" */` ],
-		[ '/* "password": Real99 *//* "b": "keep" */', `/* "password": ${M} *//* "b": "keep" */` ],
-		[ '/* "password": // */ /* "Real99" */', `/* "password": ${M} */ /* "${M}" */` ],
-		// In the next comment, of another kind
-		[ '// "password":\n/* "Real99" */', `// "password":\n/* "${M}" */` ],
-		[ '/* "password": */ /* Real99 */', `/* "password": */ /* ${M} */` ],
-		// The comment is the value, as far as one can tell.
-		[ '/* "password": // Real99\n "user": "bob" */', `/* "password": ${M}\n "user": "bob" */` ],
-		[ '// "password": // Real98, Real99\n// // Real97\n// "user": "bob"', `// "password": ${M}\n// ${M}\n// "user": "bob"` ],
-		// A value it had before
-		[ '/* "password": // was "Real98"\n "Real99" */', `/* "password": ${M}\n "${M}" */` ],
-		[ '// "password": "Real99", // was "Real98"', `// "password": "${M}", // was "${M}"` ],
-		[ '// "password": "Real99",\n//  "Real98",\n// "user": "bob"', `// "password": "${M}",\n//  "${M}",\n// "user": "bob"` ],
-		[ '// "password": null // "Real99"', `// "password": null // "${M}"` ],
-		[ '"password": // "Real98",\n "Real99",', `"password": // "${M}",\n "${M}",` ],
-		[ '"password" /* "Real98" */ : "Real99" /* "Real97" */,', `"password" /* "${M}" */ : "${M}" /* "${M}" */,` ],
-		[ '"password": "Real99", // was "Real98"', `"password": "${M}", // was "${M}"` ],
-		[ '"password": "Real99",\n// "Real98",\n', `"password": "${M}",\n// "${M}",\n` ],
-		// What is no member, and is one to the one who wrote it
-		[ "// 'password': 'Real99'", `// 'password': ${M}` ],
-		[ '# the password: Real99', `# the password: ${M}` ],
-		[ '// "\\"password\\": \\"Real99\\""', `// "\\"password\\": ${M}` ],
-		// Stars in front of the lines, in whatever manner
-		[ '/*\n*"password": // a\n*"Real99"\n*/', `/*\n*"password": ${M}\n*"${M}"\n*/` ],
-		[ '/*\n ** "password":\n **\n ** "Real99"\n **/', `/*\n ** "password":\n **\n ** "${M}"\n **/` ],
-		[ '/*\n * "password"\n *\n *: "Real99"\n */', `/*\n * "password"\n *\n *: "${M}"\n */` ],
-		[ '/*\n * "password":\n *Real99\n */', `/*\n * "password":\n *${M}\n */` ],
-		// The ends of the lines of another system
-		[ '// "password": "Real99",\r\n// "Real98"\r\n', `// "password": "${M}",\r\n// "${M}"\r\n` ],
-		[ '"password": "Real99",\r\n// "Real98"\r\n', `"password": "${M}",\r\n// "${M}"\r\n` ],
-		[ '// "password": // a\r\n// "Real99"\r\n', `// "password": ${M}\r\n// "${M}"\r\n` ],
-		// One secret in the remark on another one
-		[ '/* "password":\n// "secret": Real98\n "Real99" */', `/* "password":\n${M}\n "${M}" */` ],
-		[ '/* "password": // "secret": // a\n// "Real98"\n "Real99" */', `/* "password": ${M}\n${M}\n "${M}" */` ],
-		// One member in more than one comment, with others between
-		[ '/* "secret" */ // note\n/* : "Real99" */', `/* "secret" */ // ${M}\n/* : "${M}" */` ],
-		[ '# "secret"\n#\n/*** note */\n// : // "Real98"\n# "Real99"', `# "secret"\n#\n/*** ${M} */\n// : ${M}\n# "${M}"` ],
-		[ '/* "secret" */ /* a */ /* : */ // b\n// Real99', `/* "secret" */ /* ${M} */ /* : */ // ${M}\n// ${M}` ],
-		[ '// // "secret" /* a */\n// /* b */ : "Real99"\n// "user": "bob"', `// // "secret" ${M}\n// ${M}\n// "user": "bob"` ],
-		// Another member stays.
-		[ '"password": "Real99", // "user": "bob"', `"password": "${M}", // "user": "bob"` ],
-		[ '"password": "Real99",\n// see "HA" tab\n', `"password": "${M}",\n// see "${M}" tab\n` ],
-		[ '"password": "Real99", // "nets": [\n// "br-lan" ]\n', `"password": "${M}", // "nets": [\n// "br-lan" ]\n` ]
-	]) {
-		let content = `{ ${row[0]}\n"interfaces": [ "br-lan" ] }`;
-		let found = config.mask_secrets(content).content;
-
-		equal(jsonc.parse(content).error, null, content);
-		equal(found, `{ ${row[1]}\n"interfaces": [ "br-lan" ] }`, content);
-		equal(jsonc.parse(found).error, null, found);
-		equal(config.mask_secrets(found).content, found, 'once');
-		ok(config.save(ctx, 'dhcp_ddns', found).result === false, 'nor is it written back');
-	}
-
-	// Kea quotes no comments. What is next to a secret is not looked for in the log.
-	equal(config.mask_known(ctx, 'HA is on, see the wiki', '{ "password": // see "HA"\n "Real99" } // password: see the wiki'),
-		'HA is on, see the wiki');
-	equal(config.mask_known(ctx, 'bad Real99', '{ /* "password": // see "HA"\n "Real99" */ }'), `bad ${M}`);
-
-	// Nor is a word of a language, where nobody can tell what is the value.
-	equal(config.mask_known(ctx, 'the server is old, bad Real98 Real99 x9yz', '{ /* "password": // server x9yz\n // "secret": Real98\n "Real99" */ }'),
-		`the server is old, bad ${M} ${M} ${M}`);
-
-	// Between quotes there may be a comment as well when one is missing.
-	equal(index(config.mask_secrets('{ "a": "b, /* "password": // "x"\n Real99 */ "c": 1 }').content, 'Real99'), -1);
-});
-
-test('a comment that ends with two stars hides nothing and shows nothing', () => {
-	const M = config.MASK;
-
-	for (let row in [
-		[ '{ /** the db **/ "password": "Real99", /* x */ "a": 1 }', `{ /** the db **/ "password": "${M}", /* x */ "a": 1 }` ],
-		[ '{ /** "password": "Real99" **/ "a": 1, /* x */ "b": 2 }', `{ /** "password": "${M}" **/ "a": 1, /* x */ "b": 2 }` ],
-		[ '{ "a": 1, "password": "Real99" /***/ }', `{ "a": 1, "password": "${M}" /***/ }` ]
-	]) {
-		equal(config.mask_secrets(row[0]).content, row[1]);
-		equal(jsonc.parse(row[1]).config.a, 1);
-	}
-});
-
-// What the texts made at random for this found, shortened
-test('in a comment a secret is hidden whatever is around it', () => {
-	const M = config.MASK;
-
-	for (let row in [
-		// Other quotes, no colon, or one further down
-		[ '/* "password" \'Real99\' */', `/* "password" ${M} */` ],
-		[ `/* "password" ${M}Real99 */`, `/* "password" ${M} */` ],
-		[ '/* "password"\n// old\n// : "Real99"\n*/', `/* "password"\n${M}\n${M}\n*/` ],
-		[ '/* "password" * //: "Real99" */', `/* "password" ${M} */` ],
-		[ '// password: //\n//* Real99\n', `// password: ${M}\n//${M}\n` ],
-		// The next member is no secret, unless a comment goes on over its line
-		[ '/* "password" x\n"user":\n: "bob" */', '/* "password" x\n"user":\n: "bob" */' ],
-		[ '/* "password": /* "x\n"user": "Real99" */', `/* "password": ${M}\n"${M}" */` ],
-		[ '// "password": /* x\n// "user": 1 */ Real99\n', `// "password": ${M}\n// ${M}\n` ],
-		// or it is one, too
-		[ '/* "password"\n"secret": [ "Real99" ] */', `/* "password"\n${M} */` ],
-		[ '/* "password":\n"password":"Real99"} password{ */', null ],
-		[ '/* "password":\n"secret": "Real99" */', null ],
-		[ '// "password": "the old": // Real99\n', null ],
-		[ '/* "password": "password" /*\n= \'Real99\' */', null ],
-		// In words
-		[ '// password: /* old */ "Real99"\n', `// password: /* old */ "${M}"\n` ],
-		[ '// the password was "Real99" then\n', `// the password was "${M}" then\n` ],
-		[ '/* "no password here", "user" */', '/* "no password here", "user" */' ],
-		// The stars do not end the comment, and those that do stay.
-		[ '/* "password": Real99//x] */', `/* "password": ${M} //x] */` ],
-		[ '/* "password": Real99 *********/', `/* "password": ${M}*/` ]
-	]) {
-		let content = `{ ${row[0]} "a": 1 }`;
-		let found = config.mask_secrets(content).content;
-
-		equal([ jsonc.parse(content).error, jsonc.parse(found).error ], [ null, null ], content);
-		equal(index(found, 'Real99'), -1, content);
-
-		if (row[1])
-			equal(found, `{ ${row[1]} "a": 1 }`, content);
-	}
-
-	// Two slashes in a name
-	equal(config.mask_secrets('{ "x//y-password": # Real99 }\n"Real98"').content, `{ "x//y-password": ${M}\n"${M}"`);
-
-	// A message keeps the words of a language, and those too short to tell anything.
-	equal(config.mask_known(ctx, 'the wInTer key of x and y', '{ // "password": // the wInTer key\n// "x"\n "a": 1 }'),
-		`the ${M} key of x and y`);
-});
-
-test('one error in a file does not show a secret, wherever it is', () => {
-	for (let text in [
-		// The name with escapes, and a quote is missing
-		'{ "\\u0070assword: "Real99" }', '{ "p\\u0061ssw\\u006Frd": "Real99 }', '{ "key-\\u0053e\\u0063ret" "Real99" }',
-		// In a comment, or around one
-		'{ "a": x, // "password": // Real99\n"b": "c" }', '{ "a": x, /* "password": Real99 */ "b": "c" }',
-		'{ "a": x, "password": /* "secret": Real99 */ "Real99" }', '{ "a": x, "password"/* "secret": #Real99\n */: true }',
-		'{ "a": x, /* "secret": "b"\t*/"password": # it"s\nReal99 }',
-		// More than one line in a string
-		'{ "a": x, "password": "a\\", Real99" }', '{ password": "a\\", Real99" }',
-		'{ "url": http://x/, "password":\n "Real99" }',
-		'{ "a": "x", "password": "Real99\n, "b": "c" }', '{ "password": "a\\"b" Real99 }'
-	])
-		equal(index(config.mask_secrets(text).content, 'Real99'), -1, text);
-
-	equal(config.mask_secrets('{ "a": x, "b": "\\u0041", "c": "\\u0070ass" }').masked, 0);
-
-	// One value may begin in another one. Nothing else is lost or doubled then.
-	for (let text in [ '"password": secret": "Real99"', '"password": x "secret": Real99', '"password": "Real98, "secret": # c\n"Real99"' ])
-		equal(config.mask_secrets(`{ "a": 1,\n${text},\n"b": 1 }`).content,
-			`{ "a": 1,\n"password": ${config.MASK},\n"b": 1 }`, text);
-
-	// A quote or a colon that is lost, with a comment between
-	for (let text in [ '"password // see "HA" tab\n"Real99"', '"password \n"Real99"', '"password" // a\n, "Real99"',
-		'"password" // a\n,""Real99"', '"password": /* "x": 1 */ "Real99=,url79"\n:1', '"password":"Real99, name4": /* "x" */\nnull' ]) {
-		let content = `{ "a": 1,\n${text},\n"b": 1 }`;
-
-		equal(index(config.mask_secrets(content).content, 'Real99'), -1, content);
-		equal(index(config.mask_known(ctx, 'got Real99 in it', content), 'Real99'), -1, content);
-		equal(config.mask_known(ctx, 'http://10.0.0.1:8001/ line 4.13 br-lan', content), 'http://10.0.0.1:8001/ line 4.13 br-lan', content);
-	}
-
-	// The address of the partner is no secret, wherever it is.
-	equal(config.mask_known(ctx, 'http://10.0.0.1:8001/ got Real99', '{ "secret" "Real99"\n"http://10.0.0.1:8001/" }'),
-		`http://10.0.0.1:8001/ got ${config.MASK}`);
-
-	// An address that nothing else stands beside is the value.
-	equal(config.mask_known(ctx, 'http://x/Real99 and Real99', '{ /* "password": // was\n "http://x/Real99" */ "a": 1 }'), `${config.MASK} and ${config.MASK}`);
-	equal(config.mask_known(ctx, 'got http://x/Real99', '{ "password":\n"http://x/Real99" "a" 1 }'), `got ${config.MASK}`);
 });
 
 rm_rf(root);

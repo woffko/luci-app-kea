@@ -2,6 +2,7 @@
 "require baseclass";
 "require poll";
 "require kea.backend as backend";
+"require kea.changes as changes";
 "require kea.dialogs as dialogs";
 "require kea.pair as pair";
 "require kea.widgets as widgets";
@@ -53,6 +54,8 @@ return baseclass.extend({
 			});
 		};
 		var refresh = function() {
+			changes.refresh();
+
 			return backend.getPair().then(function(state) {
 				var said = pair.describe(state);
 				var text = JSON.stringify(said);
