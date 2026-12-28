@@ -1339,7 +1339,7 @@ function save_unlocked(ctx, name, content, base, prepare, own) {
 		return { result: false, error: 'the file was changed meanwhile', changed: true };
 	}
 
-	let before = ctx.changed ? fs.readfile(file) : null;
+	let before = ctx.changed ? { text: fs.readfile(file), revision: revision(file), changed: fs.stat(file)?.ctime } : null;
 
 	if (!fs.rename(tmp, file)) {
 		fs.unlink(tmp);

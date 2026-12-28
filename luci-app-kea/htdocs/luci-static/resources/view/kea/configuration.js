@@ -127,8 +127,7 @@ return view.extend({
 			function() {
 				return backend.restoreBackup(name, id).then(function(restored) {
 					if (restored)
-						backend.notify(backend.daemonName(name) + ": " +
-							_("backup restored, not applied yet. Apply it with Save & Apply, or with Unsaved Changes at the top of the page."));
+						backend.tellSaved(name, true);
 
 					return self.loadConfig(name);
 				});

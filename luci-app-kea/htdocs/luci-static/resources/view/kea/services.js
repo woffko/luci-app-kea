@@ -285,12 +285,16 @@ return view.extend({
 			}
 
 			self.pendingServices = {};
-			if (!silent)
-				ui.addNotification(null, E("p", _("Kea service settings saved, not applied yet. Apply them with Save & Apply, or with Unsaved Changes at the top of the page.")), "info");
 
-			changes.refresh();
+			return changes.refresh().then(function(waiting) {
+				/* While Kea is stopped nothing waits: its next start goes by the switches. */
+				if (!silent)
+					ui.addNotification(null, E("p", waiting.length ?
+						_("Kea service settings saved, not applied yet. Apply them with Save & Apply, or with Unsaved Changes at the top of the page.") :
+						_("Kea service settings saved. Start Kea manually when ready.")), "info");
 
-			return self.refresh().then(function() {
+				return self.refresh();
+			}).then(function() {
 				return true;
 			});
 		});
@@ -334,7 +338,8 @@ return view.extend({
 		var self = this;
 		var asks = action === "reload" || action === "restart";
 
-		return (asks ? backend.reloadKea(action === "restart") : callInitAction(action)).then(function(result) {
+		return (asks ? backend.reloadKea(action === "restart") :
+			callInitAction(action).catch(backend.unanswered)).then(function(result) {
 			changes.refresh();
 
 			if (result && result.later) {
@@ -345,7 +350,7 @@ return view.extend({
 			}
 
 			if (!result || !result.result) {
-				ui.addNotification(null, E("p", _("Kea init action failed.")), "danger");
+				ui.addNotification(null, E("p", [ result && result.unanswered ? result.error : _("Kea init action failed.") ]), "danger");
 				return;
 			}
 

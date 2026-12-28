@@ -369,6 +369,43 @@ main(async (page) => {
 		ok("a file with a secret and an error is told as such, and not as an empty one");
 		state.replies = {};
 
+		/* ---- a change that waits on top of one nobody knows of ---- */
+
+		const item = { name: "dhcp4", kind: "file" };
+
+		state.replies = {
+			getWaiting: { waiting: [ item ] },
+			getWaitingRaw: { waiting: [ { ...item, path: "/etc/kea/kea-dhcp4.conf", was: "{ }", now: "{ 1 }", revision: "1", warnings: [], unsure: true } ] }
+		};
+
+		await openPage(page, "services", "Kea Services");
+		await page.locator('#indicators [data-indicator="kea-changes"]').click();
+		await page.locator(".modal .kea-unsure").waitFor();
+		await waitForModal(page);
+		assert.deepEqual(await page.locator(".modal button").allInnerTexts(), [ "Close", "Save & Apply" ]);
+		await page.locator(".modal button", { hasText: /^Close$/ }).click();
+		ok("the dialog says when Kea runs with a still older file, and offers no way back to what it does not have");
+
+		/* A user who may only read: the call for the texts is refused. */
+		state.lost = [ "getWaitingRaw" ];
+		await page.locator('#indicators [data-indicator="kea-changes"]').click();
+		await page.locator(".modal .kea-waiting").waitFor();
+		await waitForModal(page);
+		assert.deepEqual(await page.locator(".modal button").allInnerTexts(), [ "Close" ]);
+		await page.locator(".modal button", { hasText: /^Close$/ }).click();
+		ok("a user who may only read gets no buttons there");
+		state.replies = {};
+
+		/* ---- a router that takes longer than LuCI waits ---- */
+
+		state.lost = [ "saveConfig" ];
+		await openRawEditor(page, "dhcp4");
+		await page.locator("#view textarea").fill("{ \"Dhcp4\": { } }\n");
+		await footerButton(page, "Save").click();
+		await expectNotification(page, "The router gave no answer in time");
+		state.lost = [];
+		ok("a save that gets no answer is told, and not passed over");
+
 		/* ---- the Services page ---- */
 
 		await openPage(page, "services", "Kea Services");
@@ -392,6 +429,7 @@ main(async (page) => {
 	finally {
 		state.running = false;
 		state.replies = {};
+		state.lost = [];
 
 		if (await readRawConfig(page, "dhcp4") !== original)
 			await writeRawConfig(page, "dhcp4", original);

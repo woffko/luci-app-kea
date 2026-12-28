@@ -183,6 +183,9 @@ function replyKey(call) {
  * with instead of a failure, by method: { setInitAction: {...} }, or a
  * function that makes the answer from the arguments. The call still does
  * not reach the target.
+ *
+ * state.lost may name methods that get no answer, as from a router that needs
+ * longer than LuCI waits.
  */
 async function interceptServiceCalls(page, state) {
 	await page.route(/\/ubus\/?(\?.*)?$/, async (route) => {
@@ -197,6 +200,9 @@ async function interceptServiceCalls(page, state) {
 
 		const calls = Array.isArray(sent) ? sent : sent ? [ sent ] : [];
 		const reply = (list) => JSON.stringify(Array.isArray(sent) ? list : list[0]);
+
+		if (calls.some((call) => (state.lost || []).includes(keaMethod(call))))
+			return route.abort();
 
 		if (calls.some((call) => SERVICE_ACTIONS.includes(keaMethod(call)))) {
 			calls.forEach((call) => state.blocked.push(keaMethod(call)));

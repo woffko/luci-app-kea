@@ -233,9 +233,9 @@ const methods = {
 	},
 
 	revertWaiting: {
-		args: { revisions: {} },
+		args: { seen: [] },
 		call: function(request) {
-			return changes.revert(ctx, request.args.revisions);
+			return changes.revert(ctx, request.args.seen);
 		}
 	},
 

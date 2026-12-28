@@ -353,15 +353,31 @@ beside that, "Unsaved Changes: Kea", with the same three buttons:
   `/var/run/luci-app-kea/waiting/`, for root only. Of several changes the first
   one counts. The note is good as long as the process is older than it, and
   the daemon does not say that it read its configuration since. So it goes by
-  itself when Kea is started again in any way.
+  itself when Kea is started again in any way. Kea says how long it runs and
+  how long ago it read its configuration. The difference of the two does not
+  change when the clock is set, so that is what is compared. After a
+  `config-set` it changes as well, though the file was not read: then the
+  configuration Kea has is compared with the file, as for a pair.
 - A daemon that is switched on or off waits likewise, when procd has it
   otherwise.
 - **Save & Apply** applies what waits, whether there is something new to save
   or not, on each page that has the button.
 - **Revert** puts the text back that Kea runs with, and the switches. The
-  file that was saved goes to the backups. When a file is another one than the
-  user was shown, nothing is done.
+  file that was saved goes to the backups. All that was shown is taken back, or
+  nothing: when something else waits by now, or Kea does not take one of the
+  texts any more, nothing is done.
+- When the file had been changed before, by hand or before an update, and
+  nobody had applied that, the text of before is not the one Kea runs with.
+  That shows in the time of the file, unless the application had Kea read that
+  very file. The dialog says so then, and offers no Revert.
+- While a daemon is stopped nothing waits, since its next start reads the file.
+  The message after a save says that it has to be started, and so does
+  **Save & Apply**.
 - A user who may only read sees that something waits, and not what.
+
+LuCI waits 20 seconds for an answer, and a router can take longer to check a
+large file. The page says so then, instead of nothing: the file may have been
+written all the same.
 
 A file somebody changed by hand, or a script, is not told: nobody has what was
 in it before. In a pair the nodes do tell it, from what Kea itself says, see

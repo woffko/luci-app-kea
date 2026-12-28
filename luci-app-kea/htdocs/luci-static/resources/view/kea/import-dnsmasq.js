@@ -108,9 +108,9 @@ return view.extend({
 			_("Write the selected static leases to the Kea configuration as reservations? The current files are backed up first. Kea is not reloaded."),
 			_("Import"),
 			function() {
-				return callCommit(keys).then(function(result) {
-					self.report(result);
-
+				return callCommit(keys).catch(backend.unanswered).then(function(result) {
+					return self.report(result);
+				}).then(function() {
 					return self.refresh();
 				});
 			},
@@ -135,12 +135,14 @@ return view.extend({
 			lines.push(entry.key + ": " + entry.reason);
 		});
 
-		if (result.changed)
-			lines.push("", _("The new reservations are not applied yet. Apply them with Unsaved Changes at the top of the page."));
+		return changes.refresh().then(function(waiting) {
+			if (result.changed)
+				lines.push("", waiting.length ?
+					_("The new reservations are not applied yet. Apply them with Unsaved Changes at the top of the page.") :
+					_("Kea reads the new reservations when it is started, on the Services page."));
 
-		changes.refresh();
-
-		ui.addNotification(null, E("pre", { "style": "white-space: pre-wrap" }, [ lines.join("\n") ]), "info");
+			ui.addNotification(null, E("pre", { "style": "white-space: pre-wrap" }, [ lines.join("\n") ]), "info");
+		});
 	},
 
 	/* ---- rendering ---- */

@@ -23,6 +23,8 @@ function describe(item) {
 
 	return E("div", {}, [
 		E("h5", {}, [ name + (item.path ? ": " + item.path : "") ]),
+		item.unsure ? E("p", { "class": "alert-message warning kea-unsure" },
+			_("This file had been changed before, outside these pages or before the last update, and nobody had applied that. So Kea runs with a still older text, and more may change than is shown here.")) : "",
 		item.was != null ? dialogs.renderChanges(model.lineDiff(item.was, item.now)) : ""
 	]);
 }
@@ -31,7 +33,11 @@ return baseclass.extend({
 	open: function() {
 		var may = L.hasViewPermission() !== false;
 
-		return backend.getWaiting().then(function(items) {
+		return backend.getWaiting().then(function(found) {
+			var items = found.items;
+			var sure = !items.some(function(item) {
+				return item.unsure;
+			});
 			var button = function(kind, label, action) {
 				return E("button", {
 					"class": "btn cbi-button cbi-button-" + kind + " important",
@@ -45,10 +51,8 @@ return baseclass.extend({
 				return changes.refresh();
 			}
 
-			/* Only who may see the files gets their texts. */
-			may = may && items.every(function(item) {
-				return item.kind !== "file" || item.was != null;
-			});
+			/* Only who may change the files gets their texts. */
+			may = may && found.full;
 
 			ui.showModal(_("Kea") + " / " + _("Unsaved Changes"), [
 				E("p", {}, _("Saved, but not in force: Kea still runs with what it had before. It takes these changes when they are applied, and at the latest when the router starts again.")),
@@ -60,7 +64,7 @@ return baseclass.extend({
 
 						return backend.applyWaiting(items);
 					}) : "", " ",
-					may ? button("reset", _("Revert"), function() {
+					may && sure ? button("reset", _("Revert"), function() {
 						ui.hideModal();
 
 						return backend.revertWaiting(items);

@@ -397,7 +397,7 @@ test_waiting() {
 	former="$(on one lifetime)"
 	first="$(on one 'pidof kea-dhcp4')"
 	second="$(on two 'pidof kea-dhcp4')"
-	on one 'page_save 3615'
+	on one 'page_save 3691'
 	check "a change that is saved on a page waits there" on one '[ "$(waits)" = "dhcp4 " ]'
 	check "and the pair says so on both nodes" says two 'ha-10-77-0-1:not-applied'
 	on one take_back
@@ -406,13 +406,13 @@ test_waiting() {
 	check "and no Kea started again" eval \
 		'[ "$(on one "pidof kea-dhcp4")" = "$first" ] && [ "$(on two "pidof kea-dhcp4")" = "$second" ]'
 
-	on one 'page_save 3616; page_save 3617; apply'
-	check "one that is applied gets to the partner" same 3617 60
+	on one 'page_save 3692; page_save 3693; apply'
+	check "one that is applied gets to the partner" same 3693 60
 	check "and waits on neither node" eval '[ -z "$(on one waits)" ] && [ -z "$(on two waits)" ]'
 
 	# Kept back on one node, and replaced by a later one of the other
-	on two 'page_save 3618; sleep 4'
-	on one 'edit 3619; apply'
+	on two 'page_save 3694; sleep 4'
+	on one 'edit 3695; apply'
 	on two 'sleep 6; apply'
 	check "with a change on both nodes the pair settles" on two \
 		'until_true 90 "[ \"\$(status @.level)\" = ok ]" && [ -z "$(waits)" ]'

@@ -25,6 +25,9 @@ versions are alpha.
   that there were no changes to save, and Kea went on with the former
   configuration until somebody reloaded it. It applies such a change now, on
   the DHCPv4, DHCPv6, Configuration and Services pages.
+- When the router took more than 20 seconds to save or to reload, the page said
+  nothing at all. It says now that no answer came, and that the router may have
+  done it all the same.
 - A user who may only read could see a former password in a comment when a
   colon followed it, as in `// was "...": changed in May`. Such a user sees no
   comment at all now in a file that has a password or a secret, and nothing of

@@ -171,11 +171,11 @@ msgid ""
 "so these messages are lost."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:474
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:479
 msgid "(Edit, then DHCP Server)."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/configuration.js:159
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/configuration.js:158
 msgid ""
 "A backup is made each time this file is changed from LuCI. The newest ten "
 "are kept."
@@ -195,8 +195,8 @@ msgid ""
 "used by Kea."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:401
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:483
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:406
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:488
 msgid "Actions"
 msgstr ""
 
@@ -236,7 +236,7 @@ msgstr ""
 msgid "Additional parameters"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/import-dnsmasq.js:207
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/import-dnsmasq.js:209
 #: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/leases.js:22
 #: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/leases.js:36
 msgid "Address"
@@ -272,22 +272,22 @@ msgstr ""
 msgid "Automatic failover"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:399
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:480
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:404
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:485
 msgid "Autostart"
 msgstr ""
 
 #: applications/luci-app-kea/htdocs/luci-static/resources/kea/hatab.js:23
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/configuration.js:161
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/configuration.js:160
 msgid "Backup"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/configuration.js:145
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/configuration.js:157
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/configuration.js:144
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/configuration.js:156
 msgid "Backups"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:500
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:505
 msgid "Binary"
 msgstr ""
 
@@ -336,14 +336,14 @@ msgstr ""
 msgid "Client names in DNS"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:652
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:697
 msgid ""
 "Clients may get no answer until Kea has read its files and is ready again, "
 "usually for less than half a minute. Addresses in use stay valid."
 msgstr ""
 
 #: applications/luci-app-kea/htdocs/luci-static/resources/kea/dialogs.js:88
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/waiting.js:57
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/waiting.js:61
 msgid "Close"
 msgstr ""
 
@@ -351,12 +351,12 @@ msgstr ""
 msgid "Compared without the comments of the file, which a save removes."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:499
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:504
 msgid "Component"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/configuration.js:261
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:501
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/configuration.js:260
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:506
 msgid "Config"
 msgstr ""
 
@@ -368,11 +368,11 @@ msgstr ""
 msgid "Configuration Files"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:482
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:487
 msgid "Configured to serve"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/import-dnsmasq.js:275
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/import-dnsmasq.js:277
 msgid "DHCP and DNS"
 msgstr ""
 
@@ -434,13 +434,13 @@ msgstr ""
 msgid "Device"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:389
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:394
 msgid "Disable autostart"
 msgstr ""
 
 #: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:204
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:410
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:460
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:415
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:465
 msgid "Disabled"
 msgstr ""
 
@@ -473,16 +473,16 @@ msgstr ""
 msgid "Enable DHCPv6 server on this interface"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:390
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:448
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:395
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:453
 msgid "Enable autostart"
 msgstr ""
 
 #: applications/luci-app-kea/htdocs/luci-static/resources/kea/editor.js:462
 #: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:204
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:410
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:460
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:502
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:415
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:465
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:507
 msgid "Enabled"
 msgstr ""
 
@@ -524,7 +524,7 @@ msgstr ""
 msgid "Failed to load Kea config."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:585
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:609
 msgid "Failed to restore the backup."
 msgstr ""
 
@@ -532,11 +532,11 @@ msgstr ""
 msgid "Failed to save one or more Kea service settings."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:563
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:587
 msgid "Failed to save the Kea configuration."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:737
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:798
 msgid "Failed to take the changes back."
 msgstr ""
 
@@ -585,7 +585,7 @@ msgstr ""
 msgid "High availability"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:323
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:329
 msgid ""
 "High availability (%s): this server, %s, is %s and in the state %s. Its "
 "partner %s is %s and was last seen in the state %s."
@@ -606,7 +606,7 @@ msgstr ""
 msgid "High availability: none; ha-cluster names no pair."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/import-dnsmasq.js:207
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/import-dnsmasq.js:209
 msgid "Host"
 msgstr ""
 
@@ -667,7 +667,7 @@ msgid "IPv6 address"
 msgstr ""
 
 #: applications/luci-app-kea/htdocs/luci-static/resources/kea/editor.js:440
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/import-dnsmasq.js:207
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/import-dnsmasq.js:209
 msgid "Identifier"
 msgstr ""
 
@@ -680,11 +680,11 @@ msgstr ""
 msgid "Import dnsmasq"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/import-dnsmasq.js:269
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/import-dnsmasq.js:271
 msgid "Import dnsmasq Static Leases"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/import-dnsmasq.js:239
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/import-dnsmasq.js:241
 msgid "Import selected"
 msgstr ""
 
@@ -700,7 +700,7 @@ msgstr ""
 msgid "In use: %d DHCPv4 and %d DHCPv6 leases."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:394
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:399
 msgid "Init Service"
 msgstr ""
 
@@ -713,10 +713,10 @@ msgid "Init script installed"
 msgstr ""
 
 #: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:199
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:398
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:409
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:459
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:479
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:403
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:414
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:464
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:484
 msgid "Installed"
 msgstr ""
 
@@ -736,30 +736,30 @@ msgstr ""
 msgid "Invalid"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:311
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:317
 msgid ""
 "It does not answer clients at the moment: high availability keeps the DHCP "
 "service switched off while the servers synchronize."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:315
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:321
 msgid ""
 "It does not answer clients: its DHCP service was switched off by a command."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/configuration.js:183
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/configuration.js:182
 msgid "JSON syntax error"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/waiting.js:53
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/waiting.js:57
 msgid "Kea"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:496
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:501
 msgid "Kea Components"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/configuration.js:257
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/configuration.js:256
 msgid "Kea Configuration"
 msgstr ""
 
@@ -784,7 +784,7 @@ msgstr ""
 msgid "Kea Leases"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:532
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:537
 msgid "Kea Services"
 msgstr ""
 
@@ -792,7 +792,7 @@ msgstr ""
 msgid "Kea Setup"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:512
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:536
 msgid ""
 "Kea accepts this configuration when it checks it, but does not start with it:"
 msgstr ""
@@ -806,7 +806,7 @@ msgid ""
 "Kea already reserves an address for this client, or this address for a client"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:470
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:475
 msgid ""
 "Kea and the OpenWrt DHCP services should not answer the same clients at the "
 "same time. The table shows what each service is configured to serve, from /"
@@ -833,11 +833,11 @@ msgid ""
 "or install both packages."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:352
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:357
 msgid "Kea init action completed."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:348
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:353
 msgid "Kea init action failed."
 msgstr ""
 
@@ -859,7 +859,7 @@ msgid ""
 "configuration, and a running Kea reads it again."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:226
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:232
 msgid ""
 "Kea is to listen on %s and does not try again when an interface is not "
 "ready. Started at boot before the interface is up, it opens no socket and "
@@ -879,18 +879,28 @@ msgstr ""
 msgid "Kea on this node has no high availability with a partner."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:289
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:323
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/import-dnsmasq.js:142
+msgid ""
+"Kea reads the new reservations when it is started, on the Services page."
+msgstr ""
+
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:673
+msgid "Kea runs with it already."
+msgstr ""
+
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:293
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:327
 msgid ""
 "Kea service settings saved, not applied yet. Apply them with Save & Apply, "
 "or with Unsaved Changes at the top of the page."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:319
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:294
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:323
 msgid "Kea service settings saved. Start Kea manually when ready."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/import-dnsmasq.js:208
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/import-dnsmasq.js:210
 msgid "Kea subnet"
 msgstr ""
 
@@ -930,7 +940,7 @@ msgstr ""
 msgid "Load balancing"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/configuration.js:247
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/configuration.js:246
 msgid "Loading..."
 msgstr ""
 
@@ -996,8 +1006,8 @@ msgstr ""
 
 #: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:199
 #: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:200
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:409
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:459
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:414
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:464
 msgid "Missing"
 msgstr ""
 
@@ -1037,7 +1047,7 @@ msgstr ""
 msgid "Needs review"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:472
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:477
 msgid "Network > Interfaces"
 msgstr ""
 
@@ -1045,7 +1055,7 @@ msgstr ""
 msgid "No"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/configuration.js:248
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/configuration.js:247
 msgid "No Kea config files were found."
 msgstr ""
 
@@ -1068,7 +1078,7 @@ msgstr ""
 msgid "No address pools: Kea hands out no dynamic addresses in this subnet."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/configuration.js:146
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/configuration.js:145
 msgid ""
 "No backups yet. A backup is made each time this file is changed from LuCI."
 msgstr ""
@@ -1095,7 +1105,7 @@ msgstr ""
 msgid "No prefix delegation pools."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/import-dnsmasq.js:217
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/import-dnsmasq.js:219
 msgid "No static leases were found in /etc/config/dhcp."
 msgstr ""
 
@@ -1123,7 +1133,7 @@ msgstr ""
 msgid "Not set: standard output, which also reaches the system log"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/import-dnsmasq.js:208
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/import-dnsmasq.js:210
 msgid "Notes"
 msgstr ""
 
@@ -1131,10 +1141,10 @@ msgstr ""
 msgid "Nothing"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:735
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:796
 msgid ""
-"Nothing was taken back: the file was changed meanwhile. Look at the changes "
-"again."
+"Nothing was taken back: what waits has changed meanwhile. Look at the "
+"changes again."
 msgstr ""
 
 #: applications/luci-app-kea/htdocs/luci-static/resources/kea/pair.js:36
@@ -1233,7 +1243,7 @@ msgstr ""
 msgid "Peers"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:468
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:473
 msgid "Potential Conflicts"
 msgstr ""
 
@@ -1270,7 +1280,7 @@ msgstr ""
 msgid "Primary"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/import-dnsmasq.js:207
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/import-dnsmasq.js:209
 msgid "Protocol"
 msgstr ""
 
@@ -1290,7 +1300,7 @@ msgstr ""
 msgid "Recent Log Messages"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/import-dnsmasq.js:248
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/import-dnsmasq.js:250
 #: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/overview.js:316
 msgid "Refresh"
 msgstr ""
@@ -1299,17 +1309,17 @@ msgstr ""
 msgid "Registered"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:386
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:391
 msgid "Reload"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:650
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:789
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:695
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:855
 msgid "Reload Kea"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:653
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:793
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:698
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:859
 msgid "Reload anyway"
 msgstr ""
 
@@ -1388,12 +1398,12 @@ msgstr ""
 msgid "Reserve this address in Kea for this client"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:384
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:439
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:389
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:444
 msgid "Restart"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:650
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:695
 msgid "Restart Kea"
 msgstr ""
 
@@ -1408,12 +1418,12 @@ msgid ""
 "listen on all interfaces; take it out of the list."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:653
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:698
 msgid "Restart anyway"
 msgstr ""
 
 #: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/configuration.js:126
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/configuration.js:171
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/configuration.js:170
 msgid "Restore"
 msgstr ""
 
@@ -1421,7 +1431,7 @@ msgstr ""
 msgid "Restore backup"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/waiting.js:63
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/waiting.js:67
 msgid "Revert"
 msgstr ""
 
@@ -1443,23 +1453,23 @@ msgstr ""
 
 #: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/overview.js:232
 #: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:168
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:411
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:461
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:416
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:466
 msgid "Running"
 msgstr ""
 
 #: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/overview.js:268
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:400
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:481
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:503
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:405
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:486
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:508
 msgid "Runtime"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/waiting.js:58
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/waiting.js:62
 msgid "Save & Apply"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/waiting.js:54
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/waiting.js:58
 msgid ""
 "Saved, but not in force: Kea still runs with what it had before. It takes "
 "these changes when they are applied, and at the latest when the router "
@@ -1478,16 +1488,16 @@ msgstr ""
 msgid "Separate configurations"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:397
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:478
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:402
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:483
 msgid "Service"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:366
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:371
 msgid "Service action completed."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:362
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:367
 msgid "Service action failed."
 msgstr ""
 
@@ -1495,7 +1505,7 @@ msgstr ""
 msgid "Services"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:472
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:496
 msgid "Set it up from the settings of dnsmasq"
 msgstr ""
 
@@ -1512,7 +1522,7 @@ msgid "Severity"
 msgstr ""
 
 #: applications/luci-app-kea/htdocs/luci-static/resources/kea/editor.js:215
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/configuration.js:215
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/configuration.js:214
 msgid "Show changes"
 msgstr ""
 
@@ -1540,8 +1550,8 @@ msgstr ""
 msgid "Standby"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:380
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:442
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:385
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:447
 msgid "Start"
 msgstr ""
 
@@ -1564,17 +1574,17 @@ msgstr ""
 msgid "Static leases and leases in use"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/import-dnsmasq.js:208
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/import-dnsmasq.js:210
 msgid "Status"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:382
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:387
 msgid "Stop"
 msgstr ""
 
 #: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:168
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:411
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:461
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:416
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:466
 msgid "Stopped"
 msgstr ""
 
@@ -1603,6 +1613,10 @@ msgstr ""
 
 #: applications/luci-app-kea/htdocs/luci-static/resources/kea/editor.js:64
 msgid "System log"
+msgstr ""
+
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:801
+msgid "Taken back before that: %s. Load the page again to see it."
 msgstr ""
 
 #: applications/luci-app-kea/htdocs/luci-static/resources/kea/hatab.js:192
@@ -1651,7 +1665,7 @@ msgid ""
 "Services page."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:468
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:492
 msgid "The DHCPv4 server of Kea is not set up yet: %s."
 msgstr ""
 
@@ -1661,7 +1675,7 @@ msgid ""
 "Configuration page to fix it."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:230
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:236
 msgid ""
 "The URL %s of the peer %s has no port. Kea then listens on a port chosen at "
 "random and the partner cannot connect. Give every peer URL a port, as in "
@@ -1748,7 +1762,7 @@ msgstr ""
 msgid "The configuration was not written."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:325
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:331
 msgid "The connection to the partner is interrupted."
 msgstr ""
 
@@ -1762,7 +1776,7 @@ msgstr ""
 msgid "The file has been changed meanwhile, so it was not replaced."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:790
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:856
 msgid ""
 "The file is saved. %s is running, and it is expected to stop when it reads "
 "this configuration:"
@@ -1836,7 +1850,7 @@ msgid ""
 "file to read."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:234
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:240
 msgid ""
 "The lease file %s is not in %s. Kea takes its lease file from that directory "
 "only: name the file without a directory, or do not name it."
@@ -1850,7 +1864,7 @@ msgstr ""
 msgid "The leases were not moved: %s"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:238
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:244
 msgid ""
 "The log file %s is not in %s. Kea writes log files to that directory only: "
 "use the output syslog instead."
@@ -1860,7 +1874,7 @@ msgstr ""
 msgid "The name of this router in the list of peers."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/import-dnsmasq.js:139
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/import-dnsmasq.js:141
 msgid ""
 "The new reservations are not applied yet. Apply them with Unsaved Changes at "
 "the top of the page."
@@ -1895,10 +1909,20 @@ msgstr ""
 msgid "The reservation here keeps the address it had."
 msgstr ""
 
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:351
+msgid ""
+"The router gave no answer in time (%s). It may still carry this out: load "
+"the page again in a moment to see what it has."
+msgstr ""
+
 #: applications/luci-app-kea/htdocs/luci-static/resources/kea/editor.js:635
 msgid ""
 "The run_script hook of Kea already runs another script, %s. This page leaves "
 "that entry alone."
+msgstr ""
+
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:674
+msgid "The service is not running; start it from the Services page."
 msgstr ""
 
 #: applications/luci-app-kea/htdocs/luci-static/resources/kea/pair.js:234
@@ -1925,7 +1949,7 @@ msgid ""
 "Update this node first."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/import-dnsmasq.js:271
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/import-dnsmasq.js:273
 msgid ""
 "The static leases of OpenWrt (the host entries that dnsmasq and odhcpd read "
 "from /etc/config/dhcp) can be written to Kea as reservations. This page "
@@ -1936,7 +1960,7 @@ msgstr ""
 msgid "The static leases of OpenWrt become reservations on the"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:222
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:228
 msgid ""
 "The subnet %s is bound to the interface %s, which is not among the "
 "interfaces Kea listens on. Kea takes it and answers nobody there: switch "
@@ -1951,7 +1975,13 @@ msgstr ""
 msgid "The texts are too large to compare line by line."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:699
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:774
+msgid ""
+"There are no changes to apply to a running service. %s is switched on and "
+"does not run; start it from the Services page."
+msgstr ""
+
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:775
 msgid "There are no changes to save or to apply."
 msgstr ""
 
@@ -1993,7 +2023,14 @@ msgid ""
 "is no lease file to read."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/configuration.js:206
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/waiting.js:27
+msgid ""
+"This file had been changed before, outside these pages or before the last "
+"update, and nobody had applied that. So Kea runs with a still older text, "
+"and more may change than is shown here."
+msgstr ""
+
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/configuration.js:205
 msgid ""
 "This file has a secret in it and an error, so nobody can tell where the "
 "secret begins and ends. Only a user who may change the file gets to see it."
@@ -2077,7 +2114,7 @@ msgid ""
 "placeholder."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/import-dnsmasq.js:273
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/import-dnsmasq.js:275
 msgid "To change an entry, edit the static lease and reload this page:"
 msgstr ""
 
@@ -2096,7 +2133,7 @@ msgstr ""
 msgid "Type"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:504
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:509
 msgid "UCI section"
 msgstr ""
 
@@ -2104,13 +2141,13 @@ msgstr ""
 msgid "URL"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:412
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:463
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:417
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:468
 msgid "Unavailable"
 msgstr ""
 
 #: applications/luci-app-kea/htdocs/luci-static/resources/kea/changes.js:31
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/waiting.js:53
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/waiting.js:57
 msgid "Unsaved Changes"
 msgstr ""
 
@@ -2163,17 +2200,17 @@ msgid ""
 "one. Look at the peer URLs and at what belongs to them."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:518
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:542
 msgid "With this configuration Kea may run without listening after a boot:"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:524
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:548
 msgid ""
 "With this configuration the servers of the high availability pair cannot "
 "reach each other, and each serves as if it were alone:"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:792
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:858
 msgid ""
 "Without a reload it keeps running with its previous configuration until it "
 "is restarted."
@@ -2225,44 +2262,40 @@ msgstr ""
 msgid "another subnet of this configuration has the same prefix"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/configuration.js:131
-msgid ""
-"backup restored, not applied yet. Apply it with Save & Apply, or with "
-"Unsaved Changes at the top of the page."
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:660
+msgid "backup restored"
 msgstr ""
 
 #: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/configuration.js:28
 msgid "bytes"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:822
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:660
+msgid "configuration saved"
+msgstr ""
+
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:889
 msgid "configuration saved and applied."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:810
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:877
 msgid "configuration saved, but the reload failed."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:624
-msgid ""
-"configuration saved, not applied yet. Apply it with Save & Apply, or with "
-"Unsaved Changes at the top of the page."
-msgstr ""
-
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:795
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:805
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:861
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:871
 msgid ""
 "configuration saved, not applied. The daemon runs with its previous "
 "configuration."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:776
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:842
 msgid ""
 "configuration saved. The service is not running; start it from the Services "
 "page."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:292
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:298
 msgid "could not open all of its sockets"
 msgstr ""
 
@@ -2350,11 +2383,11 @@ msgstr ""
 msgid "https needs the TLS parameters trust-anchor, cert-file and key-file"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:461
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:485
 msgid "it has no subnet"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:460
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:484
 msgid "it listens on no interface"
 msgstr ""
 
@@ -2366,7 +2399,7 @@ msgstr ""
 msgid "kea-dhcp4 is not running."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:284
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:290
 msgid "listening"
 msgstr ""
 
@@ -2388,7 +2421,7 @@ msgstr ""
 msgid "must be a JSON object such as { \"sync-page-limit\": 5000 }"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:368
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:392
 #: applications/luci-app-kea/htdocs/luci-static/resources/kea/pair.js:152
 #: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/setup.js:118
 #: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/setup.js:157
@@ -2465,6 +2498,12 @@ msgstr ""
 msgid "not an address range such as 192.168.1.100 - 192.168.1.199"
 msgstr ""
 
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:671
+msgid ""
+"not applied yet. Apply it with Save & Apply, or with Unsaved Changes at the "
+"top of the page."
+msgstr ""
+
 #: applications/luci-app-kea/htdocs/luci-static/resources/kea/editor.js:634
 msgid "not available"
 msgstr ""
@@ -2477,7 +2516,7 @@ msgstr ""
 msgid "not valid JSON"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:558
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:582
 msgid ""
 "nothing was saved. The file was changed while this page was open: by the "
 "other node of the pair, on another page or by another program. Reset the "
@@ -2492,7 +2531,7 @@ msgstr ""
 msgid "on"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:474
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:498
 msgid "or on the DHCPv4 page."
 msgstr ""
 
@@ -2514,23 +2553,23 @@ msgstr ""
 msgid "shared network"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:296
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:302
 msgid "state of the sockets unknown"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:272
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:278
 msgid "state unknown"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:275
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:281
 msgid "state unknown: it does not answer on its control socket"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:273
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:279
 msgid "state unknown: its configuration names no control socket"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:274
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:280
 msgid "state unknown: the package ucode-mod-socket is not installed"
 msgstr ""
 
@@ -2538,7 +2577,7 @@ msgstr ""
 msgid "static leases only"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:288
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:294
 msgid "still trying to open its sockets"
 msgstr ""
 
@@ -2552,12 +2591,12 @@ msgstr ""
 msgid "the address is outside the subnet"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:367
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:381
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:391
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:405
 msgid "the address was not reserved: %s"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:459
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:483
 msgid "the configuration file is still the example the Kea package installed"
 msgstr ""
 
@@ -2569,21 +2608,21 @@ msgstr ""
 msgid "the delegated prefix is not an IPv6 address such as fd00:1:0:100::"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/import-dnsmasq.js:166
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/import-dnsmasq.js:168
 msgid "the file cannot be parsed. Fix it on the Configuration page first."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/import-dnsmasq.js:170
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/import-dnsmasq.js:172
 msgid ""
 "the file contains comments. An import rewrites it as plain JSON and removes "
 "them."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/import-dnsmasq.js:163
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/import-dnsmasq.js:165
 msgid "the file does not exist, so these static leases cannot be imported."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:575
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:599
 msgid ""
 "the file is written. Kea accepts it when it checks it, but does not start "
 "with it:"
@@ -2613,11 +2652,11 @@ msgstr ""
 msgid "the range is outside the subnet"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:826
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:893
 msgid "the service is not running after the reload. Check the system log."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:458
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:482
 msgid "there is no configuration file"
 msgstr ""
 
@@ -2637,7 +2676,7 @@ msgstr ""
 msgid "unknown"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/import-dnsmasq.js:190
+#: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/import-dnsmasq.js:192
 msgid "unnamed"
 msgstr ""
 

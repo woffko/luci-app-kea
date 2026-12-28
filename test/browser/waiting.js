@@ -14,7 +14,7 @@ const assert = require("node:assert/strict");
 
 const {
 	BASE_URL, openPage, screenshot, waitForModal, main, footerButton, expectNotification,
-	readRawConfig, writeRawConfig, fieldInput
+	openRawEditor, readRawConfig, writeRawConfig, fieldInput
 } = require("./lib.js");
 
 const config = (lifetime) => JSON.stringify({ Dhcp4: {
@@ -64,7 +64,17 @@ main(async (page) => {
 		for (const name of Object.keys(before))
 			await call(page, "setService", { name, enabled: name === "dhcp4" });
 
-		await writeRawConfig(page, "dhcp4", config(1000));
+		await call(page, "setInitAction", { action: "stop", anyway: true });
+		await until("kea-dhcp4 is stopped", async () => !(await running("dhcp4")));
+		await openRawEditor(page, "dhcp4");
+		await page.locator("#view textarea").fill(config(1000));
+		await footerButton(page, "Save").click();
+		await expectNotification(page, "configuration saved. The service is not running; start it from the Services page.");
+		assert.equal(await note.count(), 0);
+		await footerButton(page, "Save & Apply").click();
+		await expectNotification(page, "kea-dhcp4 is switched on and does not run; start it from the Services page.");
+		ok("while Kea is stopped the pages say that it has to be started, and nothing waits");
+
 		await call(page, "setInitAction", { action: "restart", anyway: true });
 		await until("kea-dhcp4 runs", () => running("dhcp4"));
 		await openPage(page, "dhcp4", "Kea DHCPv4");

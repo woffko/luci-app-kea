@@ -35,6 +35,7 @@
 'use strict';
 
 import { cursor } from 'uci';
+import * as changes from 'luci.kea.changes';
 import * as config from 'luci.kea.config';
 import * as service from 'luci.kea.service';
 import * as importer from 'luci.kea.importer';
@@ -55,6 +56,9 @@ if (options.help) {
 }
 
 let ctx = config.context();
+
+// The pages tell what was written and not applied.
+changes.watch(ctx);
 
 if (options.leases) {
 	if (options.dry_run || options.include_review) {
