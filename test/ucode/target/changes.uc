@@ -17,7 +17,7 @@ config.mkdir_p(root + '/uci-state', 0o755);
 
 // Processes that stand in for the daemons: { NAME: PID }
 let daemons = {};
-// What a daemon says of itself and runs with: { NAME: arguments }
+// What a daemon says of itself and runs with: { NAME: arguments }, or a function for it
 let says = {};
 let runs = {};
 // The socket it answers at, when that matters
@@ -50,6 +50,9 @@ ctx.control = (name, command, ran) => {
 	}
 
 	let told = (command?.command ?? command) == 'config-get' ? runs[name] : says[name];
+
+	if (type(told) == 'function')
+		told = told();
 
 	if (sockets[name] && sockets[name] != config.control_socket(ctx, name, ran ?? fs.readfile(config.path(ctx, name))))
 		return { error: 'connect-failed' };
@@ -464,7 +467,11 @@ test('what Kea runs with is not told when nobody can know it', () => {
 		start('dhcp4');
 		sleep(3100);
 		fs.writefile(socket, '');
-		says.dhcp4 = { uptime: 3, reload: 0 };
+
+		// As time goes by, also on a machine that is busy
+		let read = fs.stat(socket).mtime;
+
+		says.dhcp4 = () => ({ uptime: 3 + time() - read, reload: time() - read });
 	});
 	case_of('it was given another one seconds after its start', true, () => {
 		fs.writefile(file, at_socket(1, socket));

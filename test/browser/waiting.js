@@ -181,7 +181,8 @@ main(async (page) => {
 		ok("Save & Apply on the Services page starts a daemon that was switched on before");
 
 		const row = page.locator("#view tr", { has: page.locator("small", { hasText: /^kea-dhcp-ddns$/ }) });
-		const slow = (route) => setTimeout(() => route.continue(), 700);
+		/* One that still waits when this ends goes on by itself. */
+		const slow = (route) => setTimeout(() => route.continue().catch(() => {}), 700);
 
 		/* A router that needs its time: the page is still at work when it says "applied". */
 		await call(page, "setService", { name: "dhcp_ddns", enabled: false });
