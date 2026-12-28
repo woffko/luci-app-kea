@@ -9,8 +9,9 @@
 //
 // Before a file is replaced, the text the daemon runs with is kept, together with
 // the time of the change since the start of the system. That is as long good as
-// the process is older. The notes are in /var/run: after a start of the system
-// Kea runs with the files as they are.
+// the process is older, also when the file has that text again: then nothing waits,
+// but the next change needs to know it. The notes are in /var/run: after a start of
+// the system Kea runs with the files as they are.
 //
 // A note may be missing, as for a file somebody wrote by hand. So this tells what
 // waits for the user of the pages, and nothing that the service of a pair relies
@@ -61,96 +62,214 @@ function drop_note(ctx, name) {
 	fs.unlink(note_file(ctx, name) + '.was');
 }
 
-// How long after its start Kea read its configuration, in seconds: 0 when it did
-// not since, null without an answer. Kea counts both by the same clock, so this
-// stays the same until it reads one again, also when the clock is set.
-function reading(ctx, name) {
-	let status = runtime.control(ctx, name, 'status-get')?.arguments;
+// How long a slow router may take from the start of a daemon until it has read its
+// file and answers, in seconds
+const STARTS = 30;
 
-	return type(status) == 'object' && type(status.uptime) == 'int' && type(status.reload) == 'int' ?
-		status.uptime - status.reload : null;
+// What Kea says of its times, or null without an answer: { age, read, first }. "age" is
+// the seconds since its start, and "read" how long after it Kea took its configuration.
+// Kea counts by the clock, so "read" stays the same until it takes another one, also when
+// the clock is set, and "age" does not. "first" tells that it is the one of its start. A
+// large one takes seconds. But Kea opens its socket near the end of that, and leaves it
+// as it is with every later one.
+//
+// "ran" is the text Kea runs with, which names the socket, unless it is the file.
+function times(ctx, name, ran) {
+	let now = time();
+	let status = runtime.control(ctx, name, 'status-get', ran)?.arguments;
+
+	if (type(status) != 'object' || type(status.uptime) != 'int' || type(status.reload) != 'int')
+		return null;
+
+	let read = status.uptime - status.reload;
+	let first = read >= -1 && read <= 1;
+
+	if (!first && read > 1 && read <= STARTS) {
+		let socket = config.control_socket(ctx, name, ran ?? fs.readfile(config.path(ctx, name)));
+		let opened = socket ? fs.stat(socket)?.ctime : null;
+
+		first = opened != null && now - status.reload - opened >= -1 && now - status.reload - opened <= 1;
+	}
+
+	return { age: status.uptime, read, first };
 }
 
-// Whether a configuration that Kea got from elsewhere since is another one than the
-// file. Kea takes one with "config-set" as well, and says the same of it as of a
-// reload. "was" is the text it ran with before.
+// Kea takes a configuration with "config-set" as well, and says the same of it as of a
+// reload. So that has to be compared: with "was", the text Kea had before, and with the
+// one that is in the file. true when Kea has neither, false when it has that of the
+// file, and null when nobody can tell.
 function given_another(ctx, name, was, now) {
 	let ran = jsonc.parse(was).config;
-	let file = jsonc.parse(now ?? '').config;
-	let runs = runtime.control(ctx, name, { command: 'config-get' })?.arguments;
+	let file = jsonc.parse(now).config;
+	let runs = runtime.control(ctx, name, { command: 'config-get' }, was)?.arguments;
 
-	return type(ran) == 'object' && type(file) == 'object' && type(runs) == 'object' &&
-		pairing.runs_another(ran, file, runs);
+	return type(ran) == 'object' && type(file) == 'object' && type(runs) == 'object' ?
+		pairing.runs_another(ran, file, runs) : null;
 }
 
-// The text the daemon runs with when the file has another one that waits, or null.
-// "now" is the text of the file. A process that was started since the change has
-// read the file there is; the kernel counts its start in hundredths of a second,
-// rounded down. One that goes on may have been told to read it from elsewhere.
-function former(ctx, name, now) {
+// Whether what Kea has is all of this text
+function has_all(ctx, name, text) {
+	let file = jsonc.parse(text).config;
+	let runs = runtime.control(ctx, name, { command: 'config-get' }, text)?.arguments;
+
+	return type(file) == 'object' && type(runs) == 'object' && pairing.runs_file(file, runs);
+}
+
+// What the daemon runs with by the note of a change before: { text, unsure, other, read },
+// or null without one. "now" is the text of the file, and "known" what watch() asked.
+// A process that was started since the change has read the file there is; the kernel
+// counts its start in hundredths of a second, rounded down. One that goes on may have
+// been told to read it from elsewhere, or been given another one. Then it is "other",
+// and nobody knows what the daemon runs with. Without an answer that holds only for now.
+function noted(ctx, name, now, known) {
 	let note = read_note(ctx, name);
 
 	if (!note)
 		return null;
 
 	let was = fs.readfile(note_file(ctx, name) + '.was');
-	let daemon = node.daemon(ctx, name);
+	let daemon = known?.now ?? node.daemon(ctx, name);
 
-	if (was != null && was != now && daemon.running && daemon.started != null && daemon.started + 0.01 <= +note.at) {
-		let read = note.read != null ? reading(ctx, name) : null;
-		let since = read != null && (read > note.read + 1 || read < note.read - 1);
+	if (was == null || !daemon.running || daemon.started == null || daemon.started + 0.01 > +note.at) {
+		drop_note(ctx, name);
 
-		if (!since || given_another(ctx, name, was, now))
-			return was;
+		return null;
 	}
 
-	drop_note(ctx, name);
+	let told = known ? known.times : times(ctx, name, was);
+	let ran = { text: was, unsure: note.unsure == true, other: note.unsure == true,
+		read: note.read ?? (told?.first ? told.read : null) };
 
-	return null;
+	if (!told) {
+		ran.unsure ||= note.read != null || config.control_socket(ctx, name, was) != null;
+
+		return ran;
+	}
+
+	if (note.read != null ? told.read <= note.read + 1 && told.read >= note.read - 1 : told.first)
+		return ran;
+
+	if (was == now) {
+		// Read again, it may be
+		let same = has_all(ctx, name, was);
+
+		if (!same && !ran.other) {
+			drop_note(ctx, name);
+
+			return null;
+		}
+
+		ran.unsure = ran.other = !same;
+	}
+	else {
+		let another = given_another(ctx, name, was, now);
+
+		if (another === false) {
+			drop_note(ctx, name);
+
+			return null;
+		}
+
+		ran.unsure = true;
+
+		if (another == null)
+			return ran;
+
+		ran.other = true;
+	}
+
+	ran.read = told.read;
+	write_note(ctx, name, { at: note.at, read: ran.read, unsure: ran.other });
+
+	return ran;
+}
+
+// That, when it is not what the file has: { text, unsure }, or null
+function former(ctx, name, now) {
+	let ran = noted(ctx, name, now);
+
+	return ran && (ran.text != now || ran.other) ? ran : null;
+}
+
+// The time of the start of a daemon by the clock of then, in seconds. The kernel counts
+// from the start of the system, so that gives the time by the clock of now. When that
+// was set forward since, it is too late by as much. Kea writes a file with the number of
+// its process before it reads its configuration. Without that, the age it tells is by
+// the clock as well, in whole seconds.
+function started_at(ctx, name, daemon, told) {
+	let now = ctx.clock ? [ ctx.clock(), 0 ] : clock();
+	let at = now[0] + now[1] / 1000000000.0 - (service.uptime() - daemon.started);
+	let setting = filter(split(fs.readfile(`/proc/${daemon.pid}/environ`) ?? '', '\0'), one => index(one, 'KEA_PIDFILE_DIR=') == 0)[0];
+	let binary = config.CONFIGS[name].binary;
+	let file = `${setting ? substr(setting, 16) : ctx.run_dir}/${binary}.${binary}.pid`;
+
+	if (daemon.pid && trim(fs.readfile(file) ?? '') == `${daemon.pid}`)
+		return min(at, fs.stat(file)?.ctime ?? at);
+
+	let by_kea = told ? now[0] - told.age - 1 : at;
+
+	return by_kea < at - 2 ? by_kea : at;
 }
 
 // Whether the daemon runs with the file that a save replaces ("before"), and not
-// with an older one: somebody may have changed that by hand and not applied it.
-// Either the application had Kea read that very file, or the file is older than
-// the last reading.
-function in_force(ctx, name, daemon, read, before) {
-	if (before.revision != null && service.asked(ctx)?.files?.[name] == before.revision)
-		return true;
+// with an older one: somebody may have changed that by hand and not applied it. The
+// time of a file is in whole seconds, and what cannot be told is no yes: with that,
+// the user would be told a lie, and get back a file Kea never ran with.
+function in_force(ctx, name, before) {
+	let daemon = before.daemon?.now, told = before.daemon?.times;
 
-	return daemon.started != null && before.changed != null &&
-		before.changed <= time() - (service.uptime() - daemon.started) + (read ?? 0) + 1;
+	if (before.text == null || !daemon?.running || daemon.started == null)
+		return false;
+
+	// Kea got a configuration since its start. It may be this file, or any other.
+	if (told && !told.first)
+		return has_all(ctx, name, before.text);
+
+	// It may read the new file still.
+	if (!told && service.uptime() - daemon.started < (ctx.starts ?? STARTS))
+		return false;
+
+	let start = int(started_at(ctx, name, daemon, told));
+	let asked = service.asked(ctx);
+
+	// One of the second of the start may be from after it, unless Kea was started for it.
+	return before.changed != null && (before.changed < start || (before.changed == start && before.revision != null &&
+		asked?.files?.[name] == before.revision && daemon.started + 0.01 >= +asked.at));
 }
 
-// "before" is the file that was replaced: { text, revision, changed }.
+// "before" is the file that was replaced: { text, revision, changed, daemon }, "text"
+// being null when there was none, and "daemon" what was known of its daemon then, see
+// watch().
 function note_file_change(ctx, name, before) {
-	if (before.text == null)
-		return drop_note(ctx, name);
-
 	// With one more change in the same file, Kea still runs with the first text.
-	let was = former(ctx, name, before.text);
-	let unsure = was != null && read_note(ctx, name)?.unsure == true;
-	let daemon = node.daemon(ctx, name);
+	let ran = noted(ctx, name, before.text ?? '', before.daemon) ??
+		{ text: before.text ?? '', unsure: !in_force(ctx, name, before), read: before.daemon?.times?.read };
 
-	if (!daemon.running)
+	if (!node.daemon(ctx, name).running)
 		return drop_note(ctx, name);
-
-	let read = reading(ctx, name);
-
-	if (was == null) {
-		was = before.text;
-		unsure = !in_force(ctx, name, daemon, read, before);
-	}
 
 	config.mkdir_p(notes_dir(ctx), 0o700);
 
-	if (config.write_private(note_file(ctx, name) + '.was', was))
-		write_note(ctx, name, { at: service.uptime(), read, unsure });
+	// What only holds for now is told by the next look again.
+	if (config.write_private(note_file(ctx, name) + '.was', ran.text))
+		write_note(ctx, name, { at: service.uptime(), read: ran.read, unsure: ran.other ?? ran.unsure });
 	else
 		drop_note(ctx, name);
 }
 
-// Have every file that is saved with this context from now on noted.
+// Have every file that is saved with this context from now on noted. What the daemon
+// says just before that is about the file of before.
 export function watch(ctx) {
+	ctx.changing = name => {
+		try {
+			let ran = read_note(ctx, name) ? fs.readfile(note_file(ctx, name) + '.was') : null;
+
+			return { now: node.daemon(ctx, name), times: times(ctx, name, ran) };
+		}
+		catch (e) {
+			return null;
+		}
+	};
 	ctx.changed = (name, before) => {
 		// The file is in place, whatever becomes of the note.
 		try {
@@ -214,7 +333,7 @@ export function set_service(ctx, name, enabled) {
 // What waits: [ { name, kind } ], "kind" being "file", or "on" or "off" for a daemon
 // that was switched. With "texts" a file has { path, was, now, revision, warnings,
 // unsure } as well, for users who may change it. "unsure" says that "was" is the file
-// of before, and that Kea may run with a still older one.
+// of before, and that Kea may run with another one. Then the two may be the same.
 export function waiting(ctx, texts) {
 	let found = [];
 
@@ -226,13 +345,13 @@ export function waiting(ctx, texts) {
 		let file = config.path(ctx, name);
 		let revision = config.revision(file);
 		let now = fs.readfile(file);
-		let was = former(ctx, name, now);
+		let was = former(ctx, name, now ?? '');
 
 		if (was == null)
 			continue;
 
-		push(found, texts ? { name, kind: 'file', path: file, was, now: now ?? '', revision,
-			warnings: config.warnings(ctx, name, now ?? ''), unsure: read_note(ctx, name)?.unsure == true } :
+		push(found, texts ? { name, kind: 'file', path: file, was: was.text, now: now ?? '', revision,
+			warnings: config.warnings(ctx, name, now ?? ''), unsure: was.unsure } :
 			{ name, kind: 'file' });
 	}
 
@@ -242,15 +361,24 @@ export function waiting(ctx, texts) {
 	return found;
 };
 
-// Kea was started or told to read its files.
+// Kea was started or told to read its files. A daemon whose file is the one it had is
+// left alone by that, and its note stays good.
 export function applied(ctx) {
-	for (let name in [ ...config.CONFIG_ORDER, SWITCHES ])
-		drop_note(ctx, name);
+	for (let name in config.CONFIG_ORDER) {
+		let note = read_note(ctx, name);
+
+		if (note?.unsure || fs.readfile(note_file(ctx, name) + '.was') != fs.readfile(config.path(ctx, name)))
+			drop_note(ctx, name);
+	}
+
+	drop_note(ctx, SWITCHES);
 };
 
-// The same when the package is removed: the notes hold the secrets of the files.
+// The package is removed: the notes hold the secrets of the files.
 export function forget(ctx) {
-	applied(ctx);
+	for (let name in [ ...config.CONFIG_ORDER, SWITCHES ])
+		drop_note(ctx, name);
+
 	service.forget_taken_back(ctx);
 	fs.rmdir(notes_dir(ctx));
 };
@@ -276,7 +404,7 @@ export function revert(ctx, seen) {
 			return changed;
 
 		if (length(filter(files, item => item.unsure)))
-			return { result: false, error: 'nobody can tell what Kea runs with: the file was changed before without being applied' };
+			return { result: false, error: 'nobody can tell what Kea runs with, so there is nothing to go back to' };
 
 		// All of them or none
 		for (let item in length(found) > 1 ? files : []) {
@@ -313,11 +441,14 @@ export function revert(ctx, seen) {
 
 			let reply = service.set_services(ctx, switches);
 
-			if (!reply.result)
+			if (!reply.result) {
+				service.forget_taken_back(ctx, pair.SERVICES);
 				return { ...reply, taken };
+			}
 		}
 
-		applied(ctx);
+		// The files are as their notes say.
+		drop_note(ctx, SWITCHES);
 
 		return { result: true };
 	});

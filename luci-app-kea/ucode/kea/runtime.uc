@@ -4,6 +4,7 @@
 
 import * as fs from 'fs';
 import * as config from 'luci.kea.config';
+import { match_line } from 'luci.kea.expr';
 import * as jsonc from 'luci.kea.jsonc';
 import * as net from 'luci.kea.net';
 
@@ -83,7 +84,7 @@ export function version(ctx) {
 
 		let output = trim(pipe.read('all') ?? '');
 
-		if (pipe.close() == 0 && match(output, /^[0-9][0-9A-Za-z.+~-]*$/))
+		if (pipe.close() == 0 && match_line(output, /^[0-9][0-9A-Za-z.+~-]*$/))
 			return output;
 	}
 
@@ -198,18 +199,19 @@ export function log(ctx, count) {
 // ---- control socket ---------------------------------------------------------
 
 // Send one command to a daemon over the control socket named in its
-// configuration: a name, or { command, arguments }. Returns the reply of
-// the daemon, an object with "result",
+// configuration: a name, or { command, arguments }. That is its file, unless it is
+// known to run with another text ("ran"). Returns the reply of the daemon, an object
+// with "result",
 // or { error } with "no-socket-module", "no-control-socket",
 // "connect-failed" or "no-reply".
-export function control(ctx, name, command) {
+export function control(ctx, name, command, ran) {
 	if (ctx.control)
-		return ctx.control(name, command);
+		return ctx.control(name, command, ran);
 
 	if (!socket)
 		return { error: 'no-socket-module' };
 
-	let path = config.control_socket(ctx, name, fs.readfile(config.path(ctx, name)));
+	let path = config.control_socket(ctx, name, ran ?? fs.readfile(config.path(ctx, name)));
 
 	if (!path)
 		return { error: 'no-control-socket' };

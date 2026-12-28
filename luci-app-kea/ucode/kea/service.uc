@@ -310,11 +310,10 @@ function read_back(ctx) {
 	return type(notes) == 'object' ? notes : {};
 }
 
-export function note_taken_back(ctx, name, from, to) {
+// The service may read it at any moment.
+function write_back(ctx, notes) {
 	let file = back_file(ctx);
-	let notes = read_back(ctx);
 
-	notes[name] = { at: uptime(), from, to };
 	config.mkdir_p(fs.dirname(file), 0o700);
 
 	if (config.write_private(file + '.new', sprintf('%J\n', notes)) && fs.rename(file + '.new', file))
@@ -323,6 +322,14 @@ export function note_taken_back(ctx, name, from, to) {
 	fs.unlink(file + '.new');
 
 	return false;
+}
+
+export function note_taken_back(ctx, name, from, to) {
+	let notes = read_back(ctx);
+
+	notes[name] = { at: uptime(), from, to };
+
+	return write_back(ctx, notes);
 };
 
 export function forget_taken_back(ctx, name) {
@@ -330,10 +337,9 @@ export function forget_taken_back(ctx, name) {
 
 	delete notes[name];
 
-	if (!length(notes))
+	// An old note would count as one of now.
+	if (!length(notes) || !write_back(ctx, notes))
 		fs.unlink(back_file(ctx));
-	else
-		config.write_private(back_file(ctx), sprintf('%J\n', notes));
 };
 
 // That note as { from, to }, or null. The service looks every few seconds.
