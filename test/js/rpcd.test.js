@@ -53,6 +53,12 @@ test("a backup is put back with the checks that keep foreign files out", () => {
 	assert.match(text, /config\.restore\(ctx, request\.args\.name, request\.args\.id, null, null, config\.SHARED\)/);
 });
 
+test("whatever starts Kea with its files is asked about on a pair", () => {
+	const text = fs.readFileSync(path.join(ROOT, "root", "usr", "share", "rpcd", "ucode", "luci.kea"), "utf8");
+
+	assert.match(text, /request\.args\.action in \[ 'start', 'reload', 'restart' \] && !request\.args\.anyway/);
+});
+
 test("historical diagnostic text needs raw configuration privileges", () => {
 	const file = path.join(ROOT, "root", "usr", "share", "rpcd", "acl.d", "luci-app-kea.json");
 	const acl = JSON.parse(fs.readFileSync(file, "utf8"))["luci-app-kea"];

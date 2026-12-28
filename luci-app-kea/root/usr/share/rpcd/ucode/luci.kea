@@ -203,7 +203,8 @@ const methods = {
 	setInitAction: {
 		args: { action: 'action', anyway: false },
 		call: function(request) {
-			if (request.args.action in [ 'reload', 'restart' ] && !request.args.anyway) {
+			// A start is a reload for the daemons that run.
+			if (request.args.action in [ 'start', 'reload', 'restart' ] && !request.args.anyway) {
 				let reason = pairing.apply_objection(node.env(ctx), request.args.action);
 
 				if (reason)

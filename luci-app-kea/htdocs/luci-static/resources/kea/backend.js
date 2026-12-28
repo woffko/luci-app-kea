@@ -814,9 +814,10 @@ return baseclass.extend({
 	},
 
 	/*
-	 * Have Kea read its files, with "restart" by starting every daemon
-	 * again. This is for all daemons at once, so the user is asked first when
-	 * one of them is expected to stop with what is in its file by now:
+	 * Have Kea read its files: "action" is "reload", "restart", which starts every
+	 * daemon again, or "start", which is a reload for those that run. This is for all
+	 * daemons at once, so the user is asked first when one of them that runs is
+	 * expected to stop with what is in its file by now:
 	 * "warnings" has what the backend said of files just saved, by name. And
 	 * the user is asked on a node whose partner cannot answer the clients
 	 * meanwhile. Resolves to the reply of the backend, or to { later: true }
@@ -825,11 +826,10 @@ return baseclass.extend({
 	 * daemon with a change alone is followed by a restart, and "left" has those that
 	 * still wait because the user said no to that, or because it failed.
 	 */
-	reloadKea: function(restart, warnings) {
+	reloadKea: function(action, warnings) {
 		var self = this;
-		var action = restart ? "restart" : "reload";
-		var title = restart ? _("Restart Kea") : _("Reload Kea");
-		var anyway = restart ? _("Restart anyway") : _("Reload anyway");
+		var title = { start: _("Start Kea"), reload: _("Reload Kea"), restart: _("Restart Kea") }[action];
+		var anyway = { start: _("Start anyway"), reload: _("Reload anyway"), restart: _("Restart anyway") }[action];
 		var started = [];
 		/* On a pair it is up to the user when the partner cannot stand in. */
 		var act = function(action, title, anyway) {
@@ -880,7 +880,8 @@ return baseclass.extend({
 				return confirmed.answer;
 
 			return act(action, title, anyway).then(function(result) {
-				if (restart || !result || !result.result || !(result.left || []).length)
+				/* A press on Start is no wish to end a Kea that runs. */
+				if (action !== "reload" || !result || !result.result || !(result.left || []).length)
 					return result;
 
 				/* For these a reload was nothing: their file is the one they were started with. */
@@ -1079,7 +1080,7 @@ return baseclass.extend({
 				return stopped.indexOf(name) < 0;
 			});
 
-			return self.reloadKea(false, warnings).then(function(result) {
+			return self.reloadKea("reload", warnings).then(function(result) {
 				if (result && result.later)
 					return later();
 

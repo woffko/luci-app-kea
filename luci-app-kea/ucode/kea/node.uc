@@ -486,16 +486,27 @@ export function env(ctx) {
 };
 
 // The daemons of this node that run with another file than the one that is there, as
-// the pages of a pair say it.
+// the pages of a pair say it. The service says that of the processes it has seen.
 export function not_applied(ctx) {
 	if (!config.is_file(pairing.shared_file(ctx)))
 		return [];
 
-	let found = pairing.report(env(ctx));
+	let here = env(ctx);
+	let found = pairing.report(here);
 
-	return found.enabled && found.service ? map(filter(found.problems, problem =>
+	if (!found.enabled || !found.service)
+		return [];
+
+	let names = map(filter(found.problems, problem =>
 		problem.node == found.me && problem.code == 'not-applied' && problem.item in config.CONFIG_ORDER),
-		problem => problem.item) : [];
+		problem => problem.item);
+
+	if (!length(names))
+		return [];
+
+	let memory = pairing.load_memory(ctx);
+
+	return filter(names, name => pairing.has_seen(here, memory, name));
 };
 
 // Whether the service is to run: on every node of a cluster. The partner

@@ -130,6 +130,16 @@ landed.
   both nodes the latter came in 40, and in none since. The rest were messages, a
   gap between two looks that were a minute apart, and nine faults put into the
   code that no test noticed.
+- And once more, by three agents and three that tried to refute them: ten
+  points, eight of them new. The worst: a node that waits for a partner it lost
+  by a changed port refused the very version that brings them together, since the
+  question whether the partner can stand in was asked a second time. **Start**,
+  which `0.17.4` has as well, started a server again whose change the user had
+  put off, without the question that **Reload** asks. Most of the rest were
+  notes on replaced changes: two missing, one too many, and one with the wrong
+  backup. A node says now whether it had another text in force before (`anew`), and
+  there are two notes when two changes go. Of 36 faults put into that code the
+  tests notice all but two, which change nothing that anybody could see.
 
 ## 2026-12-28: Release `v0.17.4`
 

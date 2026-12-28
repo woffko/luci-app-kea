@@ -205,7 +205,7 @@ test("without an answer nobody says that the service is not running", async () =
 
 test("Kea is not told to read its files when nobody knows whether it would stop", async () => {
 	const page = harness({ getWaitingRaw: TIMEOUT, setInitAction: { result: true } });
-	const result = await page.backend.reloadKea(true);
+	const result = await page.backend.reloadKea("restart");
 
 	assert.equal(result.unanswered, true);
 	assert.equal(result.result, false);
@@ -904,6 +904,48 @@ test("Start tells which daemons go on without their change", async () => {
 		assert.match(said, /Kea init action completed/);
 		assert.equal(/kea-dhcp4 goes on with the configuration it had/.test(said), !!left);
 	}
+});
+
+test("Start asks as Reload does, since procd starts a daemon again whose file changed", async () => {
+	const stops = { ...FILE, warnings: [ { code: "database", value: "mysql", effect: "no-start" } ] };
+
+	for (const action of [ "start", "reload", "restart" ])
+		for (const [ waits, reason, yes, calls, asked, done ] of [
+			[ [], null, false, [ `${action} false` ], 0, true ],
+			[ [ FILE ], null, false, [ `${action} false` ], 0, true ],
+			[ [ stops ], null, false, [], 1, false ],
+			[ [ stops ], null, true, [ `${action} false` ], 1, true ],
+			[ [ FILE ], "partner-away", false, [ `${action} false` ], 1, false ],
+			[ [ FILE ], "partner-away", true, [ `${action} false`, `${action} true` ], 1, true ]
+		]) {
+			const sent = [], titles = [];
+			const page = servicesPage({
+				ask: (title) => {
+					titles.push(title);
+
+					return yes;
+				},
+				getWaitingRaw: waits,
+				setInitAction: (name, anyway) => {
+					sent.push(`${name} ${anyway}`);
+
+					return reason && !anyway ? { result: false, reason } : { result: true };
+				}
+			}, { dhcp4: ON });
+
+			page.view.refresh = () => {};
+			await page.view.handleInitAction(action);
+			assert.deepEqual([ sent, titles.length ], [ calls, asked ]);
+			assert.ok(titles.every((title) => title.toLowerCase() === `${action} kea`));
+			assert.equal(/Kea init action completed/.test(page.told.map((one) => one.text).join(" | ")), done);
+		}
+
+	/* Nobody is asked before Kea is stopped. */
+	const page = servicesPage({ getWaitingRaw: TIMEOUT, setInitAction: { result: true } }, { dhcp4: ON });
+
+	page.view.refresh = () => {};
+	await page.view.handleInitAction("stop");
+	assert.equal(page.count("setInitAction"), 1);
 });
 
 test("Setup tells a user without permission so", async () => {

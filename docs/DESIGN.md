@@ -393,8 +393,10 @@ beside that, "Unsaved Changes: Kea", with the same three buttons:
   only saved, and is then taken back, both changes go. The partner loses the
   one it had applied. It is in a backup there, which the pages name: a node
   tells of its own change also when a later version brings back what was before
-  it, and names the backup with what was in force. It does not when the other node had
-  another text in force before: then somebody put that back on purpose.
+  it, and names the backup with what was in force. When a change that was only
+  saved on top of it goes as well, both are told. It is not told when the other
+  node had another text in force itself before: then somebody put that back on
+  purpose. That node says so (`anew`).
 - When the file had been changed before, by hand or before an update, and
   nobody had applied that, the text of before is not the one Kea runs with.
   The dialog says so then, and offers no Revert. It does as well whenever
@@ -435,11 +437,14 @@ beside that, "Unsaved Changes: Kea", with the same three buttons:
   restart, and told when it is not done.
 
   A press on Start is no wish to end a Kea that runs, so no restart follows it.
-  The page says that the change still waits.
+  The page says that the change still waits. For a daemon that runs, a start is
+  the same to procd as a reload: it starts that one again when its file is
+  another one. So Start asks what Reload asks.
 
   The service of a pair knows of a daemon that runs with another file also when
   the change was made and read without this application, and leaves no note. Such
-  a one is looked after in the same way. What the page looks after, the service
+  a one is looked after in the same way, as long as it is the process that the
+  service has seen. What the page looks after, the service
   leaves alone: it does not send `config-reload` to it, also not later, until
   somebody asks again or the file is another one.
 

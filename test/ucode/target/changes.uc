@@ -340,10 +340,16 @@ test('what only the service of a pair knows not to be applied is looked after as
 	let init = root + '/etc/init.d/kea', services = ctx.service_list, runs_there = true, before = fs.readfile(file);
 	let me = node.env(ctx).label();
 	let said = 0;
-	let say = (state, enabled) => {
+	// The service looked at the process that runs, or at another one.
+	let say = (state, enabled, partner, other) => {
+		let word = state => ({ seq: 1, label: me, since: 1, items: { dhcp4: { version: '1-a', state } }, lost: [] });
 		let state_of = { enabled, changed: 1, seen: 1, ack: {}, retry: 0,
 			items: { dhcp4: { version: '1-a', time: 1, author: me, history: [], content: '{}' } },
-			nodes: { [me]: { seq: 1, label: me, since: 1, items: { dhcp4: { version: '1-a', state } }, lost: [] } } };
+			nodes: { [me]: word(state), ...(partner ? { partner: word(partner) } : {}) } };
+		let started = node.daemon(ctx, 'dhcp4').started;
+
+		config.mkdir_p(fs.dirname(pairing.seen_file(ctx)), 0o755);
+		fs.writefile(pairing.seen_file(ctx), sprintf('%J', { reads: other == null ? { dhcp4: { started } } : other }));
 
 		config.mkdir_p(fs.dirname(pairing.memory_file(ctx)), 0o755);
 		config.mkdir_p(fs.dirname(pairing.shared_file(ctx)), 0o755);
@@ -362,9 +368,21 @@ test('what only the service of a pair knows not to be applied is looked after as
 	say('written', true);
 	equal([ node.not_applied(ctx), waits(), changes.init_action(ctx, 'reload') ], [ [ 'dhcp4' ], [], { result: true, left: [ 'dhcp4' ] } ]);
 
-	// Not when it runs with it, nor by what was true before the pair or the service ended
-	say('runs', true);
-	equal(changes.init_action(ctx, 'reload'), { result: true });
+	// Not when it runs with it, or is on the way there, and what the partner has saved is
+	// no matter here
+	for (let state in [ 'runs', 'starting' ])
+		for (let partner in [ null, 'written' ]) {
+			say(state, true, partner);
+			equal([ state, partner, changes.init_action(ctx, 'reload') ], [ state, partner, { result: true } ]);
+		}
+
+	// Nor by what was true of a process before, or before the start of the system
+	for (let other in [ { dhcp4: { started: 1 } }, {} ]) {
+		say('written', true, null, other);
+		equal([ other, changes.init_action(ctx, 'reload') ], [ other, { result: true } ]);
+	}
+
+	// Nor by what was true before the pair or the service ended
 	say('written', false);
 	equal(changes.init_action(ctx, 'reload'), { result: true });
 	say('written', true);
@@ -377,6 +395,7 @@ test('what only the service of a pair knows not to be applied is looked after as
 	fs.unlink(init);
 	fs.unlink(pairing.shared_file(ctx));
 	fs.unlink(pairing.memory_file(ctx));
+	fs.unlink(pairing.seen_file(ctx));
 	says = {};
 	fs.writefile(file, before);
 });

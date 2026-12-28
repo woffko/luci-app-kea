@@ -177,6 +177,11 @@ function item_text(name, item) {
 	return name == pair.SERVICES ? item.content : parsed_item(name, item).text;
 }
 
+// The notes of replaced() that a trial keeps. Up to 0.17.4 it was one note, or null.
+function notes_of(kept) {
+	return type(kept) == 'array' ? kept : (kept ? [ { ran: false, note: kept } ] : []);
+}
+
 // The memory as it is in the file.
 function read_memory(ctx) {
 	let read = null;
@@ -207,7 +212,7 @@ function read_memory(ctx) {
 		me: text(read.me),
 		spoke: text(read.spoke),
 		unnamed: +read.unnamed || 0,
-		trial: type(read.trial) == 'object' ? read.trial : null
+		trial: type(read.trial) == 'object' ? { ...read.trial, lost: notes_of(read.trial.lost) } : null
 	};
 }
 
@@ -724,6 +729,15 @@ export function started_after_change(env, memory, name, started) {
 	let changes = changes_of(env, memory, name, started, env.status(name).uptime).changes;
 
 	return !length(filter(changes, change => change.to + CLOCK_NOISE > started));
+};
+
+// Whether a daemon is still the process that the service has seen. What it says of one
+// before is no matter: a new one was started with the file of then.
+export function has_seen(env, memory, name) {
+	let started = env.daemon(name).started;
+	let seen = memory.reads[name]?.started;
+
+	return started != null && seen != null && started - seen < 0.01 && seen - started < 0.01;
 };
 
 // Whether a process was started in the second its file was last changed in, as by
@@ -1437,7 +1451,8 @@ function hindrance(status) {
 //
 // When its answer is lost and nothing shows later that it read the file, it is
 // told again, three times in all. A server whose partner cannot stand in is not told, as
-// it would not serve for a minute.
+// it would not serve for a minute. While a version of the partner is put in place that
+// was asked before, see take(): the two may have lost each other by just that version.
 function unread(env, memory, name, here, read, status) {
 	let asked = env.asked(name);
 	let wish = asked?.sig == here.sig ? asked.at : null;
@@ -1449,7 +1464,7 @@ function unread(env, memory, name, here, read, status) {
 	let known = told?.sig == here.sig && told.wish == wish;
 
 	if (!known || (told.unanswered != null && told.times < 3 && env.mono() - told.unanswered >= AGAIN)) {
-		if (hindrance(status))
+		if (!memory.trial && hindrance(status))
 			return { state: 'written' };
 
 		let at = env.mono();
@@ -1821,30 +1836,51 @@ function refuse(memory, name, item, code, detail) {
 	return word;
 }
 
-// The note on an edit of this node that does not count, or null. "edit" is
-// the version the node had, or its edit. When both nodes had made the same change, the
-// other one may bring back what was before it: it does not know of the change of
-// this node, nor whether it is in force here. That is told, too, also when something
-// else was saved here since. One more change on top is not, nor what a node did that had
-// another text in force itself: somebody put that back there on purpose.
-// "backup" has the file that is replaced, and "ran_in" the one Kea ran with, when that
-// was another one.
-function replaced(env, memory, me, name, item, edit, backup, ran_in) {
+// The notes on the edits of this node that do not count: [ { ran, note } ], the last one
+// first. "edit" is the version the node had, or its edit. When both nodes had made the
+// same change, the other one may bring back what was before it: it does not know of the
+// change of this node, nor whether it is in force here. That is told, too, also when
+// something else was saved here since, and "ran" is true then: it is about the change
+// that was in force, and not about what is in the file. One more change on top is not
+// told, nor what a node did that had another text in force itself (`anew`): somebody put
+// that back there on purpose. "backup" has the file that is replaced.
+function replaced(env, memory, me, name, item, edit, backup) {
 	if (!edit)
-		return null;
+		return [];
 
 	let said = memory.state.nodes[item.author]?.items?.[name];
-	let knew = said?.version == item.version && said.made == true;
+	let knew = said?.version == item.version && said.anew == true;
 	let undone = change => change?.made == true && change.instead != null && !knew && change.instead == item_text(name, item);
 	let mine = (edit.author == me || edit.made == true) && (!pair.follows(item, edit.version) || undone(edit));
-	let ran = mine ? null : memory.ran[name];
+	let ran = memory.ran[name];
+	let at = max(env.now(), item.time, pair.seen(memory.state, me) + 1, (memory.lost[0]?.at ?? 0) + 1);
+	let found = [];
 
-	if (!mine && !undone(ran))
+	if (undone(ran) && !(mine && ran.text == (edit.text ?? item_text(name, edit))))
+		push(found, { ran: true, note: { item: name, time: ran.time ?? pair.edited_at(edit), by: item.author, backup, at } });
+
+	if (mine)
+		unshift(found, { ran: false, note: { item: name, time: pair.edited_at(edit), by: item.author, backup, at: at + length(found) } });
+
+	return found;
+}
+
+function tell(memory, found) {
+	memory.lost = [ ...map(found, entry => entry.note), ...memory.lost ];
+}
+
+// The file with the change that was in force here last, when another one is in its place
+// by now: { file }, or null. "file" is null when there is no copy of it any more.
+function in_force(env, memory, name, here, own) {
+	let ran = memory.ran[name];
+
+	if (ran?.text == here.text)
 		return null;
 
-	let at = max(env.now(), item.time, pair.seen(memory.state, me) + 1, (memory.lost[0]?.at ?? 0) + 1);
+	let file = fs.readfile(running_file(env.ctx, name));
+	let part = file != null ? pair.share(name, file, own) : null;
 
-	return { item: name, time: ran?.time ?? pair.edited_at(edit), by: item.author, backup: (ran && ran_in) || backup, at };
+	return { file: part && !part.code && pair.comparable(name, part.config) == ran?.text ? file : null };
 }
 
 function take_services(env, memory, me, name, item, own, edit, words) {
@@ -1891,10 +1927,12 @@ function take_services(env, memory, me, name, item, own, edit, words) {
 	if (kea_runs)
 		env.reload();
 
-	let note = replaced(env, memory, me, name, item, edit, '');
+	let found = replaced(env, memory, me, name, item, edit, '');
 
-	if (note)
-		unshift(memory.lost, { ...note, services: now });
+	for (let entry in found)
+		entry.note.services = entry.ran ? json(memory.ran[name].text) : now;
+
+	tell(memory, found);
 
 	memory.known[name] = remember(item, item.content, false);
 
@@ -1932,10 +1970,11 @@ function roll_back(env, memory) {
 	else
 		delete memory.known[name];
 
-	// Then a change that was not applied is out of its place for good.
-	if (trial.ran && trial.lost) {
-		unshift(memory.lost, trial.lost);
-		trial.lost = null;
+	// Then a change that was not applied is out of its place for good, and the one that
+	// was in force is back.
+	if (trial.ran) {
+		tell(memory, filter(trial.lost, entry => !entry.ran));
+		trial.lost = [];
 	}
 
 	let word = refuse(memory, name, trial, trial.failure.code, trial.failure.detail);
@@ -1977,9 +2016,7 @@ function try_out(env, memory) {
 	}
 
 	memory.trial = null;
-
-	if (trial.lost)
-		unshift(memory.lost, trial.lost);
+	tell(memory, trial.lost);
 
 	return word_of(env, memory, name, trial.version, found);
 }
@@ -2040,7 +2077,9 @@ function take(env, memory, me, name, item, here, own, edit, words) {
 	if (memory.refused[name]?.version == item.version)
 		return memory.refused[name];
 
-	if (length(memory.lost) >= pair.LOST_MAX && replaced(env, memory, me, name, item, edit, ''))
+	// One version has two at most.
+	if (length(memory.lost) + 2 > pair.LOST_MAX &&
+	    length(memory.lost) + length(replaced(env, memory, me, name, item, edit, '')) > pair.LOST_MAX)
 		return waits('conflicts-full');
 
 	if (name == pair.SERVICES)
@@ -2129,22 +2168,34 @@ function take(env, memory, me, name, item, here, own, edit, words) {
 
 	let next = remember(item, item_text(name, item), length(pair.peer_names(name, made.config)) > 0);
 	let base = here.sig ?? '';
+	let lost = [];
+	let keep = content => {
+		let id = content != null ? config.keep_text(ctx, name, content) : null;
+
+		return id && config.pin_backup(ctx, name, id) ? id : null;
+	};
 	let saved = config.save(ctx, name, content, base, (backup, written) => {
 		if (env.installed && !env.installed())
 			return false;
 
-		if ((reads || replaced(env, memory, me, name, item, edit, backup)) && backup && !config.pin_backup(ctx, name, backup))
+		lost = replaced(env, memory, me, name, item, edit, backup);
+
+		if ((reads || length(lost)) && backup && !config.pin_backup(ctx, name, backup))
 			return false;
+
+		let ran_in = keep(ran);
+
+		if (ran != null && !ran_in)
+			return false;
+
+		for (let entry in filter(lost, entry => entry.ran)) {
+			let other = ran_in ? null : in_force(env, memory, name, here, own);
+
+			entry.note.backup = ran_in ?? (other ? keep(other.file) ?? '' : backup);
+		}
 
 		if (!reads)
 			return true;
-
-		let ran_in = ran != null ? config.keep_text(ctx, name, ran) : null;
-
-		if (ran != null && !(ran_in && config.pin_backup(ctx, name, ran_in)))
-			return false;
-
-		let lost = replaced(env, memory, me, name, item, edit, backup, ran_in);
 
 		memory.trial = {
 			name, version: item.version, author: item.author, base, backup, ran: ran_in, written, former, next,
@@ -2172,10 +2223,7 @@ function take(env, memory, me, name, item, here, own, edit, words) {
 	delete memory.uncertain[name];
 
 	if (!reads) {
-		let note = replaced(env, memory, me, name, item, edit, saved.backup);
-
-		if (note)
-			unshift(memory.lost, note);
+		tell(memory, lost);
 
 		return word_of(env, memory, name, item.version, activity(env, memory, name, { sig: saved.revision }));
 	}
@@ -2231,11 +2279,14 @@ function publish(env, memory, me, name, here, known, at) {
 }
 
 // Whether the version the node knows is a change that was made here, and what was in
-// force before it.
-function note_made(memory, name, made, instead) {
+// force before it. "anew" tells the partner that another text was in force here until this
+// node made the version. "made" does not: a text that is put back can be an earlier
+// change of this node, and what came between was only saved.
+function note_made(memory, name, made, instead, anew) {
 	let known = memory.known[name];
 
 	known.made = made;
+	known.anew = anew;
 
 	if (made)
 		known.instead = instead;
@@ -2340,7 +2391,7 @@ function settle(env, memory, me, name, own, words) {
 
 		memory.known[name] = remember(item, here.text, length(pair.peer_names(name, here.parsed)) > 0);
 		memory.known[name].sig = here.sig;
-		note_made(memory, name, made, instead);
+		note_made(memory, name, made, instead, before?.version == item.version && before.anew == true);
 		delete memory.uncertain[name];
 		delete memory.refused[name];
 
@@ -2396,7 +2447,7 @@ function settle(env, memory, me, name, own, words) {
 			let ran = memory.ran[name];
 			let again = ran != null && ran.text == here.text;
 
-			note_made(memory, name, !again || ran.made == true, again ? ran.instead : ran?.text);
+			note_made(memory, name, !again || ran.made == true, again ? ran.instead : ran?.text, ran != null && !again);
 			env.log(`${name}: an edit made on this node goes to the pair`);
 
 			return in_file(env, memory, name, item, here);
@@ -2635,9 +2686,11 @@ export function step(env, memory) {
 
 				// It may be the word of the last look.
 				delete word.made;
+				delete word.anew;
 
 				if (known && known.version == word.version) {
 					word.made = known.made == true;
+					word.anew = known.anew == true;
 
 					// The last text in force here, be it with a socket that was missing before
 					if (word.state == 'runs' || (word.code == 'sockets' && word.old == true))
@@ -2657,7 +2710,7 @@ export function step(env, memory) {
 
 		let kept = {};
 
-		for (let id in [ memory.trial?.backup, memory.trial?.ran ])
+		for (let id in [ memory.trial?.backup, memory.trial?.ran, ...map(memory.trial?.lost ?? [], entry => entry.note.backup) ])
 			if (text(id) != '')
 				kept[memory.trial.name] = [ ...(kept[memory.trial.name] ?? []), id ];
 

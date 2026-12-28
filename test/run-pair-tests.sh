@@ -92,12 +92,14 @@ cold_save() {
 }
 
 # As the button of the pages: they ask first when the partner cannot stand
-# in, and the user says yes.
+# in, and the user says yes. A daemon that the reload leaves alone is started
+# again.
 apply() {
-	reply="$(ubus call luci.kea setInitAction '{"action":"reload","anyway":true}')" || return 1
-	[ "$(echo "$reply" | jsonfilter -e '@.result')" = true ] && return 0
-	echo "Apply failed: $reply" >&2
-	return 1
+	for action in reload restart; do
+		reply="$(ubus call luci.kea setInitAction "{\"action\":\"$action\",\"anyway\":true}")" || return 1
+		[ "$(echo "$reply" | jsonfilter -e '@.result')" = true ] || { echo "Apply failed: $reply" >&2; return 1; }
+		[ -n "$(echo "$reply" | jsonfilter -e '@.left[0]' 2>/dev/null)" ] || return 0
+	done
 }
 
 # What a page is told before it applies anything: a reason to ask, or "". Then
@@ -588,6 +590,8 @@ test_away() {
 	on two '/etc/init.d/kea stop'
 	check "a page asks before a reload that leaves the clients alone" on one \
 		'until_true 60 "ha_says partner-down"; edit 3648; [ "$(objection)" = partner-away ] && [ "$(live_lifetime)" != 3648 ]'
+	check "and before a start, which is the same for a Kea that runs" on one \
+		'[ "$(objection start)" = partner-away ] && sleep 3 && [ "$(live_lifetime)" != 3648 ]'
 	on one apply
 	check "and does it when the user wants it" on one 'until_true 30 "[ \"\$(live_lifetime)\" = 3648 ]"'
 	check "a reload that finds nothing new is not asked about, however often" on one \

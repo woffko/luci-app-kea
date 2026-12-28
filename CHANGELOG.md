@@ -49,6 +49,10 @@ versions are alpha.
   change waits when the answer is no. The service of the pair could have Kea read
   its file without a question then, and the only server gave no addresses for a
   minute. It does not any more.
+- **Start** on the Services page started a DHCP server again that was running,
+  when a change of its file was saved and not applied. It asks now what **Reload**
+  asks: when the partner of the pair cannot stand in, and when Kea does not start
+  with the file.
 - A file of more than about 47 KB, or some 400 reservations, cannot be saved from
   the pages, because the web server takes 64 KB at once. The page said nothing
   about it, and says now what the reason is.

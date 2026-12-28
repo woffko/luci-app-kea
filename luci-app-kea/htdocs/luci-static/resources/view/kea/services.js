@@ -380,10 +380,9 @@ return view.extend({
 	/* "later" is what to say when the user does not want it done now. */
 	handleInitAction: function(action, later) {
 		var self = this;
-		var asks = action === "reload" || action === "restart";
 
-		return (asks ? backend.reloadKea(action === "restart") :
-			callInitAction(action).catch(backend.unanswered)).then(function(result) {
+		return (action === "stop" ? callInitAction(action).catch(backend.unanswered) :
+			backend.reloadKea(action)).then(function(result) {
 			changes.refresh();
 
 			if (result && result.later) {
@@ -400,7 +399,7 @@ return view.extend({
 
 			ui.addNotification(null, E("p", [ _("Kea init action completed.") + backend.clusterNote(result) ]), "info");
 
-			/* A press on Start is no wish to end a Kea that runs. */
+			/* No restart follows a Start. */
 			if (action === "start" && (result.left || []).length)
 				backend.tellLeft(result.left);
 
