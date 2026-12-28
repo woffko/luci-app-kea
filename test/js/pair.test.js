@@ -157,7 +157,7 @@ test("a replaced change names both nodes and its backup", () => {
 	const said = pair.describe(state({ lost: [ lost, { ...lost, backup: "" } ] }));
 
 	assert.equal(said.kind, "ok");
-	assert.match(said.replaced[0], /^The change of kea-dhcp4 made on node1 .* made on node2: .* backup 20260101T000000Z on node1,/);
+	assert.match(said.replaced[0], /^The change of kea-dhcp4 made on node1 .* made on node2, where it was not known .* backup 20260101T000000Z on node1,/);
 	assert.doesNotMatch(said.replaced[1], /backup/);
 });
 

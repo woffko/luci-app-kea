@@ -159,8 +159,8 @@ function when(seconds) {
 function replacedLines(pair) {
 	return (pair.lost || []).map(function(entry) {
 		var line = fill(entry.backup ?
-			_("The change of %1$s made on %2$s (%3$s) was replaced by a later one made on %4$s: both were made while the nodes could not reach each other. The replaced file is the backup %5$s on %2$s, on the Configuration page.") :
-			_("The change of %1$s made on %2$s (%3$s) was replaced by a later one made on %4$s: both were made while the nodes could not reach each other."),
+			_("The change of %1$s made on %2$s (%3$s) was replaced by a later one made on %4$s, where it was not known or not in force. The replaced file is the backup %5$s on %2$s, on the Configuration page.") :
+			_("The change of %1$s made on %2$s (%3$s) was replaced by a later one made on %4$s, where it was not known or not in force."),
 			[ ITEM_LABELS[entry.item] || entry.item, nodeLabel(pair, entry.node), when(entry.time),
 				nodeLabel(pair, entry.by), entry.backup ]);
 

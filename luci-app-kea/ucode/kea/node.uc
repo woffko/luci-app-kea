@@ -357,8 +357,9 @@ function daemon_status(ctx, name) {
 	let reply = runtime.control(ctx, name, 'status-get');
 	let found = runtime.daemon_state(reply);
 
-	// Seconds since it last read its file
+	// Seconds since it last read its file, and the time it says so
 	if (found.reachable) {
+		found.now = time();
 		found.reload = +reply.arguments.reload || 0;
 		found.pid = +reply.arguments.pid || 0;
 
@@ -463,14 +464,15 @@ export function env(ctx) {
 		status: name => daemon_status(ctx, name),
 		command: (name, command) => runtime.control(ctx, name, command),
 		reload: () => service.init_action(ctx, 'reload'),
-		// When Kea was last told to read this file: { at, ago, sig }
+		// When Kea was last told to read this file: { at, ago, sig, since }, and since when
+		// it was told so with the file as it was then
 		asked: name => {
 			let note = service.asked(ctx);
 
 			if (!note)
 				return null;
 
-			return { at: note.at, ago: service.uptime() - note.at, sig: note.files[name] };
+			return { at: note.at, ago: service.uptime() - note.at, sig: note.files[name], since: +(note.since?.[name] ?? note.at) };
 		},
 		// What a user took back a moment ago: { from, to }
 		taken_back: name => service.taken_back(ctx, name),

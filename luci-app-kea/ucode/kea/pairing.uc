@@ -148,10 +148,12 @@ function object(value) {
 //   self                      the name this node goes by at the moment
 //   clock                     when the clock was set, see watch_clock()
 //   reads: { ITEM: ... }      when Kea read a file last, see note_read()
+//   files: { ITEM: ... }      between which looks a file was changed last, see
+//                             note_file()
 // }
 
 const PASSING = { returning: false, pending: false, checked: {}, pressed: {}, silent: {}, down: {}, self: '',
-	clock: null, reads: {} };
+	clock: null, reads: {}, files: {} };
 
 // What a version of the pair says, as a text to compare, and what it says
 // about high availability. Every look needs both, and they change only with
@@ -190,6 +192,7 @@ function read_memory(ctx) {
 	return {
 		state: { ...state, items: object(state.items), nodes: object(state.nodes) },
 		known: object(read.known),
+		ran: object(read.ran),
 		uncertain: object(read.uncertain),
 		refused: object(read.refused),
 		words: object(read.words),
@@ -210,7 +213,7 @@ function read_memory(ctx) {
 // update starts it again, and leaves Kea alone. It is in a file of its own that
 // a restart of the system deletes. Numbers of processes and times since the
 // start mean nothing after that, and could be those of others by chance.
-//   { clock, reads, loaded: { ITEM: { sig, pid, started, bytes, kept } } }
+//   { clock, reads, files, loaded: { ITEM: { sig, pid, started, bytes, kept } } }
 //   bytes   what procd compares the file with, see procd_bytes()
 //   kept    whether there is a copy of the file, see running_file()
 export function seen_file(ctx) {
@@ -236,6 +239,7 @@ function load_seen(ctx, memory) {
 	seen = object(seen);
 	memory.clock = type(seen.clock?.steps) == 'array' ? seen.clock : null;
 	memory.reads = object(seen.reads);
+	memory.files = object(seen.files);
 
 	for (let name, last in object(seen.loaded))
 		if (last.sig && last.sig == memory.loaded[name]?.sig)
@@ -244,7 +248,7 @@ function load_seen(ctx, memory) {
 
 function save_seen(ctx, memory) {
 	let file = seen_file(ctx);
-	let seen = { clock: memory.clock, reads: memory.reads, loaded: {} };
+	let seen = { clock: memory.clock, reads: memory.reads, files: memory.files, loaded: {} };
 
 	for (let name, last in memory.loaded)
 		seen.loaded[name] = { sig: last.sig, pid: last.pid, started: last.started, bytes: last.bytes, kept: last.kept };
@@ -261,6 +265,10 @@ export function load_memory(ctx) {
 	for (let name, known in memory.known)
 		known.text ??= item_text(name, memory.state.items[name]);
 
+	for (let name, ran in memory.ran)
+		if (ran === true)
+			memory.ran[name] = memory.known[name]?.text;
+
 	memory = { ...memory, ...json(sprintf('%J', PASSING)) };
 	load_seen(ctx, memory);
 
@@ -269,14 +277,15 @@ export function load_memory(ctx) {
 
 function save_memory(ctx, memory) {
 	let file = memory_file(ctx);
-	let saved = { ...memory, known: {} };
+	let saved = { ...memory, known: {}, ran: {} };
 
 	save_seen(ctx, memory);
 
 	for (let name in keys(PASSING))
 		delete saved[name];
 
-	// The text of the version that is in the state is not written twice.
+	// No text is written twice: that of the version that is in the state, and that of the
+	// version the node knows.
 	saved.loaded = {};
 
 	for (let name, last in memory.loaded)
@@ -284,6 +293,9 @@ function save_memory(ctx, memory) {
 
 	for (let name, known in memory.known)
 		saved.known[name] = known.version == memory.state.items[name]?.version ? { ...known, text: null } : known;
+
+	for (let name, ran in memory.ran)
+		saved.ran[name] = ran == memory.known[name]?.text ? true : ran;
 
 	let content = sprintf('%J\n', saved);
 
@@ -574,6 +586,9 @@ export function watch_clock(env, memory) {
 // by the clock how long it runs, and the kernel does not. What it lacks may also
 // be the time it took to start.
 function stretches(env, memory, started, uptime) {
+	// It may have been set since the service looked last, and while it does so.
+	watch_clock(env, memory);
+
 	let now = env.mono() + 1;
 	let clock = memory.clock ?? { offset: env.offset() ?? env.now() - env.mono(), since: env.mono(), steps: [] };
 	let found = [];
@@ -618,23 +633,63 @@ function moments(all, low, high, after) {
 	return found;
 }
 
-// The same for the last change of a file. A file can be put in place with the time
-// it had elsewhere, so that one tells nothing. The other time of a file, that of its
-// last change of any kind, is always by the clock of this system: env.changed().
+// Take down between which two looks a file got to be what it is, by the time since
+// the start of the system. No clock is needed for that. "at" is the last look, and
+// "from" the last one that saw another file. It is null when there was none.
+//   { sig, from, to, at }
+function note_file(env, memory, name, sig, at) {
+	let last = memory.files[name];
+
+	if (last?.sig == sig)
+		last.at = at;
+	else
+		memory.files[name] = { sig, from: last?.at, to: env.mono() + 1, at };
+}
+
+// What the looks tell of the last change of a file: { from, to }, or null.
+function changed_between(env, memory, name) {
+	let last = memory.files?.[name];
+
+	if (last == null)
+		return null;
+
+	// Another one since, which nobody has looked at yet
+	if (index(text(last.sig), config.stat_revision(config.path(env.ctx, name)) + ':') != 0)
+		return { from: last.at, to: env.mono() + 1 };
+
+	return last.from != null ? { from: last.from, to: last.to } : null;
+}
+
+// The same as moments() for the last change of a file, and { changed, all, changes }
+// with the time the file has of it and the stretches. A file can be put in place with
+// the time it had elsewhere, so that one tells nothing. The other time of a file, that
+// of its last change of any kind, is always by the clock of this system: env.changed().
 //
-// When the clock never showed it since the service looks at it, not even at the
-// edge of a step, the file is older than that, or came while nobody looked.
-function changes_of(env, memory, name, all) {
-	let at = env.changed(name);
+// The service sees the clock every two seconds, and between two of its looks one may
+// have been set and put back. The time of a file is one that the clock never showed
+// then, or a wrong one. So the looks at the file count more: what is in it came between
+// the last one that saw another file and the first that saw this one, and what the time
+// of the file says besides, such as that of other rights given to it later, does not
+// matter. Without the looks, a time that the clock never showed, not even at the edge of
+// a step, tells that the file is older than the first look, or came while nobody looked.
+function changes_of(env, memory, name, started, uptime) {
+	// Before the look at the clock, which may be set in between
+	let changed = env.changed(name);
+	let between = changed_between(env, memory, name);
+	let all = stretches(env, memory, started, uptime);
 
 	for (let edge in [ 0, 2 ]) {
-		let found = moments(all, at - edge, at + 1 + edge);
+		let found = moments(all, changed - edge, changed + 1 + edge, between?.from);
+
+		if (between)
+			found = map(filter(found, time => time.from <= between.to), time => ({ ...time, to: min(time.to, between.to) }));
 
 		if (length(found))
-			return found;
+			return { changed, all, changes: found };
 	}
 
-	return [ { from: -Infinity, to: max(memory.clock?.since ?? env.mono(), memory.clock?.blind ?? 0) + 1, in: length(all), unseen: true } ];
+	return { changed, all, changes: [ between ? { ...between, in: length(all) } :
+		{ from: -Infinity, to: max(memory.clock?.since ?? env.mono(), memory.clock?.blind ?? 0) + 1, in: length(all), unseen: true } ] };
 }
 
 // The hash of the contents in what config.revision() says of a file, or ''. A
@@ -648,7 +703,7 @@ export function started_after_change(env, memory, name, started) {
 	if (started == null)
 		return false;
 
-	let changes = changes_of(env, memory, name, stretches(env, memory, started, env.status(name).uptime));
+	let changes = changes_of(env, memory, name, started, env.status(name).uptime).changes;
 
 	return !length(filter(changes, change => change.to + CLOCK_NOISE > started));
 };
@@ -658,7 +713,7 @@ export function started_after_change(env, memory, name, started) {
 // first then, however long Kea took to get to its file. Only for one that was not
 // started after the change, see above.
 function started_with_change(env, memory, name, started) {
-	let changes = changes_of(env, memory, name, stretches(env, memory, started, env.status(name).uptime));
+	let changes = changes_of(env, memory, name, started, env.status(name).uptime).changes;
 
 	return started != null && !length(filter(changes, change =>
 		change.from > started + CLOCK_NOISE || change.to - change.from > 1 + CLOCK_NOISE));
@@ -704,10 +759,10 @@ function set_since(memory, at) {
 export function when_read(env, memory, name, status, hash) {
 	let started = env.daemon(name).started;
 	let from = note_read(env, memory, name, status, started, hash);
-	let all = stretches(env, memory, started, status.uptime);
-	let at = env.now() - status.reload;
-	let changed = env.changed(name);
-	let changes = changes_of(env, memory, name, all);
+	let file = changes_of(env, memory, name, started, status.uptime);
+	let changed = file.changed, all = file.all, changes = file.changes;
+	// By the clock as it was when Kea said so
+	let at = (status.now ?? env.now()) - status.reload;
 
 	// Set back since, the clock gives a time in the future, which is rounded up.
 	// That of less than a second is zero, too.
@@ -733,12 +788,14 @@ export function when_read(env, memory, name, status, hash) {
 
 // Whether a daemon was started with its file as it is now. When this
 // application asked for that with just these contents, a process that was
-// started since has them. Otherwise the time has to tell.
+// started since has them. It may have asked twice, and procd left the daemon
+// alone the second time. Otherwise the time has to tell.
 function started_with(env, memory, name, here) {
 	let started = env.daemon(name).started;
 	let asked = env.asked(name);
 
-	return (contents(asked?.sig) != '' && contents(asked.sig) == contents(here.sig) && started_since(started, asked)) ||
+	return (contents(asked?.sig) != '' && contents(asked.sig) == contents(here.sig) &&
+			started_since(started, { at: asked.since ?? asked.at })) ||
 		started_after_change(env, memory, name, started);
 }
 
@@ -820,13 +877,22 @@ function runs_elsewhere(state, me, name, version) {
 // Kea read it there. That node says so itself, see settle(). That it runs the
 // version is no sign: it does as well when it never had another configuration, and
 // one without the daemon says that nothing is in the way. When its daemon died of it,
-// it had better get the one of before.
+// it had better get the one of before. A socket that was missing before is no such
+// death, see runs_elsewhere().
+//
+// A node with 0.17.4 says neither yes nor no. It made the version when that is its own,
+// and otherwise nobody can tell.
 function made_elsewhere(state, me, name, version) {
+	let item = state.items[name];
+
 	return length(filter(keys(state.nodes), node => {
 		let said = state.nodes[node].items[name];
 
-		return node != me && said?.version == version && said.made == true &&
-			!(said.state in [ 'written', 'waits', 'refused', 'blocked', 'absent', 'failed' ]);
+		if (node == me || said?.version != version || !(said.made ?? (item?.version == version && item.author == node)))
+			return false;
+
+		return !(said.state in [ 'written', 'waits', 'refused', 'blocked', 'absent', 'failed' ]) ||
+			(said.code == 'sockets' && said.old == true);
 	})) > 0;
 }
 
@@ -1093,7 +1159,7 @@ export function runs_another(ran, file, runs) {
 // What Kea leaves out of its answer when it is this, or an empty text (measured with
 // 3.0.4). It tells of any other value.
 const LEFT_OUT = { 'dhcp-socket-type': 'raw', 'outbound-interface': 'same-as-inbound', 'service-sockets-require-all': 'false',
-	'only-in-additional-list': 'false', 'only-if-required': 'false' };
+	'only-in-additional-list': 'false', 'only-if-required': 'false', 'service-sockets-max-retries': '0' };
 
 // Whether what Kea runs with ("runs", its own answer) is all of a file: no value of it
 // is missing, and no subnet, client or the like is there beyond it. A file with a value that
@@ -1111,6 +1177,10 @@ export function runs_file(file, runs) {
 			continue;
 
 		if (!told[part.of] && (part.value == '' || LEFT_OUT[part.name] == part.value))
+			continue;
+
+		// It says nothing of the time between tries that it does not make.
+		if (part.name == 'service-sockets-retry-wait-time' && !told[part.of] && !told[`${part.place}\nservice-sockets-max-retries`])
 			continue;
 
 		// The log file is told with its directory, also where the file has only its name.
@@ -1728,10 +1798,13 @@ function refuse(memory, name, item, code, detail) {
 }
 
 // The note on an edit of this node that does not count, or null. "edit" is
-// the version the node had, or its edit. Who changed or took back a change of the
-// partner after it does not know that it was made here as well.
+// the version the node had, or its edit. When both nodes had made the same change, the
+// other one may bring back what was before it: it does not know of the change of
+// this node, nor whether it is in force here. That is told, too. One more change on top is not.
 function replaced(env, memory, me, name, item, edit, backup) {
-	if (!edit || (edit.author == me ? pair.follows(item, edit.version) : edit.made != true))
+	let undone = edit?.made == true && edit.instead != null && edit.instead == item_text(name, item);
+
+	if (!edit || (edit.author != me && edit.made != true) || (pair.follows(item, edit.version) && !undone))
 		return null;
 
 	let at = max(env.now(), item.time, pair.seen(memory.state, me) + 1, (memory.lost[0]?.at ?? 0) + 1);
@@ -2047,7 +2120,7 @@ function take(env, memory, me, name, item, here, own, edit, words) {
 		};
 
 		return save_memory(ctx, memory);
-	});
+	}, config.SHARED);
 
 	if (!saved.result) {
 		memory.trial = null;
@@ -2122,6 +2195,17 @@ function publish(env, memory, me, name, here, known, at) {
 	return made;
 }
 
+// Whether the version the node knows is a change that was made here, and what was in
+// force before it.
+function note_made(memory, name, made, instead) {
+	let known = memory.known[name];
+
+	known.made = made;
+
+	if (made)
+		known.instead = instead;
+}
+
 // Whether an edit only takes back a change that was saved on this node and never
 // in force on it. The version it belongs to may be one of the partner, where
 // somebody made the same change.
@@ -2183,23 +2267,32 @@ function settle(env, memory, me, name, own, words) {
 			{ version: item.version, state: 'absent' };
 	}
 
+	let looked = env.mono();
 	let here = local(env, name, own);
 
 	if (here.code == 'busy')
 		return { version: item?.version, state: 'blocked', code: 'busy' };
 
+	if (name != pair.SERVICES)
+		note_file(env, memory, name, here.sig ?? '', looked);
+
 	if (item && here.exists && !here.code && here.text == item_text(name, item)) {
 		let before = memory.known[name];
 		// Whether the change was made here, be it that another node made it as well and
 		// was first. It is that of both as soon as the other one runs with it. Who changed
-		// it after that, and put it back, had it too.
+		// it after that, and put it back, had it too. Another change that was saved here
+		// and never in force does not count: with the text of before it the node only has
+		// what it had all along.
+		// A node with 0.17.4 did not note it: its own version was its change.
 		let made = before != null && !runs_elsewhere(memory.state, me, name, item.version) &&
-			(before.version == item.version ? before.made == true :
-				before.text != here.text || (before.made == true && !pair.follows(item, before.version)));
+			(before.version == item.version ? (before.made ?? before.author == me) == true :
+				here.text != (memory.ran[name] ?? before.text) ||
+				(before.text == here.text && before.made == true && !pair.follows(item, before.version)));
+		let instead = before?.made == true && before.text == here.text ? before.instead : memory.ran[name];
 
 		memory.known[name] = remember(item, here.text, length(pair.peer_names(name, here.parsed)) > 0);
 		memory.known[name].sig = here.sig;
-		memory.known[name].made = made;
+		note_made(memory, name, made, instead);
 		delete memory.uncertain[name];
 		delete memory.refused[name];
 
@@ -2251,7 +2344,8 @@ function settle(env, memory, me, name, own, words) {
 			}
 
 			item = publish(env, memory, me, name, here, known, at);
-			memory.known[name].made = true;
+			// What the node ran with all along is no change of its own.
+			note_made(memory, name, here.text != memory.ran[name], memory.ran[name]);
 			env.log(`${name}: an edit made on this node goes to the pair`);
 
 			return in_file(env, memory, name, item, here);
@@ -2491,8 +2585,13 @@ export function step(env, memory) {
 				// It may be the word of the last look.
 				delete word.made;
 
-				if (known?.made && known.version == word.version)
-					word.made = true;
+				if (known && known.version == word.version) {
+					word.made = known.made == true;
+
+					// The last text in force here, be it with a socket that was missing before
+					if (word.state == 'runs' || (word.code == 'sockets' && word.old == true))
+						memory.ran[name] = known.text;
+				}
 
 				words[name] = word;
 			}

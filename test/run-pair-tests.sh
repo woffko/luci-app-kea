@@ -635,6 +635,14 @@ test_given() {
 	on one 'write "s/\"cache-threshold\": 0.3, //"; edit 3680; apply'
 	check "and can be taken back" on one 'until_true 60 "[ \"\$(status @.level)\" = ok ]"'
 
+	# Nobody saw the clock that the file has its time from.
+	on one 'until_true 60 serves; sleep 15; set_clock -900; edit 3684; set_clock 900; sleep 4; give'
+	check "a change of a moment in which the clock was another one waits, too" on one \
+		'sleep 8; [ "$(live_lifetime)" != 3684 ] && [ "$(status @.level)" = wait ]'
+	check "and stays on this node" on two '[ "$(lifetime)" = 3680 ]'
+	on one 'edit 3680; apply'
+	check "until it is taken back" on one 'until_true 60 "[ \"\$(status @.level)\" = ok ]"'
+
 	for by in 86400 -86400; do
 		on one "until_true 60 serves; edit $((3681 + (by < 0))); touch -d @\$((\$(date +%s) + $by)) \$CONF; sleep 6"
 		check "a file with a time of another system waits as well ($by)" on two '[ "$(lifetime)" = '$((3680 + (by < 0)))' ]'
