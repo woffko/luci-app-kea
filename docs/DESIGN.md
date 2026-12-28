@@ -369,6 +369,10 @@ beside that, "Unsaved Changes: Kea", with the same three buttons:
   otherwise.
 - **Save & Apply** applies what waits, whether there is something new to save
   or not, on each page that has the button.
+- From the click on **Save** or **Save & Apply** until all is done the page takes
+  no input (`inert`). It shows the saved file then, and anything typed in
+  between would be gone. Dialogs and the top of the page are not part of that.
+  A second click cannot be told from a wish to save something new otherwise.
 - **Revert** puts the text back that Kea runs with, and the switches. The
   file that was saved goes to the backups. All that was shown is taken back, or
   nothing: when something else waits by now, or Kea does not take one of the

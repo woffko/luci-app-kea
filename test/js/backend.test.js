@@ -74,7 +74,10 @@ function harness(handlers) {
 			url: (path) => path
 		},
 		window: { setTimeout: (fn) => setImmediate(fn), location: { reload: () => events.push("reload") } },
-		document: { dispatchEvent: (event) => events.push(event.name), addEventListener: () => {} },
+		document: {
+			dispatchEvent: (event) => events.push(event.name), addEventListener: () => {},
+			getElementById: (id) => (id === "view" ? handlers.page || null : null), activeElement: null, body: {}
+		},
 		CustomEvent: function(name) {
 			this.name = name;
 		}
@@ -105,6 +108,67 @@ function servicesPage(handlers, services) {
 const ON = { enabled: true, running: true };
 const IDLE = { enabled: true, running: false };
 const FILE = { name: "dhcp4", kind: "file", revision: "1" };
+
+test("the page takes no input until the last save has ended", async () => {
+	const node = {
+		inert: false, style: {}, attributes: {},
+		setAttribute: (name, value) => { node.attributes[name] = value; },
+		removeAttribute: (name) => { delete node.attributes[name]; },
+		contains: (other) => other === field
+	};
+	const field = { focus: () => { focused++; } };
+	const held = () => [ node.inert, node.style.opacity === "0.6", "aria-busy" in node.attributes ];
+	const page = harness({ page: node });
+	const view = {};
+	const ends = [];
+	const save = () => new Promise((resolve, reject) => ends.push({ resolve, reject }));
+	const turn = () => new Promise((resolve) => setImmediate(resolve));
+	let focused = 0;
+
+	page.env.document.activeElement = field;
+
+	const first = page.backend.saveOnce(view, false, save);
+
+	assert.deepEqual(held(), [ true, true, true ]);
+	assert.equal(page.backend.saveOnce(view, false, save), first, "a second click is the same click");
+
+	const second = page.backend.saveOnce(view, true, save);
+
+	page.env.document.activeElement = page.env.document.body;
+	await turn();
+	assert.equal(ends.length, 1, "Save & Apply waits for the Save");
+	ends[0].resolve();
+	await turn();
+	assert.deepEqual([ ends.length, held() ], [ 2, [ true, true, true ] ], "and the page is held for both");
+
+	/* Also a save that fails gives the page back. */
+	ends[1].reject(new Error("failed"));
+	await assert.rejects(second, /failed/);
+	await turn();
+	assert.deepEqual([ held(), focused, view.keaSaving ], [ [ false, false, false ], 1, null ]);
+
+	/* And the next one is a new one. */
+	page.backend.saveOnce(view, true, save);
+	await turn();
+	assert.deepEqual([ ends.length, held() ], [ 3, [ true, true, true ] ]);
+	ends[2].resolve();
+	await turn();
+	assert.deepEqual(held(), [ false, false, false ]);
+});
+
+test("a switch that is set again while the former one is saved stays to be saved", async () => {
+	const page = servicesPage({
+		getServices: { services: { dhcp6: { enabled: false, running: true } } },
+		setService: () => {
+			page.view.pendingServices.dhcp6 = true;
+
+			return true;
+		}
+	}, { dhcp6: ON });
+
+	assert.equal(await page.view.savePendingServices(true), true);
+	assert.deepEqual(page.view.pendingServices, { dhcp6: true });
+});
 
 test("without an answer nobody says that the service is not running", async () => {
 	/* The first question fails: nothing is asked for. */

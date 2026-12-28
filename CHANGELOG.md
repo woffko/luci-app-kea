@@ -32,12 +32,12 @@ versions are alpha.
   Services page.
 - A double click on **Save & Apply** told that nothing was saved, next to the
   message that the change was saved and applied.
+- What was typed on a page while **Save & Apply** was still at work was gone when
+  the page showed the saved file. The page takes no input until it is done.
 - In a pair, a change that was applied, changed once more within a few seconds
   and then put back could stay "not applied", and did not get to the partner.
   After a second click on Apply the later change could even be applied on both
   nodes, though nobody had asked for that.
-- In a pair, a version of the partner that Kea did not come up with could put a
-  node back to the file from before its last Apply.
 - When the router took more than 20 seconds to save or to reload, the page said
   nothing at all, and when it did not tell in time what runs, the page said that
   the service was stopped. It says now that no answer came, and that the router

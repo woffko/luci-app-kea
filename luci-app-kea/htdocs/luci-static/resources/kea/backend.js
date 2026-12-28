@@ -399,6 +399,33 @@ function untold(err) {
 	};
 }
 
+/*
+ * No clicks and no typing in the page until the function it returns is called.
+ * Dialogs, messages and the menu are outside of it. A browser that does not know
+ * "inert" goes on as before.
+ */
+function holdPage() {
+	var page = document.getElementById("view");
+	var focused = document.activeElement;
+
+	if (!page)
+		return function() {};
+
+	page.inert = true;
+	page.style.opacity = "0.6";
+	page.setAttribute("aria-busy", "true");
+
+	return function() {
+		page.inert = false;
+		page.style.opacity = "";
+		page.removeAttribute("aria-busy");
+
+		/* It lost the focus, which a user of the keyboard needs back. */
+		if (focused && page.contains(focused) && document.activeElement === document.body)
+			focused.focus({ preventScroll: true });
+	};
+}
+
 return baseclass.extend({
 	unanswered: unanswered,
 
@@ -1063,18 +1090,24 @@ return baseclass.extend({
 	 * Save for a view, one at a time: a second click while the first one is at
 	 * work is the same click. Save & Apply after a Save waits for it, and has its
 	 * turn then.
+	 *
+	 * The page takes no input meanwhile. It shows the saved file in the end, and
+	 * what was typed since the click would be gone without a word.
 	 */
 	saveOnce: function(view, apply, save) {
 		var running = view.keaSaving;
 		var entry = { apply: apply };
 		var done = function() {
-			if (view.keaSaving === entry)
+			if (view.keaSaving === entry) {
 				view.keaSaving = null;
+				entry.release();
+			}
 		};
 
 		if (running && (running.apply || !apply))
 			return running.promise;
 
+		entry.release = running ? running.release : holdPage();
 		entry.promise = Promise.resolve(running ? running.promise.catch(function() {}) : null).then(save);
 		entry.promise.then(done, done);
 		view.keaSaving = entry;

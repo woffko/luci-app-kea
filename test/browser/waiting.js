@@ -181,6 +181,25 @@ main(async (page) => {
 		ok("Save & Apply on the Services page starts a daemon that was switched on before");
 
 		const row = page.locator("#view tr", { has: page.locator("small", { hasText: /^kea-dhcp-ddns$/ }) });
+		const slow = (route) => setTimeout(() => route.continue(), 700);
+
+		/* A router that needs its time: the page is still at work when it says "applied". */
+		await call(page, "setService", { name: "dhcp_ddns", enabled: false });
+		await openPage(page, "services", "Kea Services");
+		await page.route(/\/ubus\/?(\?.*)?$/, slow);
+		await footerButton(page, "Save & Apply").click();
+		await expectNotification(page, "configuration saved and applied");
+		assert.equal(await page.locator("#view").evaluate((node) => node.inert), true);
+		await row.locator("input[type=checkbox]").check();
+		await footerButton(page, "Save").click();
+		await expectNotification(page, "Kea service settings saved, not applied yet");
+		assert.deepEqual(await waiting(), [ "dhcp_ddns:on" ]);
+		await page.unroute(/\/ubus\/?(\?.*)?$/, slow);
+		await page.waitForFunction(() => !document.getElementById("view").inert);
+		await footerButton(page, "Save & Apply").click();
+		await expectNotification(page, "configuration saved and applied");
+		await until("kea-dhcp-ddns runs", () => running("dhcp_ddns"));
+		ok("a Save right after Save & Apply is none of the same click");
 
 		await row.locator("input[type=checkbox]").uncheck();
 		await footerButton(page, "Save").click();

@@ -275,7 +275,7 @@ return view.extend({
 
 	savePendingServices: function(silent) {
 		var self = this;
-		var pending = this.pendingServices || {};
+		var pending = Object.assign({}, this.pendingServices);
 		var names = Object.keys(pending);
 
 		if (!names.length) {
@@ -302,7 +302,11 @@ return view.extend({
 				});
 			}
 
-			self.pendingServices = {};
+			/* Not one that was set again since. */
+			names.forEach(function(name) {
+				if (self.pendingServices[name] === pending[name])
+					delete self.pendingServices[name];
+			});
 
 			return Promise.all([ changes.refresh(), self.refresh() ]).then(function(data) {
 				if (!silent)

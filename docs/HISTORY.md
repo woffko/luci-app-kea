@@ -63,12 +63,18 @@ landed.
   - A node could refuse every version of the partner for ever, after a change
     had been taken back at the wrong moment. That was new in this version.
   - Revert on one node undid a change on both that the partner had made as well
-    and applied. That is older.
+    and applied.
   - What Kea runs with was guessed from times in four more cases. Two measured
     facts of Kea 3.0.4 replaced the guesses: it writes the file with its
     process number before it reads its configuration, and it opens its control
     socket at the end of the first reading, and not again.
   - 66 changes of the code went by without a test noticing.
+- The browser tests failed on both versions of OpenWrt when they ran one after
+  the other, and passed alone. The test was right: a click on **Save** while
+  **Save & Apply** was finishing was taken for a second click on the same button,
+  and the new change stayed unsaved without a word. That was new in this
+  version. What was typed on the DHCP pages in that time was gone in `0.17.4`
+  as well. The page takes no input meanwhile now.
 - The owner's routers had OpenWrt 25.12.7 by then, whose ucode reads `^`, `$`
   and `.` line by line. A list of passwords with `null` in a line of its own was
   shown to a reader there. The code does not depend on it any more, and the
