@@ -4,7 +4,7 @@
 
 LuCI application for managing the ISC Kea DHCP server on OpenWrt.
 
-> **Status: alpha (0.17.4).** Usable for testing on a lab router. Not ready to
+> **Status: alpha (0.17.5).** Usable for testing on a lab router. Not ready to
 > replace a production dnsmasq/odhcpd setup yet: see
 > [Known limitations](#known-limitations).
 
@@ -86,6 +86,11 @@ replaced, for the DHCP daemons with their hook libraries loaded
 (`kea-dhcp4 -T`), and the previous file is kept in
 `/etc/kea/backups/` (the ten newest per file). **Save & Apply** also reloads
 a running Kea daemon and tells you whether it is still running afterwards.
+
+What was saved and not applied is told at the top of every LuCI page, as
+**Unsaved Changes: Kea**. A click shows the changed lines, and applies them or
+takes them back. After an update from `0.17.4` or older, log in to LuCI again to
+see it.
 
 The check of Kea does not see everything. A lease file or a log file in a
 directory Kea 3 does not allow passes it, and the daemon then does not

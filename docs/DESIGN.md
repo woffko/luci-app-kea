@@ -332,6 +332,42 @@ For `kea-dhcp4.conf`, `kea-dhcp6.conf`, `kea-dhcp-ddns.conf` and
 - backup before save and restore from backup;
 - a view of the changed lines before saving.
 
+## Changes that are saved and not applied
+
+**Save** writes the file and leaves Kea alone. Until `0.17.4` nothing but the
+message after the save told that, and **Save & Apply** without a further change
+said that there was nothing to save, and applied nothing. A user met both on
+2026-12-28.
+
+LuCI shows its own changes at the top of every page, as "Unsaved Changes",
+with a dialog that applies them or takes them back. Kea's files are no UCI
+files, so LuCI does not know of them. The application adds a note of its own
+beside that, "Unsaved Changes: Kea", with the same three buttons:
+
+- LuCI loads what is in `htdocs/luci-static/resources/preload/` on every page.
+  The file there asks `getWaiting`, one call, and shows the note. The dialog is
+  loaded when somebody opens it. LuCI remembers the list of these files for
+  the session, so the note is seen after the next login.
+- Before the backend replaces a file whose daemon runs, it keeps the text the
+  daemon runs with, and the time since the start of the system, in
+  `/var/run/luci-app-kea/waiting/`, for root only. Of several changes the first
+  one counts. The note is good as long as the process is older than it, and
+  the daemon does not say that it read its configuration since. So it goes by
+  itself when Kea is started again in any way.
+- A daemon that is switched on or off waits likewise, when procd has it
+  otherwise.
+- **Save & Apply** applies what waits, whether there is something new to save
+  or not, on each page that has the button.
+- **Revert** puts the text back that Kea runs with, and the switches. The
+  file that was saved goes to the backups. When a file is another one than the
+  user was shown, nothing is done.
+- A user who may only read sees that something waits, and not what.
+
+A file somebody changed by hand, or a script, is not told: nobody has what was
+in it before. In a pair the nodes do tell it, from what Kea itself says, see
+[One configuration for a pair](#one-configuration-for-a-pair). The pair does not
+rely on these notes, nor do they on the pair.
+
 ## Validation
 
 There are two layers, and the second one decides.
@@ -694,9 +730,13 @@ one, whatever the clocks say; of a node, its own latest word. The time of a
 version is that of the edit, by the clock of its node and never a time to
 come: a file can have any. When the version it was made from has a later
 time, because the clock was ahead then, the new one keeps that time and says
-its own behind it (`TIME-tEDIT`, in hex). It counts as later than the one it
-was made from, also on a node with `0.17.3`, and of two such versions the one
-that was edited later counts. The result
+its own behind it (`TIME-tEDIT`, in hex). When the clock was ahead twice, by
+less the second time, the version it was made from has a time to come behind it
+as well, and the new one goes behind that: `TIME-tEDIT1tEDIT2`. It counts as
+later than the one it was made from, also on a node with an older release, and
+of two such versions the one that was edited later counts. A node with `0.17.4`
+puts its time in the place of the first one, so that for the second case both
+have to have `0.17.5`. The result
 does not depend on order or repetition, so the nodes end up with the same
 state. The file is written only when the state changed, and when all is
 told, nothing is written. If the private state is lost and the last
@@ -996,39 +1036,27 @@ check and the read.
 The ACL of the application has two groups. An external audit of `0.11.0`
 and `0.13.0` showed what that split did not cover; since `0.14.0`:
 
-- A reader gets the configuration files with the values of passwords and
-  secrets masked: any member named `password` or `secret`, or ending in
-  `-password` or `-secret`. The text is masked where it stands, so that
-  comments and layout stay. Since `0.15.2` it is read as Kea's lexer reads
-  it: a comment between a name and its colon, or a name written with escapes
-  (`"\u0070assword"`), does not hide a secret, and a secret written out in a
-  comment is masked too. A comment ends at the first `*/`, also when that is
-  `**/`, which the JSON reader of ucode takes for a part of the comment. A value without quotes, which Kea refuses, is
-  masked as well, also below a comment, and quotes in that comment do not
-  matter. What is in comments that follow each other is searched as a text of
-  its own, in which nothing is sure: a word that is or ends like one of these
-  names with a colon behind it is a name, with quotes or without, comments
-  within the comment are passed over, and a comment that stands where the
-  value should be is the value. That never goes beyond the comments. A
-  member that is commented out the way it would be written, name, colon and
-  value with nothing in between, has that value masked. With anything else in
-  between nobody can tell which part is the value, and all is masked up to
-  the next line that begins with a member that is no secret. A string in
-  quotes in a comment between a name and its secret, behind that, or below it
-  up to the next member is masked too: it is often the value of before, and so
-  is one behind the word "password" in a remark. What somebody wrote there in
-  words, without quotes, stays, since nobody can tell it from any other
-  remark. When a file is no JSON at all, because a quote is missing or too
-  many, nobody can tell what is in quotes. Then all of it is taken for such a
-  comment, every word that is or ends like one of these names counts as a
-  name, also when it is written with escapes, and what may be its value is
-  masked. A file with several such errors at once can still show a secret.
-  The rules were tried with 146,000 made-up texts: configurations that
-  are commented out in any way, with remarks anywhere, with signs too many or
-  too few, and signs, names and values in any order.
-  The pages that edit a file ask for it with the write-level `getConfigRaw`
-  first and fall back to the masked one; a text with a masked secret is not
-  saved, so a masked value cannot replace the real one.
+- A reader gets the configuration files without their passwords and secrets:
+  the values of all members named `password` or `secret`, or ending in
+  `-password` or `-secret`, and the password in a URL are replaced by eight
+  stars. A name may be written with escapes (`"\u0070assword"`), and a comment
+  may stand between a name and its value.
+- What stands in a comment is anything, such as the password of before, with
+  or without quotes, on the line behind it or five lines below. Until
+  `0.17.4` rules told which word of a comment is a secret. Three releases
+  made them longer, and each audit found another form that they showed. Since
+  `0.17.5` there is one rule: when a file has a secret, every comment in it is
+  shown as `[hidden]`, one for one, so that each line keeps its number. A file
+  that never mentions a password or a secret is shown as it is.
+- When a file with a secret is not in order, because a quote is missing for
+  example, nobody can tell where its values begin and end. A reader sees
+  nothing of it but the place of the error. Kea does not run with such a
+  file, and only who may change it can put it right.
+- The pages that edit a file ask for it with the write-level `getConfigRaw`
+  first and fall back to the other one. A text with a masked secret or a
+  hidden comment is not saved, so what a reader saw and passed on cannot
+  replace the real file. A node of a pair that goes back to its former file
+  does not ask that: the file was there before.
 - Kea checks a file as root, and its errors quote what it read. An include
   directive would let a writer have Kea read any file of the router, and
   the run_script hook looks at the path it is given before it checks the

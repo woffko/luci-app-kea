@@ -6,7 +6,8 @@
 luci-app-kea/                                 the OpenWrt package; nothing outside it is packaged
   Makefile                                      package definition (includes luci.mk)
   htdocs/luci-static/resources/view/kea/        LuCI JavaScript views (one per page)
-  htdocs/luci-static/resources/kea/             shared modules: model, ha, backend, widgets, dialogs, editor, hatab, leasetable, pair, pairbox
+  htdocs/luci-static/resources/kea/             shared modules: model, ha, backend, widgets, dialogs, editor, hatab, leasetable, pair, pairbox, changes, waiting
+  htdocs/luci-static/resources/preload/         what LuCI loads on every page: the note on changes that wait
   htdocs/luci-static/resources/view/status/include/41_kea.js  the Kea leases on the status overview of LuCI
   root/usr/share/rpcd/ucode/luci.kea            rpcd plugin: maps ubus methods to the library
   root/usr/libexec/luci-app-kea/import-dnsmasq  the import from a shell, for other packages
@@ -220,6 +221,7 @@ scp -O root/usr/share/luci/menu.d/luci-app-kea.json $T:/usr/share/luci/menu.d/
 scp -O root/usr/share/rpcd/acl.d/luci-app-kea.json  $T:/usr/share/rpcd/acl.d/
 scp -O htdocs/luci-static/resources/kea/*.js        $T:/www/luci-static/resources/kea/
 scp -O htdocs/luci-static/resources/view/kea/*.js   $T:/www/luci-static/resources/view/kea/
+scp -O htdocs/luci-static/resources/preload/*.js    $T:/www/luci-static/resources/preload/
 
 ssh $T 'rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache
         /etc/init.d/rpcd restart'

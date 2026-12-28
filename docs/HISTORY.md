@@ -7,6 +7,29 @@ Section dates are the days the work was done, taken from those notes. Work was
 often committed later; the [commit table](#commits) shows where each part
 landed.
 
+## 2026-12-28: Saved and not applied, told on every page (`0.17.5-r1`)
+
+- The owner deleted a reservation on a live router, and Kea went on with it
+  for eight minutes, until it was reloaded by hand. The log and the code gave
+  the reason: the change had been saved with **Save**, and **Save & Apply** after
+  that found no further change, said so, and applied nothing. It applies what
+  waits now, on all four pages with that button.
+- The owner missed the note LuCI shows at the top of its pages for changes of
+  its own. Kea's files are no UCI files, so LuCI cannot know. There is one for
+  Kea beside it now, with the changed lines, Save & Apply and Revert.
+- The search for secrets in comments is gone. Three releases had made its rules
+  longer, up to some 700 lines, and the logs of the last audit had three forms
+  it showed. Nobody can tell which word of a remark is a password. A user who
+  may only read sees no comment of a file with a secret, and nothing of such a
+  file while it has an error. That is stricter, much shorter, and as fast as in
+  `0.17.3` again: 1.7 seconds for 5000 reservations, against 3.0 in `0.17.4`.
+- A node goes back to its former file whatever is in it. The check for masked
+  secrets, which is for the pages, had refused that in a rare case.
+- The number of a version can have several times of an edit in it, for a clock
+  that was ahead more than once. In 19,000 random cases of edits made apart the
+  later one won each time; with `0.17.4` the earlier one did in 8 of 100, with
+  clocks that are wrong far more often than real ones.
+
 ## 2026-12-28: Release `v0.17.4`
 
 - The fifth audit of the branch passed. The reviewer ran the 108 cases on two

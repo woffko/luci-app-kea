@@ -9,6 +9,36 @@ Released versions are tagged `vX.Y.Z` and have their package on the
 [Releases page](https://github.com/woffko/luci-app-kea/releases). All
 versions are alpha.
 
+## 0.17.5-r1 (unreleased)
+
+### Added
+
+- What is saved and not applied yet is shown at the top of every LuCI page, as
+  **Unsaved Changes: Kea**, as LuCI does for its own changes. A click shows the
+  changed lines, and applies them or takes them back. The same goes for a
+  daemon that was switched on or off. After the update, log in to LuCI again to
+  see it: LuCI looks for such additions once per login.
+
+### Fixed
+
+- **Save & Apply** did nothing when the change had been saved before: it said
+  that there were no changes to save, and Kea went on with the former
+  configuration until somebody reloaded it. It applies such a change now, on
+  the DHCPv4, DHCPv6, Configuration and Services pages.
+- A user who may only read could see a former password in a comment when a
+  colon followed it, as in `// was "...": changed in May`. Such a user sees no
+  comment at all now in a file that has a password or a secret, and nothing of
+  such a file while it is not in order.
+- A file with a row of eight stars in a comment could not be saved when the
+  word "password" stood in quotes above it.
+- A node of a pair could refuse to go back to its own former file for the same
+  reason, when Kea did not come up with a version of the partner, and stayed
+  without a DHCP server.
+- Of two changes made while the routers did not reach each other, the earlier
+  one could count when a clock had been ahead twice before.
+- Showing or saving a file with thousands of reservations and a secret takes as
+  long as with 0.17.3 again, about half of the time 0.17.4 needed.
+
 ## 0.17.4-r1 (2026-12-28)
 
 A third round of the independent reviews, on 0.17.3.
