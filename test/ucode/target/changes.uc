@@ -266,7 +266,7 @@ test('what is taken back is noted for the service of a pair, which must not coun
 	note = service.taken_back(ctx, 'services');
 	equal([ note.from.dhcp6, note.to.dhcp6 ], [ true, false ]);
 	equal(keys(note.from), keys(note.to));
-	equal(mode(root + '/var/run/luci-app-kea/taken-back'), 0o600);
+	equal(mode(root + '/var/run/luci-app-kea/taken-back'), '600');
 
 	// The next one is an edit again.
 	changes.set_service(ctx, 'dhcp6', true);
@@ -274,7 +274,6 @@ test('what is taken back is noted for the service of a pair, which must not coun
 	changes.set_service(ctx, 'dhcp6', false);
 	changes.forget(ctx);
 	equal(fs.stat(root + '/var/run/luci-app-kea/taken-back'), null);
-	stop('dhcp4');
 });
 
 test('a daemon that is switched on or off waits for the next reload', () => {
