@@ -3,6 +3,7 @@
 'use strict';
 
 import * as fs from 'fs';
+import { match_line } from 'luci.kea.expr';
 import { parse, stringify, has_comments } from 'luci.kea.jsonc';
 import * as config from 'luci.kea.config';
 import * as net from 'luci.kea.net';
@@ -69,7 +70,7 @@ function uci_bool(value, fallback) {
 }
 
 function valid_mac(value) {
-	return match(value, /^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$/) != null;
+	return match_line(value, /^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$/) != null;
 }
 
 // OpenWrt writes a DUID as a hex string, optionally followed by "%" and an
@@ -80,7 +81,7 @@ export function parse_duid(value) {
 	let parts = split(text(value), '%');
 	let digits = replace(parts[0], ':', '');
 
-	if (length(parts) > 2 || !match(digits, /^[0-9a-fA-F]+$/) || length(digits) % 2)
+	if (length(parts) > 2 || !match_line(digits, /^[0-9a-fA-F]+$/) || length(digits) % 2)
 		return null;
 
 	if (length(digits) < 6 || length(digits) > 260)
@@ -160,7 +161,7 @@ function interface_of(interfaces, address) {
 // reservation.
 export function valid_hostname(name) {
 	return type(name) == 'string' && length(name) <= 253 &&
-		match(name, /^[A-Za-z0-9_-]{1,63}(\.[A-Za-z0-9_-]{1,63})*\.?$/) != null;
+		match_line(name, /^[A-Za-z0-9_-]{1,63}(\.[A-Za-z0-9_-]{1,63})*\.?$/) != null;
 };
 
 function new_entry(host, family) {
@@ -357,7 +358,7 @@ function classify6(host, env) {
 
 	if (!explicit && hostid == '')
 		push(entry.blocked, 'no IPv6 token (hostid) or address');
-	else if (!explicit && !match(hostid, /^[0-9a-fA-F]{1,16}$/))
+	else if (!explicit && !match_line(hostid, /^[0-9a-fA-F]{1,16}$/))
 		push(entry.blocked, 'invalid IPv6 token');
 
 	if (!explicit)

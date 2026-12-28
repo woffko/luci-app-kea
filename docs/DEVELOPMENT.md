@@ -20,7 +20,7 @@ luci-app-kea/                                 the OpenWrt package; nothing outsi
   po/templates/kea.pot                          translation template
 tools/update-pot.sh                           regenerates the template
 tools/release-notes.sh                        writes the text of a release
-test/js/                                      unit tests for the configuration model (Node.js)
+test/js/                                      unit tests for the configuration model and the pages (Node.js)
 test/ucode/                                   tests for the backend library (ucode)
 test/browser/                                 browser tests (Playwright)
 test/fixtures/                                Kea and UCI fixtures
@@ -105,6 +105,8 @@ ubus method calls one function of the library in `ucode/kea/`:
 - `importer.uc`: static lease classification and import. `classify_all()`
   is pure; `preview()` and `commit()` read and write the files;
 - `jsonc.uc`, `net.uc`: comment stripping and IPv4 helpers.
+- `expr.uc`: searches with a regular expression that mean the same in every
+  version of ucode.
 
 Method names and reply shapes are what the views expect. Changing them means
 changing the views and the ACL in the same commit.
@@ -435,8 +437,11 @@ node test/browser/screenshots.js ha ha-checks
 - **Tests on OpenWrt in QEMU**: boots the official OpenWrt image, installs
   Kea from the OpenWrt package repository and the package of the build job,
   and runs `test/run-target-tests.sh`: the backend tests on the router and
-  the ten browser tests. A failed run keeps its screenshots and the console
-  of the machine as the artifact `target-test-failure`. The job takes two to
+  the ten browser tests. It runs once on 25.12.6 and once on 25.12.7, whose
+  ucode reads regular expressions in another way, see
+  [DESIGN.md](DESIGN.md#who-may-see-and-do-what). A failed run keeps its
+  screenshots and the console of the machine as the artifact
+  `target-test-failure` with the version behind it. The job takes two to
   six minutes. Starting the machine, installing Kea and running the tests is
   about a minute and a half of that, with KVM, which the runner lets the job
   use. The rest is the installation of QEMU and of the browser on the
@@ -447,8 +452,8 @@ for the Kea packages, which are not cached: the job is meant to see the
 repository as a router sees it today. A download that fails is tried again;
 when the job still fails for that reason, run it again.
 
-The OpenWrt release that the SDK and the image come from is `OPENWRT_VERSION`
-at the top of the workflow.
+The OpenWrt release that the SDK comes from is `OPENWRT_VERSION` at the top of
+the workflow. Those of the images are in the matrix of the third job.
 
 `.github/workflows/release.yml` runs when a version tag is pushed. It runs
 the three jobs above for the tagged commit and prepares a draft release; see

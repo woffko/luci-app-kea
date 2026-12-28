@@ -34,6 +34,7 @@
 // which states arrive or on how often, so the nodes end up with the same
 // state whichever file the transport takes for the newer one.
 
+import { match_line } from 'luci.kea.expr';
 import * as jsonc from 'luci.kea.jsonc';
 import * as net from 'luci.kea.net';
 import { CONFIGS, CONFIG_ORDER } from 'luci.kea.config';
@@ -80,7 +81,7 @@ function relations(root) {
 	let found = [];
 
 	for (let hook in list(root?.['hooks-libraries']))
-		if (type(hook) == 'object' && match(trim(text(hook.library), ' \t\r\n'), /(^|\/)libdhcp_ha\.so$/))
+		if (type(hook) == 'object' && match_line(trim(text(hook.library), ' \t\r\n'), /(^|\/)libdhcp_ha\.so$/))
 			for (let relation in list(hook.parameters?.['high-availability']))
 				if (type(relation) == 'object')
 					push(found, relation);
@@ -303,7 +304,7 @@ export function share(name, content, own) {
 // The host of a peer URL, without the brackets and the zone of an IPv6
 // address.
 function url_host(url) {
-	let m = match(text(url), /^[A-Za-z]+:\/\/(\[([^\]%]+)(%[^\]]*)?\]|([^:\/]+))/);
+	let m = match_line(text(url), /^[A-Za-z]+:\/\/(\[([^\]%]+)(%[^\]]*)?\]|([^:\/]+))/);
 
 	return m ? (m[2] || m[4]) : '';
 }
@@ -466,7 +467,7 @@ const TIMES_OF_EDIT = /^[0-9]+-((t[0-9a-f]{8})+)/;
 const TIMES_MAX = 8;
 
 function times_of_edit(version) {
-	let times = match(text(version), TIMES_OF_EDIT)?.[1];
+	let times = match_line(text(version), TIMES_OF_EDIT)?.[1];
 
 	return times ? map(slice(split(times, 't'), 1), time => hex(time)) : [];
 }
@@ -665,7 +666,7 @@ export function encode(state) {
 // Times and counters. A longer number is damage, and must not become a time
 // that no edit can ever be later than.
 function number(value) {
-	return match(text(value), /^[0-9]{1,11}$/) ? +value : 0;
+	return match_line(text(value), /^[0-9]{1,11}$/) ? +value : 0;
 }
 
 function object(value) {
