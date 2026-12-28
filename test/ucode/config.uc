@@ -471,12 +471,12 @@ const DDNS = '{\n' +
 test('a reader gets the passwords and secrets of a file masked, and no comment', () => {
 	let masked = config.mask_secrets(DDNS);
 
-	equal([ masked.masked, masked.withheld ], [ 3, false ]);
+	equal([ masked.masked, masked.withheld ], [ 5, false ]);
 	ok(index(masked.content, '"secret": "' + config.MASK + '"') > 0, 'the TSIG secret');
 	ok(index(masked.content, '"basic-auth-password" : "' + config.MASK + '"') > 0, 'with the space before the colon kept');
 	ok(index(masked.content, '"password-file": "/etc/kea/pw"') > 0, 'a path to a secret stays');
-	ok(index(masked.content, '"password-hint": "none"') > 0 && index(masked.content, '"secretary": "x"') > 0,
-		'other names that only contain the word stay');
+	ok(index(masked.content, '"password-hint": "' + config.MASK + '"') > 0 && index(masked.content, '"secretary": "' + config.MASK + '"') > 0,
+		'any other name with the word in it may mean one');
 	equal(index(masked.content, 'the key the DNS server knows'), -1, 'nobody can tell what is in a comment');
 	ok(index(masked.content, '// [hidden]\n') > 0);
 	equal(length(split(masked.content, '\n')), length(split(DDNS, '\n')), 'every line keeps its number');
@@ -486,7 +486,7 @@ test('a reader gets the passwords and secrets of a file masked, and no comment',
 
 	let reply = config.read_masked(ctx, 'dhcp_ddns');
 
-	equal(reply.masked, 3);
+	equal(reply.masked, 5);
 	equal(index(reply.content, 'c2VjcmV0'), -1);
 	equal(config.read(ctx, 'dhcp_ddns').content, DDNS, 'a writer reads the file as it is');
 	fs.unlink(config.path(ctx, 'dhcp_ddns'));
@@ -1146,6 +1146,343 @@ test('in what Kea says its secrets are masked for a user who may change the file
 	// A word in a comment is not looked for.
 	equal(config.mask_known(ctx, 'HA is on, see the wiki', '{ "password": // see "HA"\n "Real99" } // password: see the wiki'),
 		'HA is on, see the wiki');
+});
+
+// All that looks for something in a text has to go by the same tokens. Kea takes an
+// include directive everywhere, and what is in the file may be nothing.
+test('an include directive hides no secret, wherever it stands', () => {
+	let d = `<?include "${ctx.conf_dir}/none.json"?>`;
+
+	for (let content in [
+		`{ "password" ${d} : "Real99" }`,
+		`{ "password" ${d} /* x */ ${d}\n: "Real99" }`,
+		`{ "password": ${d} "Real99", "b": 1 }`,
+		`{ "basic-auth-password" ${d} : ${d} "Real99" }`,
+		`{ "secret" ${d} : { "k": "Real99" } }`,
+		`{ "secret": ${d} [ "Real99", ${d} { "k": "Real99" } ] }`,
+		`{ "secret" ${d} : Real99 }`,
+		`{ "l": [ { "password": ${d} "Real99" } ], "m": ${d}, "n": ${d} }`,
+		// The name of the value may be in the file.
+		`{ "password-file" ${d} : "Real99", "a": ${d} "Real99" }`
+	]) {
+		let found = config.mask_secrets(content);
+
+		equal(match(found.content, SECRET), null, content);
+
+		// A bare word is no JSON.
+		if (index(content, ': Real99') < 0)
+			equal([ found.withheld, found.masked > 0 ], [ false, true ], content);
+
+		if (!found.withheld)
+			ok(config.forbidden(ctx, 'dhcp4', found.content) != null, content);
+
+		equal(config.mask_known(ctx, 'bad string Real99 here', content), `bad string ${M} here`, content);
+	}
+
+	// A value from the other file is none of this one.
+	let plain = `{ "password": ${d}, "b": ${d} }`;
+
+	equal(config.mask_secrets(plain), { content: plain, masked: 0, withheld: false });
+	equal(config.mask_secrets(`{ <?include "/etc/kea/a\\b.json"?>, "password": "Real99" }`).content,
+		`{ <?include "/etc/kea/a\\b.json"?>, "password": "${M}" }`, 'a backslash is one to Kea');
+	equal(config.mask_secrets(`{ "a": "x\ny", "password": "Real99" }`).withheld, true, 'a string does not go on over the end of the line');
+});
+
+// Kea puts the files together sign by sign: a list may end in one and begin in another.
+test('a reader does not see a text that includes a piece of a file', () => {
+	let file = config.path(ctx, 'dhcp4');
+	let before = fs.readfile(file);
+	let other = ctx.conf_dir + '/piece.json', deeper = root + '/deeper.txt';
+	let seen_with = (piece, text) => {
+		fs.writefile(other, piece);
+		fs.writefile(file, sprintf(text, `<?include "${other}"?>`));
+
+		return config.read_masked(ctx, 'dhcp4');
+	};
+	let list = '{ "Dhcp4": { "user-context": { "a": [ %s "Real99" ] } } }';
+
+	for (let piece in [ '], "password": [', '1 ], "password": [ 2,', '"b', '\\', `<?include "${deeper}"?>` ]) {
+		fs.writefile(deeper, '], "password": [');
+
+		let found = seen_with(piece, list);
+
+		equal([ piece, found.content, found.withheld, found.masked ], [ piece, '', true, 0 ]);
+	}
+
+	// Whole ones, and none
+	fs.writefile(deeper, '# nothing\n');
+
+	for (let piece in [ '', '1,', '1, 2,', '"b",', '{ "b": 1 },', `<?include "${deeper}"?>`, '<?include "/none"?>' ])
+		equal([ piece, index(seen_with(piece, list).content, 'Real99') > 0 ], [ piece, true ]);
+
+	for (let piece in [ '"b": 1,', '"b": 1, "c": [ 2 ],', '' ])
+		equal([ piece, seen_with(piece, '{ "Dhcp4": { %s "a": 1 } }').withheld ], [ piece, false ]);
+
+	equal(seen_with('"b": 1,', '{ "Dhcp4": { %s "a": 1, "password": "Real99" } }').content,
+		`{ "Dhcp4": { <?include "${other}"?> "a": 1, "password": "${M}" } }`);
+
+	// Kea goes ten files deep, and refuses one that includes itself.
+	equal(seen_with(`<?include "${other}"?>`, list).withheld, true);
+
+	// The name of the value stands in the file, or the colon, or a part of the value.
+	let context = '{ "Dhcp4": { "user-context": { "a": 1 %s } } }';
+
+	for (let row in [
+		[ '"password"', ', %s : "Real99"', `: "${M}"` ],
+		[ '"password": // of Real98\n', ', %s "Real99"', `"${M}"` ],
+		[ ', "password"', '%s: "Real99"', `: "${M}"` ],
+		[ ', "\\u0070assword": <?include "/none"?>', '%s "Real99"', `"${M}"` ],
+		[ ':', ', "password" %s "Real99"', `"${M}"` ],
+		[ '/* nothing */', ', "password" %s : "Real99"', `: "${M}"` ],
+		[ '"b": 2, "password"', ', %s : { "x": [ "Real99" ] }', `: "${M}"` ],
+		[ '"x": 1,', ', "password": { %s "y": "Real99" }', `, "password": "${M}"` ],
+		[ '{', ', "password": %s "y": "Real99" }', null ],
+		[ '"Real99" }', ', "password": { "y": %s', null ],
+		[ '], "password": [', ', "b": [ 1 %s "Real99" ]', null ]
+	]) {
+		let found = seen_with(row[0], sprintf(context, row[1]));
+
+		equal([ row, match(found.content, /Real9/), found.withheld ], [ row, null, row[2] == null ]);
+		ok(row[2] == null || index(found.content, row[2]) > 0, found.content);
+	}
+
+	// With two files that are each whole by itself
+	fs.writefile(deeper, ', "b"');
+	equal(match(seen_with('"password": <?include "/none"?>', `{ "Dhcp4": { "user-context": { %s "Real99" <?include "${deeper}"?>: 5 } } }`).content, /Real99/), null);
+
+	// A value in a file is in none of the text, and a file without anything in it says
+	// nothing of a name.
+	equal(seen_with('"Real99"', '{ "Dhcp4": { "user-context": { "password": %s, "b": 1 } } } // x').content,
+		`{ "Dhcp4": { "user-context": { "password": <?include "${other}"?>, "b": 1 } } } // ${config.HIDDEN}`);
+	equal(seen_with('# nothing', `{ "Dhcp4": %s { "valid-lifetime": <?include "${other}"?> 100, "user-context": { "password": "Real99" } } }`).content,
+		`{ "Dhcp4": <?include "${other}"?> { "valid-lifetime": <?include "${other}"?> 100, "user-context": { "password": "${M}" } } }`);
+
+	// What Kea takes for a directive and is not known here
+	for (let directive in [ `<?include "${ctx.conf_dir}/x\\"?>`, `<?${sprintf('%5000s', '')}include "${other}"?>` ]) {
+		fs.writefile(file, `{ "Dhcp4": { "user-context": { ${directive} "Real99" } } }`);
+		equal(config.read_masked(ctx, 'dhcp4').withheld, true);
+	}
+
+	// Large ones are looked at as a whole.
+	let many = join(',\n', map([ ...split(sprintf('%400s', ''), '') ], () => '{ "ip-address": "192.0.2.1" }'));
+
+	for (let row in [ [ many, 'a": [ %s ], "' ], [ many + ',', 'a": [ %s 1 ], "' ], [ `[ ${many} ]`, 'a": %s, "' ],
+	                  [ `"b": [ ${many} ]`, 'a": 1, %s, "' ], [ `"b": [ ${many} ],\n`, 'a": 1, %s "' ],
+	                  [ many + ', // the last', 'a": [ %s 1 ], "' ], [ many + ',\n# the last\n', 'a": [ %s 1 ], "' ] ]) {
+		let found = seen_with(row[0], `{ "Dhcp4": { "${row[1]}password": "Real99" } }`);
+
+		equal([ row[1], found.withheld, found.masked ], [ row[1], false, 1 ]);
+		equal(match(found.content, /Real99/), null);
+	}
+
+	for (let row in [ [ many + ' ], "x": [', 'a": [ %s ], "' ], [ '"' + many, 'a": [ %s ], "' ], [ many + ' "x"', 'a": [ %s ], "' ] ])
+		equal(match(seen_with(row[0], `{ "Dhcp4": { "${row[1]}password": "Real99" } }`).content, /Real99/), null, row[1]);
+
+	fs.unlink(other);
+	fs.unlink(deeper);
+
+	if (before != null)
+		fs.writefile(file, before);
+	else
+		fs.unlink(file);
+});
+
+test('whatever a name has in it, with a password or a secret in it its value is one', () => {
+	for (let name in [ 'password', 'Password', 'my-secret', 'db_password', 'dbpassword', 'passwords', 'password1', 'old password',
+		'\\u0000password', 'my\\u0000-password', 'api\\u0000_secret', 'password\\u0000', '\\u0070assword', 'secret\\u0000-file\\u0000',
+		'\\tsecret', 'x\\"password', 'password-files', 'x-file\\npassword', 'password-file\\n', 'x\\u000apassword' ]) {
+		let content = `{ "a": 1, "${name}": "Real99" } // Real99 of before\n`;
+		let found = config.mask_secrets(content);
+
+		equal([ match(found.content, SECRET), found.withheld, found.masked ], [ null, false, 2 ], content);
+		equal(config.mask_secrets(found.content).content, found.content, content);
+		ok(config.forbidden(ctx, 'dhcp4', found.content) != null, content);
+	}
+
+	for (let name in [ 'password-file', 'secret-file', 'basic-auth-password-file', 'passwd', 'comment' ])
+		equal(config.mask_secrets(`{ "${name}": "/etc/kea/pw", "b": 1 }`).content, `{ "${name}": "/etc/kea/pw", "b": 1 }`, name);
+});
+
+test('a password in a URL is found whatever it is made of', () => {
+	let shown = value => jsonc.parse(config.mask_secrets(sprintf('{ "u": %J } // Real99', value)).content).config?.u;
+
+	for (let row in [
+		[ 'http://user:Real99@h/', `http://user:${M}@h/` ],
+		[ 'http://user:Real"99@h/', `http://user:${M}@h/` ],
+		[ 'http://user:Real 99\t@h/', `http://user:${M}@h/` ],
+		[ 'http://user:Real\n99@h/', `http://user:${M}@h/` ],
+		[ 'http://user:Real\u000099@h/', `http://user:${M}@h/` ],
+		[ 'x\nhttp://us\ner:Real\n99@h/\ny', `x\nhttp://us\ner:${M}@h/\ny` ],
+		[ 'http://us\u0000er:Real99@h/', `http://us\u0000er:${M}@h/` ],
+		[ 'http://us er"x:Real99@h/', `http://us er"x:${M}@h/` ],
+		[ 'http://a@b.org:Real99@h/', `http://a@b.org:${M}@h/` ],
+		[ 'http://user:Re@al:99@h/', `http://user:${M}@h/` ],
+		[ 'http://user:aB3/Real99==@h:8000/', `http://user:${M}@h:8000/` ],
+		[ 'http://user:99/a@h/', 'http://user:99/a@h/' ],
+		[ 'http://a:Real99@h/ and http://b:Real98@i/', `http://a:${M}@h/ and http://b:${M}@i/` ],
+		[ 'postgresql://kea:Real99@[2001:db8::1]:5432/kea', `postgresql://kea:${M}@[2001:db8::1]:5432/kea` ],
+		[ '://:Real99@h', `://:${M}@h` ],
+		[ 'http://user:/Real99@h/', `http://user:${M}@h/` ],
+		[ 'http://user:9a/Real99@h/', `http://user:${M}@h/` ],
+		[ 'http://user:9@h/', `http://user:${M}@h/` ],
+		[ 'http://user:Real://b:99@h/', `http://user:${M}@h/` ],
+		[ 'http://user:Re al@Real99@h/', `http://user:${M}@h/` ],
+		[ 'http://user:Re\u0000al/99@h/', `http://user:${M}@h/` ],
+		[ 'http://[user:Real99@h/', `http://[user:${M}@h/` ],
+		[ 'http://[user]:Real99@h/', `http://[user]:${M}@h/` ],
+		[ 'http://DOMAIN\\user:Real99@h/', `http://DOMAIN\\user:${M}@h/` ],
+		[ 'http://user://Real99@h/', `http://user:${M}@h/` ],
+		[ 'http://[2001:db8::1]:8000/x@y', 'http://[2001:db8::1]:8000/x@y' ],
+		[ 'http://[fe80::1%eth0]:8000/x@y', 'http://[fe80::1%eth0]:8000/x@y' ],
+		[ 'http://h/a:b@c', 'http://h/a:b@c' ],
+		[ 'http://h/ b:c@d', 'http://h/ b:c@d' ]
+	])
+		equal(shown(row[0]), row[1], row[0]);
+
+	// Nothing of that: the comments stay as well.
+	for (let value in [ 'http://10.0.0.1:8000/', 'http://10.0.0.1:8000/boot?mail=a@b.org', 'http://[2001:db8::1]:8000/a@b', 'http://h/a:b@c',
+		'http://user@h/', 'http://h:80/ (ask admin@example.org)', 'a:b@c', 'see http://h' ]) {
+		let content = sprintf('{ "u": %J, "mail": "admin@example.org" } // by me@example.org\n', value);
+
+		equal(config.mask_secrets(content), { content, masked: 0, withheld: false }, value);
+	}
+
+	for (let escape in [ '\\n', '\\u000a', '\\u000A', '\\r', '\\u0000', '\\t', '\\u0020', '\\"', '\\u0022', '\\\\', '\\u005c', '\\/x', '\\u002fx', '\\u0040' ]) {
+		let content = `{ "u": "http:\\/\\/user:Real${escape}99\\u0040h/" }`;
+		let found = config.mask_secrets(content);
+
+		equal([ found.withheld, found.masked, jsonc.parse(found.content).config?.u ], [ false, 1, `http://user:${M}@h/` ], content);
+	}
+
+	// In a comment, and in a text that is not in order
+	for (let url in [ 'http://user:Real/99@h/', 'http:\\/\\/user:Real99@h', 'http:\\u002f/user:Real99@h', '\0 http://user:Real99@h' ])
+		equal(config.mask_secrets(`{ "a": 1 } // ${url}`).content, '{ "a": 1 } // [hidden]', url);
+
+	equal(config.mask_secrets('{ "a": \'http://user:Real"99@h/\' }').withheld, true);
+	equal(config.mask_known(ctx, 'bad URL http://user:Real/99@h/ and http://us@er:Real99@h', '{}'),
+		`bad URL http://user:${M}@h/ and http://us@er:${M}@h`);
+	equal(config.mask_known(ctx, 'http://user:Real 99"x@h/ is bad', '{ "u": "http://user:Real 99\\"x@h/" }'), `http://user:${M}@h/ is bad`);
+});
+
+test('of a secret that Kea quotes in part nothing is left', () => {
+	let of_kea = secret => sprintf('2026-01-01 00:00:00.000 ERROR [kea-dhcp-ddns.dctl/1.2] X not in base64 char set: %s (kea.conf:1:74)', secret);
+	let file = config.path(ctx, 'dhcp_ddns');
+	let before = fs.readfile(file);
+
+	// As written in the file, and as Kea says it: one byte for "\u00f6", the end at a NUL byte
+	for (let row in [ [ 'Real99+/ab\\nLMNOP', 'Real99+/ab\nLMNOP' ], [ 'Real99+/ab\\r\\nLMNOP', 'Real99+/ab\r\nLMNOP' ], [ 'Real99_\\u0000abc', 'Real99_' ],
+	                  [ 'Real99-\\u00f6', 'Real99-\xf6' ], [ 'Real99-\\\\u00f6', 'Real99-\\u00f6' ], [ 'Real99-\\u0131', 'Real99-\\u0131' ],
+	                  [ 'x\\u00F6Real99\\nabc', 'x\xf6Real99\nabc' ], [ 'Real99\\ntrue', 'Real99\ntrue' ], [ '---\\nReal99', '---\nReal99' ] ]) {
+		fs.writefile(file, `{ "DhcpDdns": { "tsig-keys": [ { "name": "a", "secret": "${row[0]}" } ] } }`);
+
+		let lines = join('\n', config.error_lines(of_kea(row[1])));
+		let told = config.mask_known(ctx, lines);
+
+		equal([ row[0], match(told, /Real|---|\xf6/), index(told, M) > 0 ], [ row[0], null, true ], lines);
+	}
+
+	fs.writefile(file, '{ "DhcpDdns": { "a": "http://user:Real99\\u00f6\\n1@h/" } }');
+	equal(config.mask_known(ctx, 'bad: http://user:Real99\xf6'), `bad: http://user:${M}`);
+
+	if (before != null)
+		fs.writefile(file, before);
+	else
+		fs.unlink(file);
+});
+
+test('of two secrets the longer one goes whole', () => {
+	for (let content in [ '{ "a-secret": "Real", "b-secret": "Real99" }', '{ "b-secret": "Real99", "a-secret": "Real" }' ])
+		equal(config.mask_known(ctx, 'got Real99 and Real', content), `got ${M} and ${M}`);
+});
+
+test('a password in a URL is found in a comment and in what Kea says, too', () => {
+	let own = text => config.mask_known(ctx, text, '{}');
+
+	equal(config.mask_secrets('{ "a": 1 } // http://us\0er:Real99@h').content, '{ "a": 1 } // [hidden]');
+	equal(own('http://us\0er:Real99@h'), `http://us er:${M}@h`);
+	equal(own('a\0b'), 'a b');
+
+	for (let text in [ 'http://[2001:db8::1]:8000/a@b', 'http://h:8000/boot?mail=a@b.org' ]) {
+		equal(own(text), text);
+		equal(config.mask_secrets(`{ "a": 1 } // ${text}`).content, `{ "a": 1 } // ${text}`);
+	}
+
+	for (let row in [ [ 'http://:Real99@h', `http://:${M}@h` ], [ 'http://user:123456@h', `http://user:${M}@h` ],
+		[ 'http://user:9a/Real99@h', `http://user:${M}@h` ], [ 'http://user:Real:99@h', `http://user:${M}@h` ] ]) {
+		equal(own(row[0]), row[1]);
+		equal(config.mask_secrets(`{ "a": 1 } // ${row[0]}`).content, '{ "a": 1 } // [hidden]', row[0]);
+	}
+
+	equal(config.mask_secrets('{ "a": 1 } // http://h:x\\u0020me@h').masked, 0);
+});
+
+test('a name that ends in file without a hyphen is no path', () => {
+	for (let name in [ 'passwordfile', 'secret_file' ])
+		equal(config.mask_secrets(`{ "${name}": "Real99" }`).content, `{ "${name}": "${M}" }`);
+
+	equal(config.mask_secrets('{ "Password-File": "/etc/kea/pw" }').masked, 0);
+});
+
+test('what is in order is told by what Kea reads', () => {
+	let d = '<?include "/none/a.json"?>';
+
+	equal(config.mask_secrets('@ http://user:Real99@h').withheld, true);
+	equal(config.mask_secrets('{ "a": 1 "u": "http://me@h/" }').withheld, false);
+	equal(config.mask_secrets('{ <?include "/none/a\\"?> ", "password": "Real99" }').withheld, true);
+	equal(config.mask_known(ctx, 'bad [1] here', `"password": ${d} ]x`), 'bad [1] here');
+
+	for (let text in [ `"password": "Real99", <?include "/none/a\\"?>`, `"password": "Real99", "keys": ${d}`,
+		`"password": "Real99", ${d}, "secret": ${d}`, `{ "password": ${d} ${d} "Real99" }` ]) {
+		let reply = config.mask_secrets(text);
+
+		equal(reply.content, replace(text, 'Real99', M));
+		equal(reply.withheld, false, text);
+	}
+});
+
+test('of two URLs in a string both count', () => {
+	ok(config.forbidden(ctx, 'dhcp4', `{ "u": "http://a:new@h/ http://b:${M}@i/" }`) != null);
+	equal(config.mask_known(ctx, 'got Real98 and Real99', '{ "u": "http://a:Real99@h/ http://b:Real98@i/" }'), `got ${M} and ${M}`);
+	// A NUL byte in a secret of a text that is not in order
+	equal(config.mask_known(ctx, 'got Real\0' + '99', '{ "secret": \'Real\0' + '99\' }'), `got ${M}`);
+});
+
+test('a piece of a file is found behind another one, and at the start', () => {
+	let file = config.path(ctx, 'dhcp4');
+	let before = fs.readfile(file);
+	let piece = ctx.conf_dir + '/piece.json', whole = ctx.conf_dir + '/whole.json';
+	let d = `<?include "${piece}"?>`;
+	let seen = (torn, text, context) => {
+		fs.writefile(piece, torn);
+		fs.writefile(file, text);
+
+		return config.read_masked(context ?? ctx, 'dhcp4');
+	};
+	let shows = reply => index(sprintf('%J', reply), 'Real99') >= 0;
+
+	fs.writefile(whole, '1,');
+
+	for (let first in [ '/none', whole ])
+		ok(!shows(seen('], "password": [', `{ "a": [ <?include "${first}"?> ${d} "Real99" ] }`)), first);
+
+	ok(!shows(seen('{ "Dhcp4": { "password": [', `${d} "Real99" ] } }`)));
+
+	// What Kea quotes of it
+	let echo = config.context({ ...ctx, validator: (name, file) => ({ valid: false, output: `${file}:1.2: bad Real99` }) });
+
+	ok(!shows(seen('{ "Dhcp4": { "passw', `${d}ord": "Real99" } }`, echo)));
+
+	// NUL ends no name here: a list of pairs would, and an object of them did.
+	let long = `[ 1 ]${join('', map(split(sprintf('%5000s', ''), ''), () => ' '))}\0], "password": [`;
+
+	ok(!shows(seen(long, `{ "a": [ ${d} "Real99" ] }`)));
+	fs.unlink(piece);
+	fs.unlink(whole);
+
+	if (before != null)
+		fs.writefile(file, before);
+	else
+		fs.unlink(file);
 });
 
 test('a large file with many secrets is masked in a moment', () => {
