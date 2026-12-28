@@ -708,6 +708,10 @@ function createView(familyName) {
 		},
 
 		save: function(apply) {
+			return backend.saveOnce(this, apply, this.saveNow.bind(this, apply));
+		},
+
+		saveNow: function(apply) {
 			var config;
 
 			if (this.parseError)

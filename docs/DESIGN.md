@@ -366,6 +366,10 @@ beside that, "Unsaved Changes: Kea", with the same three buttons:
   file that was saved goes to the backups. All that was shown is taken back, or
   nothing: when something else waits by now, or Kea does not take one of the
   texts any more, nothing is done.
+- What a user takes back on a node of a pair is no edit of that moment. It has
+  the time of the change it takes back, so that whatever the partner changed
+  since goes on counting. The backend leaves a note for the service of the pair
+  in `/var/run/luci-app-kea/taken-back`.
 - When the file had been changed before, by hand or before an update, and
   nobody had applied that, the text of before is not the one Kea runs with.
   That shows in the time of the file, unless the application had Kea read that
@@ -374,6 +378,11 @@ beside that, "Unsaved Changes: Kea", with the same three buttons:
   The message after a save says that it has to be started, and so does
   **Save & Apply**.
 - A user who may only read sees that something waits, and not what.
+
+A reload is for all daemons, whichever page asks for it. When the saved file of
+one of them has a setting Kea does not start with, the user is asked before,
+also when the page is about another daemon. Afterwards the page looks at every
+daemon that ran before.
 
 LuCI waits 20 seconds for an answer, and a router can take longer to check a
 large file. The page says so then, instead of nothing: the file may have been
@@ -1067,7 +1076,20 @@ and `0.13.0` showed what that split did not cover; since `0.14.0`:
 - When a file with a secret is not in order, because a quote is missing for
   example, nobody can tell where its values begin and end. A reader sees
   nothing of it but the place of the error. Kea does not run with such a
-  file, and only who may change it can put it right.
+  file, and only who may change it can put it right. What Kea takes beyond
+  JSON is no error: an include directive, several commas in a row, a number
+  like `.5`. A file with lists more than 30 deep is withheld as well, since
+  the JSON reader of ucode ends there.
+- The same goes for what Kea says when it refuses a file: it may quote a
+  secret of the file, or of another one that the file includes. The secrets of
+  all files directly in `/etc/kea` are known and replaced. When a file
+  includes one from elsewhere, or one of them is not in order, a reader gets
+  the place of the error only.
+- A search with a regular expression ends at a NUL byte, and Kea takes
+  `\u0000` in a string. So both count as a blank in these searches.
+- What a value says in plain words is shown, as in the member `comment` or a
+  description in `user-context`: that is data of the server, and nothing marks
+  a password in it.
 - The pages that edit a file ask for it with the write-level `getConfigRaw`
   first and fall back to the other one. A text with a masked secret or a
   hidden comment is not saved, so what a reader saw and passed on cannot

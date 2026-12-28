@@ -185,7 +185,7 @@ function replyKey(call) {
  * not reach the target.
  *
  * state.lost may name methods that get no answer, as from a router that needs
- * longer than LuCI waits.
+ * longer than LuCI waits, and state.denied those the user may not call.
  */
 async function interceptServiceCalls(page, state) {
 	await page.route(/\/ubus\/?(\?.*)?$/, async (route) => {
@@ -203,6 +203,12 @@ async function interceptServiceCalls(page, state) {
 
 		if (calls.some((call) => (state.lost || []).includes(keaMethod(call))))
 			return route.abort();
+
+		if (calls.some((call) => (state.denied || []).includes(keaMethod(call))))
+			return route.fulfill({
+				contentType: "application/json",
+				body: reply(calls.map((call) => ({ jsonrpc: "2.0", id: call.id, error: { code: -32002, message: "Access denied" } })))
+			});
 
 		if (calls.some((call) => SERVICE_ACTIONS.includes(keaMethod(call)))) {
 			calls.forEach((call) => state.blocked.push(keaMethod(call)));

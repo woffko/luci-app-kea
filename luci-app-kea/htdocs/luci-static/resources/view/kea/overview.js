@@ -201,17 +201,11 @@ return view.extend({
 			E("p", _("No validation results are available.")));
 	},
 
-	render: function(data) {
-		var self = this;
-		var status = data[0] || {};
-		var binaries = status.binaries || {};
-		var hooks = status.hooks || {};
-		var configs = status.configs || {};
-		var daemons = data[1] || {};
+	/* What the running DHCP daemons say about themselves. */
+	renderState: function(status, daemons) {
 		var daemonRows = [];
 		var deaf = [];
 
-		/* What the running DHCP daemons say about themselves. */
 		[ "dhcp4", "dhcp6" ].forEach(function(name) {
 			var described;
 
@@ -236,8 +230,39 @@ return view.extend({
 			]);
 		});
 
+		this.stateNode.replaceChildren(E("div", {}, [
+			deaf.length ? E("div", { "class": "alert-message danger kea-not-listening" }, [
+				E("p", {}, E("strong", {}, _("Kea is running, but does not serve everywhere it was told to. Clients on the interfaces named here get no answer."))),
+				E("div", {}, deaf.map(function(line) {
+					return E("p", { "style": "margin: .25rem 0 .25rem 1rem" }, [ line ]);
+				})),
+				E("p", {}, _("Restart Kea on the Services page to make it try again now; a reload does not. Where the reason is another DHCP server on the interface, switch off its DHCP there first: the Services page shows what dnsmasq and odhcpd serve. To make Kea wait for its interface at every boot, set Socket Retries on the Global settings tab of the DHCPv4 and DHCPv6 pages. An interface that has no address is reported like this as well, for example when Kea is told to listen on all interfaces; take it out of the list."))
+			]) : "",
+
+			renderObjectTable(_("Runtime"), [
+				[ _("Kea version"), status.version || _("unknown") ],
+				[ _("Init script installed"), boolLabel(status.init_installed) ],
+				[ _("Init autostart enabled"), boolLabel(status.init_enabled) ]
+			].concat(daemonRows))
+		]));
+	},
+
+	render: function(data) {
+		var self = this;
+		var status = data[0] || {};
+		var binaries = status.binaries || {};
+		var hooks = status.hooks || {};
+		var configs = status.configs || {};
 		this.pairNode = E("div", { "class": "kea-overview-pair" });
 		pairbox.mount(this.pairNode, true);
+		this.stateNode = E("div", { "class": "kea-overview-state" });
+		this.renderState(status, data[1] || {});
+		/* The dialog at the top of the page may have started or stopped a daemon. */
+		document.addEventListener("kea-applied", function() {
+			backend.getDaemonState().then(function(daemons) {
+				self.renderState(status, daemons);
+			});
+		});
 		this.logNode = E("div", {}, loading());
 		this.validationNode = E("div", {}, loading());
 		this.leaseNode = E("div", { "class": "kea-overview-leases" });
@@ -257,19 +282,7 @@ return view.extend({
 			this.pairNode,
 			backend.setupNote(status) || "",
 
-			deaf.length ? E("div", { "class": "alert-message danger kea-not-listening" }, [
-				E("p", {}, E("strong", {}, _("Kea is running, but does not serve everywhere it was told to. Clients on the interfaces named here get no answer."))),
-				E("div", {}, deaf.map(function(line) {
-					return E("p", { "style": "margin: .25rem 0 .25rem 1rem" }, [ line ]);
-				})),
-				E("p", {}, _("Restart Kea on the Services page to make it try again now; a reload does not. Where the reason is another DHCP server on the interface, switch off its DHCP there first: the Services page shows what dnsmasq and odhcpd serve. To make Kea wait for its interface at every boot, set Socket Retries on the Global settings tab of the DHCPv4 and DHCPv6 pages. An interface that has no address is reported like this as well, for example when Kea is told to listen on all interfaces; take it out of the list."))
-			]) : "",
-
-			renderObjectTable(_("Runtime"), [
-				[ _("Kea version"), status.version || _("unknown") ],
-				[ _("Init script installed"), boolLabel(status.init_installed) ],
-				[ _("Init autostart enabled"), boolLabel(status.init_enabled) ]
-			].concat(daemonRows)),
+			this.stateNode,
 
 			E("div", { "class": "cbi-section" }, [
 				E("h3", _("Leases")),

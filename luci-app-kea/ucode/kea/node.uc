@@ -373,7 +373,8 @@ function daemon_status(ctx, name) {
 	return found;
 }
 
-function switches(ctx) {
+// Which of the daemons a pair has in common are switched on
+export function switches(ctx) {
 	let listed = service.services(ctx);
 	let found = {};
 
@@ -381,7 +382,7 @@ function switches(ctx) {
 		found[name] = listed[name]?.enabled == true;
 
 	return found;
-}
+};
 
 function hostname() {
 	return trim(fs.readfile('/proc/sys/kernel/hostname') ?? '') || 'openwrt';
@@ -471,6 +472,8 @@ export function env(ctx) {
 
 			return { at: note.at, ago: service.uptime() - note.at, sig: note.files[name] };
 		},
+		// What a user took back a moment ago: { from, to }
+		taken_back: name => service.taken_back(ctx, name),
 		// What tells one configuration Kea runs with from another
 		hash: name => text(runtime.control(ctx, name, 'config-hash-get')?.arguments?.hash),
 		push: limit => push_now(ctx, limit),

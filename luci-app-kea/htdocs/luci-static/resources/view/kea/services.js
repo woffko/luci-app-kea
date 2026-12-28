@@ -289,7 +289,7 @@ return view.extend({
 			return changes.refresh().then(function(waiting) {
 				/* While Kea is stopped nothing waits: its next start goes by the switches. */
 				if (!silent)
-					ui.addNotification(null, E("p", waiting.length ?
+					ui.addNotification(null, E("p", !waiting || waiting.length ?
 						_("Kea service settings saved, not applied yet. Apply them with Save & Apply, or with Unsaved Changes at the top of the page.") :
 						_("Kea service settings saved. Start Kea manually when ready.")), "info");
 
@@ -301,10 +301,14 @@ return view.extend({
 	},
 
 	handleSave: function() {
-		return this.savePendingServices(false);
+		return backend.saveOnce(this, false, this.savePendingServices.bind(this, false));
 	},
 
 	handleSaveApply: function() {
+		return backend.saveOnce(this, true, this.saveAndApply.bind(this));
+	},
+
+	saveAndApply: function() {
 		var self = this;
 		var wasRunning = hasAnyRunningService(this.services || {});
 
@@ -532,6 +536,8 @@ return view.extend({
 		this.pendingServices = {};
 		this.pairNode = E("div", {});
 		pairbox.mount(this.pairNode);
+		/* The dialog at the top of the page may have started or stopped a daemon. */
+		document.addEventListener("kea-applied", this.refresh.bind(this));
 
 		return E("div", {}, [
 			E("h2", _("Kea Services")),

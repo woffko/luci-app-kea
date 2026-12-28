@@ -12,11 +12,22 @@
 var callWaiting = rpc.declare({
 	object: "luci.kea",
 	method: "getWaiting",
-	expect: { waiting: [] }
+	expect: { waiting: [] },
+	reject: true
 });
 
+/* The error of a call that this user may not do; LuCI has the code only in the text. */
+function isDenied(err) {
+	return /-32002/.test((err && err.message) || err);
+}
+
 return baseclass.extend({
-	/* Ask what waits, and show it. Resolves to the list. */
+	isDenied: isDenied,
+
+	/*
+	 * Ask what waits, and show it. Resolves to the list, or to null when no
+	 * answer came: what was shown before stays then.
+	 */
 	refresh: function() {
 		var self = this;
 
@@ -24,8 +35,11 @@ return baseclass.extend({
 		if (!L.env.sessionid)
 			return Promise.resolve([]);
 
-		return L.resolveDefault(callWaiting(), []).then(function(waiting) {
-			waiting = Array.isArray(waiting) ? waiting : [];
+		return callWaiting().catch(function(err) {
+			return isDenied(err) ? [] : null;
+		}).then(function(waiting) {
+			if (!waiting)
+				return null;
 
 			if (waiting.length)
 				ui.showIndicator("kea-changes", _("Unsaved Changes") + ": Kea", function() {

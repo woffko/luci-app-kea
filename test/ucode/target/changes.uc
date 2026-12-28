@@ -245,6 +245,38 @@ test('what was in the file before goes back also when it could not be saved on a
 	changes.applied(ctx);
 });
 
+test('what is taken back is noted for the service of a pair, which must not count it as an edit of now', () => {
+	changes.forget(ctx);
+	fs.writefile(file, text(1));
+	start('dhcp4');
+	stop('dhcp6');
+	write_switches({ dhcp4: true, dhcp6: false });
+	save(2);
+
+	let from = config.revision(file);
+
+	changes.set_service(ctx, 'dhcp6', true);
+	equal(service.taken_back(ctx, 'dhcp4'), null);
+	equal(changes.revert(ctx, seen()), { result: true });
+
+	let note = service.taken_back(ctx, 'dhcp4');
+
+	equal(note.from, from);
+	equal(split(note.to, ':')[3], split(config.revision(file), ':')[3], 'the same contents');
+	note = service.taken_back(ctx, 'services');
+	equal([ note.from.dhcp6, note.to.dhcp6 ], [ true, false ]);
+	equal(keys(note.from), keys(note.to));
+	equal(mode(root + '/var/run/luci-app-kea/taken-back'), 0o600);
+
+	// The next one is an edit again.
+	changes.set_service(ctx, 'dhcp6', true);
+	equal([ service.taken_back(ctx, 'services'), service.taken_back(ctx, 'dhcp4')?.from ], [ null, from ]);
+	changes.set_service(ctx, 'dhcp6', false);
+	changes.forget(ctx);
+	equal(fs.stat(root + '/var/run/luci-app-kea/taken-back'), null);
+	stop('dhcp4');
+});
+
 test('a daemon that is switched on or off waits for the next reload', () => {
 	equal(changes.set_service(ctx, 'dhcp6', true), { result: true });
 	equal(waits(), [ 'dhcp6:on' ]);

@@ -20,6 +20,7 @@ import * as fs from 'fs';
 import * as config from 'luci.kea.config';
 import * as jsonc from 'luci.kea.jsonc';
 import * as node from 'luci.kea.node';
+import * as pair from 'luci.kea.pair';
 import * as pairing from 'luci.kea.pairing';
 import * as runtime from 'luci.kea.runtime';
 import * as service from 'luci.kea.service';
@@ -200,6 +201,8 @@ export function set_service(ctx, name, enabled) {
 	let note = switched(ctx);
 	let reply = service.set_service(ctx, name, enabled);
 
+	service.forget_taken_back(ctx, pair.SERVICES);
+
 	if (reply.result && was != null && was != enabled) {
 		note[name] ??= was;
 		write_note(ctx, SWITCHES, note);
@@ -248,6 +251,7 @@ export function applied(ctx) {
 // The same when the package is removed: the notes hold the secrets of the files.
 export function forget(ctx) {
 	applied(ctx);
+	service.forget_taken_back(ctx);
 	fs.rmdir(notes_dir(ctx));
 };
 
@@ -282,14 +286,35 @@ export function revert(ctx, seen) {
 				return { result: false, error: 'validation failed', validation: checked.output };
 		}
 
-		for (let item in found) {
-			let reply = item.kind == 'file' ? config.save(ctx, item.name, item.was, item.revision, null, true) :
-				service.set_service(ctx, item.name, item.kind == 'off');
+		for (let item in files) {
+			let reply = config.save(ctx, item.name, item.was, item.revision,
+				(backup, written) => service.note_taken_back(ctx, item.name, item.revision, written), true);
 
 			if (!reply.result)
 				return { ...reply, taken };
 
 			push(taken, item.name);
+		}
+
+		let switches = {};
+
+		for (let item in found)
+			if (item.kind != 'file')
+				switches[item.name] = item.kind == 'off';
+
+		if (length(switches)) {
+			let from = node.switches(ctx);
+			let to = {};
+
+			for (let name, enabled in from)
+				to[name] = switches[name] ?? enabled;
+
+			service.note_taken_back(ctx, pair.SERVICES, from, to);
+
+			let reply = service.set_services(ctx, switches);
+
+			if (!reply.result)
+				return { ...reply, taken };
 		}
 
 		applied(ctx);

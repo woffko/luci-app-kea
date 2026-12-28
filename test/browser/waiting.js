@@ -105,6 +105,14 @@ main(async (page) => {
 		assert.deepEqual(await waiting(), [ "dhcp4:file" ]);
 		ok("a click shows what changed");
 
+		/* A page of LuCI that has nothing to be changed: to it, nobody may change anything. */
+		await page.goto(BASE_URL + "/cgi-bin/luci/admin/status/logs/syslog", { waitUntil: "domcontentloaded" });
+		await note.waitFor();
+		await openNote();
+		assert.deepEqual(await page.locator(".modal button").allInnerTexts(), [ "Close", "Save & Apply", "Revert" ]);
+		await page.locator(".modal button", { hasText: /^Close$/ }).click();
+		ok("with the same buttons on a page that only shows something");
+
 		for (const [ route, heading ] of [ [ "dhcp4", "Kea DHCPv4" ], [ "configuration", "Kea Configuration" ] ]) {
 			await openPage(page, route, heading);
 
@@ -147,6 +155,15 @@ main(async (page) => {
 		assert.equal(await note.count(), 0);
 		ok("and takes it back");
 
+		await openPage(page, "dhcp4", "Kea DHCPv4");
+		await page.locator("#view .cbi-tabmenu a", { hasText: "Global settings" }).first().click();
+		await fieldInput(page, "Valid Lifetime").fill("4500");
+		await footerButton(page, "Save & Apply").dblclick();
+		await expectNotification(page, "configuration saved and applied");
+		assert.equal(await page.locator(".alert-message", { hasText: "nothing was saved" }).count(), 0);
+		assert.equal(JSON.parse(await readRawConfig(page, "dhcp4")).Dhcp4["valid-lifetime"], 4500);
+		ok("a double click on Save & Apply saves and applies once");
+
 		/* ---- the switches of the daemons ---- */
 
 		await openPage(page, "services", "Kea Services");
@@ -162,6 +179,19 @@ main(async (page) => {
 		await until("kea-dhcp-ddns runs", () => running("dhcp_ddns"));
 		assert.deepEqual(await waiting(), []);
 		ok("Save & Apply on the Services page starts a daemon that was switched on before");
+
+		const row = page.locator("#view tr", { has: page.locator("small", { hasText: /^kea-dhcp-ddns$/ }) });
+
+		await row.locator("input[type=checkbox]").uncheck();
+		await footerButton(page, "Save").click();
+		await expectNotification(page, "Kea service settings saved, not applied yet");
+		await openNote();
+		assert.match(await page.locator(".modal .kea-waiting").textContent(), /is switched off and still runs/);
+		await page.locator(".modal button", { hasText: /^Save & Apply$/ }).click();
+		await expectNotification(page, "configuration saved and applied");
+		await row.locator("span", { hasText: /^Stopped$/ }).waitFor();
+		assert.equal(await running("dhcp_ddns"), false);
+		ok("the dialog stops one that was switched off, and the page shows it");
 	}
 	finally {
 		await call(page, "setInitAction", { action: "stop", anyway: true });

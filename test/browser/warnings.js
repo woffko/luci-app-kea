@@ -387,14 +387,77 @@ main(async (page) => {
 		ok("the dialog says when Kea runs with a still older file, and offers no way back to what it does not have");
 
 		/* A user who may only read: the call for the texts is refused. */
-		state.lost = [ "getWaitingRaw" ];
+		state.denied = [ "getWaitingRaw" ];
 		await page.locator('#indicators [data-indicator="kea-changes"]').click();
 		await page.locator(".modal .kea-waiting").waitFor();
 		await waitForModal(page);
 		assert.deepEqual(await page.locator(".modal button").allInnerTexts(), [ "Close" ]);
 		await page.locator(".modal button", { hasText: /^Close$/ }).click();
+		state.denied = [];
 		ok("a user who may only read gets no buttons there");
+
+		/* ---- the router is away for a moment ---- */
+
+		state.lost = [ "getWaiting", "getWaitingRaw" ];
+		await footerButton(page, "Save & Apply").click();
+		await expectNotification(page, "The router gave no answer in time");
+		await page.locator('#indicators [data-indicator="kea-changes"]').click();
+		await expectNotification(page, "The router gave no answer in time");
+		assert.equal(await page.locator('#indicators [data-indicator="kea-changes"]').count(), 1);
+		state.lost = [];
+		ok("without an answer nobody is told that nothing waits, and the note stays");
+
+		/* ---- a daemon that was switched off on a node of a pair ---- */
+
+		const mine = { me: "0123456789abcdef", problems: [ { node: "0123456789abcdef", item: "services", code: "not-applied", level: "wait" } ] };
+
+		state.running = true;
+		state.blocked = [];
+		state.actions = { setInitAction: { result: true } };
+		state.replies = {
+			getWaiting: { waiting: [ { name: "dhcp6", kind: "off" } ] },
+			getWaitingRaw: { waiting: [ { name: "dhcp6", kind: "off" } ] },
+			getPair: mine,
+			getPairDetails: mine
+		};
+		await openPage(page, "services", "Kea Services");
+		await footerButton(page, "Save & Apply").click();
+		await expectNotification(page, "Kea: configuration saved and applied.");
+		assert.deepEqual(state.blocked, [ "setInitAction" ]);
+		assert.equal(await page.locator(".alert-message", { hasText: "services:" }).count(), 0);
+		ok("a daemon that was switched off on a node of a pair is applied, and no daemon is called services");
+
+		/* ---- a reload is for all daemons ---- */
+
+		const doomed = { name: "dhcp6", kind: "file", path: "/etc/kea/kea-dhcp6.conf", was: "{ }", now: "{ 1 }", revision: "1", unsure: false,
+			warnings: [ { code: "lease-path", effect: "no-start", detail: "/tmp/other.leases" } ] };
+
+		state.replies = { getWaiting: { waiting: [ item, doomed ] }, getWaitingRaw: { waiting: [ { ...doomed, name: "dhcp4", warnings: [] }, doomed ] } };
+
+		for (const press of [
+			async () => {
+				await openPage(page, "dhcp4", "Kea DHCPv4");
+				await footerButton(page, "Save & Apply").click();
+			},
+			async () => {
+				await openPage(page, "services", "Kea Services");
+				await page.locator("#view button", { hasText: /^Restart$/ }).first().click();
+			}
+		]) {
+			state.blocked = [];
+			await press();
+			await waitForModal(page);
+			assert.match(await page.locator(".modal").textContent(), /kea-dhcp6 is running, and it is expected to stop/);
+			assert.doesNotMatch(await page.locator(".modal").textContent(), /kea-dhcp4 is running/);
+			await page.locator(".modal button", { hasText: /^Cancel$/ }).click();
+			await page.locator(".modal").waitFor({ state: "hidden" });
+			assert.deepEqual(state.blocked, []);
+		}
+
+		ok("before a reload or a restart stops another daemon the user is asked, too");
 		state.replies = {};
+		state.actions = {};
+		state.running = false;
 
 		/* ---- a router that takes longer than LuCI waits ---- */
 
@@ -430,6 +493,7 @@ main(async (page) => {
 		state.running = false;
 		state.replies = {};
 		state.lost = [];
+		state.denied = [];
 
 		if (await readRawConfig(page, "dhcp4") !== original)
 			await writeRawConfig(page, "dhcp4", original);

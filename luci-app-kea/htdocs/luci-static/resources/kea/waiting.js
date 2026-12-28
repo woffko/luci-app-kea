@@ -31,10 +31,10 @@ function describe(item) {
 
 return baseclass.extend({
 	open: function() {
-		var may = L.hasViewPermission() !== false;
-
 		return backend.getWaiting().then(function(found) {
 			var items = found.items;
+			/* Only who may change the files gets their texts, on whatever page this is. */
+			var may = found.full;
 			var sure = !items.some(function(item) {
 				return item.unsure;
 			});
@@ -45,14 +45,14 @@ return baseclass.extend({
 				}, [ label ]);
 			};
 
+			if (found.error)
+				return backend.notify(found.error, "danger");
+
 			if (!items.length) {
 				ui.hideModal();
 
 				return changes.refresh();
 			}
-
-			/* Only who may change the files gets their texts. */
-			may = may && found.full;
 
 			ui.showModal(_("Kea") + " / " + _("Unsaved Changes"), [
 				E("p", {}, _("Saved, but not in force: Kea still runs with what it had before. It takes these changes when they are applied, and at the latest when the router starts again.")),

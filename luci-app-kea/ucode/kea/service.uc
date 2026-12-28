@@ -132,29 +132,37 @@ export function daemon_states(ctx) {
 // when it has timed out, with every other call to rpcd waiting behind it.
 // What the pages need from such an object, they ask for themselves.
 
-export function set_service(ctx, name, enabled) {
-	if (!config.CONFIGS[name])
-		return { result: false, error: 'invalid service name' };
-
+// Switch several daemons on or off at once: { NAME: whether it is on }
+export function set_services(ctx, states) {
 	let uci = cursor(ctx.uci_dir, ctx.uci_savedir);
-	let section = null;
 
-	uci.foreach('kea', 'service', s => {
-		if ((text(s.name) || s['.name']) == name)
-			section = s['.name'];
-	});
+	for (let name, enabled in states) {
+		if (!config.CONFIGS[name])
+			return { result: false, error: 'invalid service name' };
 
-	if (section == null) {
-		section = name;
-		uci.set('kea', section, 'service');
+		let section = null;
+
+		uci.foreach('kea', 'service', s => {
+			if ((text(s.name) || s['.name']) == name)
+				section = s['.name'];
+		});
+
+		if (section == null) {
+			section = name;
+			uci.set('kea', section, 'service');
+		}
+
+		uci.set('kea', section, 'disabled', enabled ? '0' : '1');
 	}
-
-	uci.set('kea', section, 'disabled', enabled ? '0' : '1');
 
 	if (!uci.commit('kea'))
 		return { result: false, error: 'failed to commit UCI config' };
 
 	return { result: true };
+};
+
+export function set_service(ctx, name, enabled) {
+	return set_services(ctx, { [name]: enabled });
 };
 
 // 24 random bytes as 48 hex digits, or null. There is deliberately no
@@ -280,6 +288,59 @@ export function asked(ctx) {
 	}
 
 	return type(note) == 'object' && type(note.files) == 'object' ? note : null;
+};
+
+// Leave a note of what a user takes back that was never in force: the file, or the
+// switches, as they were with the change ("from") and as they are without it ("to").
+// The service for the pair needs it: that is no edit of now, which would undo what
+// the partner changed meanwhile.
+function back_file(ctx) {
+	return fs.dirname(ctx.lock_file) + '/taken-back';
+}
+
+function read_back(ctx) {
+	let notes = null;
+
+	try {
+		notes = json(fs.readfile(back_file(ctx)) ?? '');
+	}
+	catch (e) {
+	}
+
+	return type(notes) == 'object' ? notes : {};
+}
+
+export function note_taken_back(ctx, name, from, to) {
+	let file = back_file(ctx);
+	let notes = read_back(ctx);
+
+	notes[name] = { at: uptime(), from, to };
+	config.mkdir_p(fs.dirname(file), 0o700);
+
+	if (config.write_private(file + '.new', sprintf('%J\n', notes)) && fs.rename(file + '.new', file))
+		return true;
+
+	fs.unlink(file + '.new');
+
+	return false;
+};
+
+export function forget_taken_back(ctx, name) {
+	let notes = name ? read_back(ctx) : {};
+
+	delete notes[name];
+
+	if (!length(notes))
+		fs.unlink(back_file(ctx));
+	else
+		config.write_private(back_file(ctx), sprintf('%J\n', notes));
+};
+
+// That note as { from, to }, or null. The service looks every few seconds.
+export function taken_back(ctx, name) {
+	let note = read_back(ctx)[name];
+
+	return type(note) == 'object' && uptime() - +note.at < 600 ? note : null;
 };
 
 // With "cluster_firewall" in the answer, ha-cluster was called as well,

@@ -194,6 +194,7 @@ function make(id, name) {
 		asked_at: () => node.asked?.at ?? 0,
 		asked: item => node.asked && item == 'dhcp4' ?
 			{ at: node.asked.at, sig: node.asked.sig, ago: now - node.asked.at } : null,
+		taken_back: item => node.back?.[item],
 		push: () => { node.pushes++; return node.link; },
 		transport: () => 'ok',
 		service_running: () => true
@@ -4894,6 +4895,162 @@ test('a node that goes back to its file does not take that for a new change', ()
 	rounds(one, two, 4);
 	equal([ lease_of(one), one.up, lease_of(two), codes(verdict(two)) ], [ 189, true, 200, [ 'one:dhcp4:does-not-run:bad' ] ]);
 	equal([ verdict(one).lost, verdict(two).lost ], [ [], [] ]);
+});
+
+// "Revert" on the pages, see changes.uc: the file is again what Kea runs with, and
+// it is noted that this is no edit of now
+function take_back(node, content) {
+	let from = config.revision(node.file);
+
+	fs.writefile(node.file + '.b', content);
+	node.back = { dhcp4: { from, to: config.revision(node.file + '.b') } };
+	fs.unlink(node.file + '.b');
+	edit(node, content);
+}
+
+test('a change that is taken back does not undo what the partner changed meanwhile', () => {
+	let both = nodes => [ lease_of(nodes[0]), lease_of(nodes[1]), verdict(nodes[0]).level ];
+	let waits = then => {
+		let nodes = joined(), one = nodes[0], two = nodes[1];
+
+		edit(one, kea_file(one, 200));
+		rounds(one, two, 2);
+		now += 90;
+		edit(two, kea_file(two, 300));
+		then(nodes, one, two);
+		rounds(one, two, 4);
+
+		return nodes;
+	};
+
+	// Kea on two starts high availability, so one does not take its file yet.
+	equal(both(waits((nodes, one, two) => {
+		apply(two);
+		two.starting = true;
+		rounds(one, two, 2);
+		take_back(one, kea_file(one, 100));
+		rounds(one, two, 1);
+		two.starting = false;
+	})), [ 300, 300, 'ok' ]);
+
+	// The change of two waits itself.
+	let nodes = waits((nodes, one, two) => {
+		rounds(one, two, 2);
+		take_back(one, kea_file(one, 100));
+	});
+
+	equal([ lease_of(nodes[1]), codes(verdict(nodes[1])) ], [ 300, [ 'two:dhcp4:not-applied:wait' ] ]);
+
+	// What two changed is still on its way when one takes its own back.
+	equal(both(waits((nodes, one, two) => {
+		apply(two);
+		step(two);
+		step(two);
+		take_back(one, kea_file(one, 100));
+		step(one);
+	})), [ 300, 300, 'ok' ]);
+
+	// The same contents as an edit that is meant are later than those of two.
+	equal(both(waits((nodes, one, two) => {
+		apply(two);
+		two.starting = true;
+		rounds(one, two, 2);
+		edit(one, kea_file(one, 100));
+		apply(one);
+		two.starting = false;
+	})), [ 100, 100, 'ok' ]);
+
+	// So is one that comes after a change that was taken back.
+	equal(both(waits((nodes, one, two) => {
+		take_back(one, kea_file(one, 100));
+		step(one);
+		edit(one, kea_file(one, 200));
+		step(one);
+		apply(two);
+		step(two);
+		now += 30;
+		edit(one, kea_file(one, 100));
+		apply(one);
+	})), [ 100, 100, 'ok' ]);
+
+	// With nothing on two, both have the former one.
+	nodes = joined();
+	edit(nodes[0], kea_file(nodes[0], 200));
+	rounds(nodes[0], nodes[1], 2);
+	take_back(nodes[0], kea_file(nodes[0], 100));
+	rounds(nodes[0], nodes[1], 3);
+	equal(both(nodes), [ 100, 100, 'ok' ]);
+	edit(nodes[1], kea_file(nodes[1], 300));
+	apply(nodes[1]);
+	rounds(nodes[0], nodes[1], 4);
+	equal(both(nodes), [ 300, 300, 'ok' ]);
+});
+
+test('a switch that is taken back does not undo what the partner switched meanwhile', () => {
+	for (let noted in [ true, false ]) {
+		let nodes = joined(), one = nodes[0], two = nodes[1];
+		let at = {};
+		let flip = (node, name) => {
+			node.services = { ...node.services, [name]: !node.services[name] };
+			at[node.name] = ++now;
+		};
+
+		one.installed = two.installed = [ 'dhcp6', 'ctrl_agent' ];
+
+		for (let node in nodes) {
+			let name = node.name;
+
+			at[name] = now;
+			node.env.services_time = () => at[name];
+		}
+
+		rounds(one, two, 2);
+		flip(one, 'dhcp6');
+		step(one);
+		now += 9;
+		flip(two, 'ctrl_agent');
+		apply(two);
+		step(two);
+		now += 9;
+
+		let from = one.services;
+
+		flip(one, 'dhcp6');
+
+		if (noted)
+			one.back = { services: { from, to: one.services } };
+
+		step(one);
+		rounds(one, two, 4);
+		equal([ one.services.ctrl_agent, two.services.ctrl_agent, one.services.dhcp6 ], [ noted, noted, false ]);
+	}
+});
+
+test('a file that is again what Kea was started with goes to the partner', () => {
+	let nodes = joined(), one = nodes[0], two = nodes[1];
+
+	// Applied, and changed once more before the service looked at Kea
+	edit(one, kea_file(one, 200));
+	apply(one);
+	edit(one, kea_file(one, 300));
+	rounds(one, two, 3);
+	equal(codes(verdict(one)), [ 'one:dhcp4:not-applied:wait' ]);
+	take_back(one, kea_file(one, 200));
+	rounds(one, two, 4);
+	equal([ lease_of(two), verdict(one).level ], [ 200, 'ok' ]);
+
+	// A process that is slow to start may have read the later one.
+	nodes = joined();
+	one = nodes[0];
+	two = nodes[1];
+	edit(one, kea_file(one, 200));
+	apply(one);
+	edit(one, kea_file(one, 300));
+	one.read();
+	rounds(one, two, 1);
+	take_back(one, kea_file(one, 200));
+	rounds(one, two, 4);
+	ok(jsonc.parse(one.seen).config.Dhcp4['valid-lifetime'] == lease_of(two) || length(codes(verdict(one))), 'what two has was in force on one');
 });
 
 // What the clock, Kea and the service say of a history with known times, in

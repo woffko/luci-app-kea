@@ -1013,7 +1013,9 @@ test('a reader sees no secret of a file, in order or not, in a comment or not', 
 		}
 
 		// What Kea reads is the same but for the secrets, on the same lines.
-		equal([ jsonc.parse(content).error, jsonc.parse(found.content).error ], [ null, null ], content);
+		if (!match(content, /,,/))
+			equal([ jsonc.parse(content).error, jsonc.parse(found.content).error ], [ null, null ], content);
+
 		equal(length(split(found.content, '\n')), length(split(content, '\n')), content);
 		equal(keys(jsonc.parse(found.content).config), keys(jsonc.parse(content).config), content);
 		ok(config.save(ctx, 'dhcp_ddns', found.content).result === false, 'nor is it written back');
@@ -1046,6 +1048,85 @@ test('a reader learns only where the error is in a file with a secret that is no
 	said = 'got Real99';
 	equal(config.read_masked(echo, 'dhcp_ddns').validation, 'the file has an error [hidden]');
 	fs.unlink(other);
+	fs.unlink(ddns);
+});
+
+test('a NUL byte or its escape hides nothing from the search for secrets', () => {
+	let ddns = config.path(ctx, 'dhcp_ddns');
+
+	for (let nul in [ '\\u0000', '\\\\u0000', '\0' ])
+		for (let content in [
+			`{ "a": "x${nul}", "password": "Real99" } // Real99 of before\n`,
+			`{ // x${nul}\n"password": "Real99" }`,
+			`{ "url": "${nul}http://admin:Real99@10.0.0.1/" }`
+		]) {
+			let found = config.mask_secrets(content);
+
+			equal(match(found.content, SECRET), null, content);
+			equal(found.withheld || found.masked > 0, true, content);
+
+			fs.writefile(ddns, content);
+			ok(index(config.mask_known(ctx, 'bad string Real99 here'), 'Real99') < 0, content);
+		}
+
+	fs.unlink(ddns);
+	equal(config.mask_secrets('{ "url": "http://u:pp@Real99@h/x", "b": "http://192.168.1.1:8067/boot?mail=x@y", "c": "x@y" }').content,
+		`{ "url": "http://u:${M}@h/x", "b": "http://192.168.1.1:8067/boot?mail=x@y", "c": "x@y" }`);
+});
+
+test('what Kea takes beyond JSON is no error, and its text is shown', () => {
+	let secret = '"password": "Real99"';
+
+	for (let content in [
+		`{ "a": .5, "b": -.5, "c": [ .1, 1.5 ], ${secret} }`,
+		`{ ${secret},, "b": 2,, }`,
+		`{ "l": [ 1,, 2,, ], ${secret}, }`,
+		`{ ${secret}, <?include "/etc/kea/subnets.json"?> }`,
+		`{ <?include "/etc/kea/a.json"?>, ${secret} }`,
+		`{ "a": 1, <? include\n"/etc/kea/a#b//c.json" ?>, ${secret} }`,
+		`{ "l": [ <?include "/etc/kea/a.json"?> ], "keys": <?include "/etc/kea/b.json"?>, ${secret} }`,
+		`${secret}, "b": 1`,
+		`{ ${secret} }, { ${secret} }`
+	]) {
+		let found = config.mask_secrets(content);
+
+		equal([ found.withheld, found.masked > 0, match(found.content, SECRET) ], [ false, true, null ], content);
+	}
+
+	// Kea ends the name of the file at the first quote.
+	for (let content in [
+		`{ <?include "/etc/kea/a\\"?>, ${secret} }`,
+		`{ <?include '/etc/kea/a.json'?>, ${secret} }`,
+		`{ <?include "/etc/kea/a.json", ${secret} }`,
+		`{ "a": 1 ? 2, ${secret} }`,
+		`{ "a" "b", ${secret} }`
+	])
+		equal(config.mask_secrets(content), { content: '', masked: 0, withheld: true }, content);
+});
+
+test('a reader gets what Kea says of a good file, whatever another one is like', () => {
+	let ddns = config.path(ctx, 'dhcp_ddns');
+	let valid = true;
+	let echo = config.context({ ...ctx, validator: (name, file) => ({ valid, output: `${file}:3.5: Real99 is said here` }) });
+
+	fs.writefile(ddns, '{ "secret": \'Real99\' }');
+	equal(config.read_masked(echo, 'dhcp_ddns').validation, `${ddns}:3.5: ${M} is said here`);
+	valid = false;
+	equal(config.read_masked(echo, 'dhcp_ddns').validation, 'error at 3.5 [hidden]');
+	equal(config.validate_all(echo).ctrl_agent.output, 'binary or config file is missing');
+
+	// The secrets of a file that is not among those of the application
+	for (let included in [ '/etc/kea/keys/tsig.json', 'tsig.json', ctx.conf_dir + '/tsig.txt' ]) {
+		fs.writefile(ddns, `{ "tsig-keys": <?include "${included}"?> }`);
+		equal(config.read_masked(echo, 'dhcp_ddns').validation, 'error at 3.5 [hidden]', included);
+	}
+
+	// A link to one is.
+	fs.writefile(root + '/elsewhere.json', '{ "secret": "Real99" }');
+	fs.symlink(root + '/elsewhere.json', ctx.conf_dir + '/tsig.json');
+	fs.writefile(ddns, `{ "tsig-keys": <?include "${ctx.conf_dir}/tsig.json"?> }`);
+	equal(config.read_masked(echo, 'dhcp_ddns').validation, `${ddns}:3.5: ${M} is said here`);
+	fs.unlink(ctx.conf_dir + '/tsig.json');
 	fs.unlink(ddns);
 });
 

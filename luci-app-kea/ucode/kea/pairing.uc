@@ -1129,6 +1129,12 @@ function has_read(env, memory, name, here, status) {
 
 	let for_another = started_for_another(env, memory, name, asked, status);
 
+	// The file is again as it was when Kea was started with it, after another change
+	// that was taken back. Whether the process got to read that one, Kea has to tell.
+	if (last?.started != null && for_another && contents(asked.sig) != '' && contents(asked.sig) == contents(here.sig) &&
+	    !given_another(env, memory, name, here))
+		return true;
+
 	if (read.after && !for_another) {
 		if (started_after_change(env, memory, name, started) || !given_another(env, memory, name, here))
 			return true;
@@ -2001,6 +2007,20 @@ function publish(env, memory, me, name, here, known, at) {
 	return made;
 }
 
+// When an edit counts as made. One that only takes back what this node changed
+// before, and what was never in force, is of the time of that change: whatever
+// was changed on the partner since goes on counting as the later one.
+function time_of_edit(env, name, me, known, here) {
+	let back = known?.author == me ? env.taken_back(name) : null;
+
+	if (!back || !(name == pair.SERVICES ?
+	      sprintf('%J', back.from) == known.text && sprintf('%J', back.to) == here.text :
+	      back.from == known.sig && contents(back.to) != '' && contents(back.to) == contents(here.sig)))
+		return here.changed;
+
+	return min(known.time, here.changed);
+}
+
 // The word of a node on an item that is in its file.
 function in_file(env, memory, name, item, here) {
 	let before = memory.words[name];
@@ -2073,7 +2093,9 @@ function settle(env, memory, me, name, own, words) {
 	if (here.exists && (known ? here.code || here.text != known.text : !item)) {
 		let against = objection(env, memory, name, here);
 
-		edit = pair.successor(known, me, here.changed, env.random(), here.content ?? '');
+		let at = time_of_edit(env, name, me, known, here);
+
+		edit = pair.successor(known, me, at, env.random(), here.content ?? '');
 
 		if (!item || pair.later(item, edit) == edit) {
 			if (against) {
@@ -2086,7 +2108,7 @@ function settle(env, memory, me, name, own, words) {
 				return { version: known?.version ?? '', state: 'blocked', ...against };
 			}
 
-			item = publish(env, memory, me, name, here, known, here.changed);
+			item = publish(env, memory, me, name, here, known, at);
 			env.log(`${name}: an edit made on this node goes to the pair`);
 
 			return in_file(env, memory, name, item, here);

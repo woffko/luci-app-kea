@@ -152,9 +152,10 @@ waits() { ubus call luci.kea getWaiting | jsonfilter -e '@.waiting[*].name' | tr
 # "Revert" there
 take_back() {
 	ucode -e "
-		import { connect } from 'ubus'; import * as config from 'luci.kea.config';
-		let seen = { dhcp4: config.revision('$CONF') };
-		exit(connect().call('luci.kea', 'revertWaiting', { revisions: seen })?.result === true ? 0 : 1);"
+		import { connect } from 'ubus';
+		let bus = connect();
+		let seen = map(bus.call('luci.kea', 'getWaitingRaw', {}).waiting, item => ({ name: item.name, kind: item.kind, revision: item.revision }));
+		exit(length(seen) && bus.call('luci.kea', 'revertWaiting', { seen })?.result === true ? 0 : 1);"
 }
 
 # Until a second has just begun
@@ -409,6 +410,15 @@ test_waiting() {
 	on one 'page_save 3692; page_save 3693; apply'
 	check "one that is applied gets to the partner" same 3693 60
 	check "and waits on neither node" eval '[ -z "$(on one waits)" ] && [ -z "$(on two waits)" ]'
+
+	# Saved on one node and not applied, then changed and applied on the other: to
+	# take the first one back must not undo the second one.
+	on one 'page_save 3696'
+	check "a change that waits on one node is known to the other" says two 'ha-10-77-0-1:not-applied'
+	on two 'edit 3697; apply'
+	on one take_back || true
+	check "one that is taken back does not undo what the partner changed meanwhile" same 3697 90
+	check "and waits nowhere" eval '[ -z "$(on one waits)" ] && [ -z "$(on two waits)" ]'
 
 	# Kept back on one node, and replaced by a later one of the other
 	on two 'page_save 3694; sleep 4'

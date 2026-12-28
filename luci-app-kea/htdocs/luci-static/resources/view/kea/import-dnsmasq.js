@@ -137,7 +137,7 @@ return view.extend({
 
 		return changes.refresh().then(function(waiting) {
 			if (result.changed)
-				lines.push("", waiting.length ?
+				lines.push("", !waiting || waiting.length ?
 					_("The new reservations are not applied yet. Apply them with Unsaved Changes at the top of the page.") :
 					_("Kea reads the new reservations when it is started, on the Services page."));
 

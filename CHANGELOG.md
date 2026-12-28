@@ -16,8 +16,9 @@ versions are alpha.
 - What is saved and not applied yet is shown at the top of every LuCI page, as
   **Unsaved Changes: Kea**, as LuCI does for its own changes. A click shows the
   changed lines, and applies them or takes them back. The same goes for a
-  daemon that was switched on or off. After the update, log in to LuCI again to
-  see it: LuCI looks for such additions once per login.
+  daemon that was switched on or off. After the update, log in to LuCI again, or
+  open it in a new tab, to see it on every page: LuCI looks for such additions
+  once per login.
 
 ### Fixed
 
@@ -25,13 +26,23 @@ versions are alpha.
   that there were no changes to save, and Kea went on with the former
   configuration until somebody reloaded it. It applies such a change now, on
   the DHCPv4, DHCPv6, Configuration and Services pages.
+- **Save & Apply** for one daemon could stop another one, whose saved file has a
+  setting that Kea does not start with, and the page told only that the first
+  one was applied. It asks before now, as do **Reload** and **Restart** on the
+  Services page.
+- A double click on **Save & Apply** told that nothing was saved, next to the
+  message that the change was saved and applied.
+- In a pair, a change that was applied, changed once more within a few seconds
+  and then put back could stay "not applied", and did not get to the partner.
 - When the router took more than 20 seconds to save or to reload, the page said
   nothing at all. It says now that no answer came, and that the router may have
   done it all the same.
 - A user who may only read could see a former password in a comment when a
   colon followed it, as in `// was "...": changed in May`. Such a user sees no
   comment at all now in a file that has a password or a secret, and nothing of
-  such a file while it is not in order.
+  such a file while it is not in order. Such a user could also see the secret
+  of a file that Kea includes from another directory, when Kea refused it, and
+  the end of a password with an `@` in a URL.
 - A file with a row of eight stars in a comment could not be saved when the
   word "password" stood in quotes above it.
 - A node of a pair could refuse to go back to its own former file for the same
@@ -40,7 +51,8 @@ versions are alpha.
 - Of two changes made while the routers did not reach each other, the earlier
   one could count when a clock had been ahead twice before.
 - Showing or saving a file with thousands of reservations and a secret takes as
-  long as with 0.17.3 again, about half of the time 0.17.4 needed.
+  long as with 0.17.3 again, about half of the time 0.17.4 needed. The Overview
+  page needs a fifth of it.
 
 ## 0.17.4-r1 (2026-12-28)
 
