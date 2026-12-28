@@ -94,9 +94,12 @@ function createView(familyName) {
 		setConfig: function(response) {
 			var parsed = model.parseConfig(response.content || "{}");
 
+			/* Nobody knows what is in the file. */
+			this.unanswered = response.unanswered === true;
 			this.revision = response.revision;
 			/* A file with a secret and an error is not shown to who may only read. */
-			this.parseError = response.withheld ? response.validation || _("hidden") : parsed.error;
+			this.parseError = this.unanswered ? response.error :
+				response.withheld ? response.validation || _("hidden") : parsed.error;
 			this.config = parsed.config;
 			this.hasComments = parsed.hasComments;
 			/* What the file on disk has that Kea will not start with. */
@@ -133,6 +136,11 @@ function createView(familyName) {
 			var self = this;
 			var nodes = [];
 			var samples;
+
+			if (this.unanswered) {
+				this.noticesNode.replaceChildren(notice("warning", E("p", {}, [ this.parseError ])));
+				return;
+			}
 
 			if (this.parseError) {
 				this.noticesNode.replaceChildren(notice("warning", [

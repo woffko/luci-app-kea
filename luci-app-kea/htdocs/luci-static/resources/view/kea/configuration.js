@@ -75,6 +75,11 @@ return view.extend({
 
 			if (!config || !config.result) {
 				backend.notifyFailure(config, _("Failed to load Kea config."));
+
+				/* What is shown is the file of before still. */
+				if (self.currentName)
+					self.selector.value = self.currentName;
+
 				return;
 			}
 
@@ -237,7 +242,7 @@ return view.extend({
 	render: function(configs) {
 		var self = this;
 		var items = configs.items || [];
-		var selector = E("select", {
+		var selector = this.selector = E("select", {
 			"class": "cbi-input-select",
 			"change": function(ev) {
 				return self.loadConfig(ev.target.value);

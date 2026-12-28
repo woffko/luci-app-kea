@@ -579,11 +579,9 @@ test("the switches that wait are applied, and told by what they are", async () =
 		assert.match(said, /^There are no changes to apply to a running service\. kea-dhcp4 is switched on/);
 	}
 
-	/* procd starts no daemon again for the file it was started with. */
-	for (const [ now, action ] of [ [ "a", "restart" ], [ "b", "reload" ] ]) {
-		[ done, said, actions ] = await run([ { ...FILE, was: "a", now, unsure: true } ], { dhcp4: ON }, { dhcp4: ON });
-		assert.deepEqual([ done, actions ], [ true, [ action ] ]);
-	}
+	/* What nobody can tell is for the backend to see to. */
+	[ done, said, actions ] = await run([ { ...FILE, was: "a", now: "a", unsure: true } ], { dhcp4: ON }, { dhcp4: ON });
+	assert.deepEqual([ done, actions ], [ true, [ "reload" ] ]);
 });
 
 test("a daemon that nobody asked for is told when the reload ends it, and once", async () => {
@@ -666,4 +664,194 @@ test("a dry run without an answer is none, and the leases are told as not answer
 
 	await view.handleMoveLeases();
 	assert.match(page.last(), /gave no answer in time/);
+});
+
+/* What the page did and said for Save & Apply of what waits */
+async function applied(items, before, after, pair) {
+	let calls = 0;
+	const actions = [];
+	const page = harness({
+		getServices: () => (calls++ < 2 ? before : after), getPairDetails: pair || {}, getWaitingRaw: items,
+		setInitAction: (action) => ({ result: actions.push(action) > 0 }), refresh: []
+	});
+	const done = await page.backend.applyWaiting();
+
+	return { page, done, actions, said: page.told.map((one) => one.text) };
+}
+
+test("one that is switched off and goes on is not told as one that ended", async () => {
+	const file6 = { name: "dhcp6", kind: "file" };
+	const off = { name: "dhcp6", kind: "off" };
+	const ending = { enabled: false, running: true };
+	const found = await applied([ file6, off ], { dhcp4: ON, dhcp6: ending }, { dhcp4: ON, dhcp6: ending });
+
+	assert.doesNotMatch(found.said.join(" | "), /does not run any more/);
+});
+
+test("one that did not come up again is not told as one that is switched off", async () => {
+	for (const items of [ [ FILE ], [ FILE, { name: "dhcp6", kind: "on" } ] ]) {
+		const found = await applied(items, { dhcp4: ON, dhcp6: IDLE }, { dhcp4: IDLE, dhcp6: ON });
+
+		assert.equal(found.done, false);
+		assert.deepEqual(found.said, [ "kea-dhcp4: the service is not running after the reload. Check the system log." ]);
+	}
+});
+
+test("the note at the top goes when nothing waits any more", async () => {
+	const found = await applied([ FILE ], { dhcp4: IDLE }, { dhcp4: IDLE });
+
+	assert.deepEqual([ found.done, found.actions, found.page.count("refresh") ], [ false, [], 1 ]);
+});
+
+test("what the service of a pair knows of this node is applied, and of the other one not", async () => {
+	const problem = (node, item, code) => ({ me: "a", problems: [ { node, item, code } ] });
+	const both = { dhcp4: ON, dhcp6: ON };
+
+	for (const [ items, pair, actions, said ] of [
+		[ [], problem("a", "dhcp4", "not-applied"), [ "reload" ], /^kea-dhcp4: configuration saved and applied/ ],
+		[ [ FILE ], problem("a", "dhcp4", "not-applied"), [ "reload" ], /^kea-dhcp4: configuration saved and applied/ ],
+		[ [], problem("a", "services", "not-applied"), [ "reload" ], /^Kea: configuration saved and applied/ ],
+		[ [], problem("b", "dhcp4", "not-applied"), [], /^There are no changes/ ],
+		[ [], problem("a", "dhcp4", "invalid"), [], /^There are no changes/ ]
+	]) {
+		const found = await applied(items, both, both, pair);
+
+		assert.deepEqual(found.actions, actions);
+		assert.match(found.said.join(" | "), said);
+	}
+});
+
+test("what a daemon says of itself is shown as it is now", async () => {
+	const deaf = { dhcp4: { reachable: true, sockets: { status: "failed" } } };
+	const fine = { dhcp4: { reachable: true, sockets: { status: "ready" } } };
+	const page = servicesPage({ getServices: { dhcp4: ON }, getDaemonState: fine }, { dhcp4: ON });
+
+	page.view.daemons = deaf;
+	await page.view.refresh();
+	assert.deepEqual(page.view.daemons, fine);
+});
+
+test("each switch is saved as the user set it", async () => {
+	const saved = {};
+	const page = servicesPage({ getServices: { dhcp4: ON }, setService: (name, enabled) => {
+		saved[name] = enabled;
+
+		return true;
+	} }, { dhcp4: ON });
+
+	page.view.pendingServices = { dhcp4: true, dhcp6: false };
+	await page.view.savePendingServices(true);
+	assert.deepEqual(saved, { dhcp4: true, dhcp6: false });
+});
+
+test("Setup does not say that kea-dhcp4 is stopped when nobody told it", async () => {
+	for (const [ services, says ] of [ [ TIMEOUT, false ], [ { dhcp4: IDLE }, true ], [ { dhcp4: ON }, false ] ]) {
+		const page = harness({ setupFromDnsmasq: {}, getStatus: {}, nodes: {}, getServices: services });
+		const view = loadPage("view.kea.setup", page.env);
+
+		assert.equal(/kea-dhcp4 is not running/.test(textOf(view.render(await view.load()))), says);
+	}
+});
+
+test("a button of the pair that got no answer is not told as refused", async () => {
+	for (const [ reply, expected ] of [ [ TIMEOUT, /^The router gave no answer in time.*may still carry this out/ ], [ { result: false }, /^refused$/ ] ]) {
+		const page = harness({ getPairDetails: { me: "a" }, setPair: reply });
+		const pair = { describe: () => ({ kind: "bad", title: "T", lines: [], replaced: [], canRetry: true }), refusal: () => "refused" };
+		let press;
+		const box = loadPage("kea.pairbox", { ...page.env, pair, widgets: { notice: (kind, nodes) => ({ kind, children: nodes }) } });
+
+		box.render = (state, said, always, act) => {
+			press = act;
+
+			return [];
+		};
+		await box.mount({ replaceChildren: () => {}, querySelectorAll: () => [] }, false);
+		await press("retry");
+		assert.match(page.last(), expected);
+	}
+});
+
+test("who may not ask is told so", async () => {
+	const page = harness({ getServices: DENIED, getWaitingRaw: [ FILE ], getPairDetails: {} });
+
+	assert.equal(await page.backend.applyWaiting(), false);
+	assert.match(page.last(), /no permission/);
+});
+
+test("with one file of several unsure there is no way back", async () => {
+	const file = { ...FILE, path: "/etc/kea/kea-dhcp4.conf", was: "a\n", now: "b\n" };
+	const page = harness({ getWaitingRaw: [ { ...file, unsure: true }, { ...file, name: "dhcp6", unsure: false } ] });
+
+	await loadPage("kea.waiting", page.env).open();
+	assert.doesNotMatch(page.events[0], /Revert/);
+});
+
+test("a file that the router did not send is told, and is none that is empty", async () => {
+	const file = { result: true, content: "{}", revision: "1" };
+	const none = { result: false, error: "config file does not exist" };
+
+	for (const [ raw, masked, expected ] of [
+		[ file, null, file ], [ none, null, none ], [ DENIED, { ...file, masked: 1 }, { ...file, masked: 1 } ]
+	]) {
+		const page = harness({ getConfigRaw: raw, getConfig: masked });
+
+		assert.deepEqual(await page.backend.getConfig("dhcp4"), expected);
+		assert.equal(page.count("getConfig"), masked ? 1 : 0);
+	}
+
+	for (const handlers of [ { getConfigRaw: TIMEOUT, getConfig: file }, { getConfigRaw: STATUS, getConfig: file }, { getConfigRaw: DENIED, getConfig: TIMEOUT }, { getConfigRaw: DENIED, getConfig: STATUS } ]) {
+		const found = await harness(handlers).backend.getConfig("dhcp4");
+
+		assert.deepEqual([ found.result, found.unanswered, found.content ], [ false, true, undefined ]);
+		assert.match(found.error, /^The router gave no answer in time .*so the file is not shown/);
+	}
+});
+
+test("a save says when there was no file to make it from", async () => {
+	for (const [ revision, sent ] of [ [ "1:2:3", "1:2:3" ], [ undefined, "none" ] ]) {
+		let base;
+		const page = harness({ saveConfig: (name, content, from) => {
+			base = from;
+
+			return { result: true };
+		} });
+
+		await page.backend.saveConfig("dhcp4", "{}", revision);
+		assert.equal(base, sent);
+	}
+});
+
+test("a file that is too large to be sent is not sent, and the user is told so", async () => {
+	/* Counted in bytes, and as it is sent: each line break and quote takes two. */
+	for (const [ content, sent ] of [ [ "x".repeat(64000), true ], [ "x".repeat(66000), false ], [ "\n".repeat(33000), false ], [ "\u00e9".repeat(33000), false ] ]) {
+		const page = harness({ saveConfig: { result: true } });
+		const saved = await page.backend.saveConfig("dhcp4", content, "1");
+
+		assert.deepEqual([ page.count("saveConfig"), !!saved ], [ sent ? 1 : 0, sent ]);
+
+		if (!sent)
+			assert.match(page.last(), /^kea-dhcp4: nothing was saved\. The file is too large to be sent/);
+	}
+});
+
+test("a daemon that did not read its file is told, and is not one that has it", async () => {
+	for (const [ not_read, done ] of [ [ { dhcp4: "no-reply" }, false ], [ { dhcp6: "no-reply" }, false ], [ undefined, true ] ]) {
+		const page = harness({ getServices: { dhcp4: ON, dhcp6: ON }, getWaitingRaw: [ FILE ], setInitAction: { result: true, not_read } });
+
+		assert.equal(await page.backend.applyConfigs([ "dhcp4" ], {}), done);
+
+		const said = page.told.map((one) => one.text).join(" | ");
+
+		assert.equal(/may go on with the configuration it had, because it did not read its file: no-reply/.test(said), !done);
+		assert.equal(/^kea-dhcp4: configuration saved and applied|\| kea-dhcp4: configuration saved and applied/.test(said), !(not_read || {}).dhcp4);
+	}
+});
+
+test("Setup tells a user without permission so", async () => {
+	for (const [ reply, expected ] of [ [ DENIED, /could not be made: this user has no permission/ ], [ TIMEOUT, /could not be made: no answer/ ] ]) {
+		const page = harness({ setupFromDnsmasq: reply, getStatus: {}, nodes: {}, getServices: { dhcp4: ON } });
+		const view = loadPage("view.kea.setup", page.env);
+
+		assert.match(textOf(view.render(await view.load())), expected);
+	}
 });

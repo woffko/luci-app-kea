@@ -14,7 +14,8 @@ var callGetConfig = rpc.declare({
 	object: "luci.kea",
 	method: "getConfig",
 	params: [ "name" ],
-	expect: { "": {} }
+	expect: { "": {} },
+	reject: true
 });
 
 /* The same for a user who may change the file: its secrets are not masked. */
@@ -22,7 +23,8 @@ var callGetConfigRaw = rpc.declare({
 	object: "luci.kea",
 	method: "getConfigRaw",
 	params: [ "name" ],
-	expect: { "": {} }
+	expect: { "": {} },
+	reject: true
 });
 
 var callSaveConfig = rpc.declare({
@@ -177,6 +179,12 @@ var DAEMONS = {
 
 /* How long a daemon gets to come back after a reload before it is checked. */
 var RELOAD_SETTLE_MS = 2500;
+
+/*
+ * The largest text of a file that a page can send, as JSON and in bytes. uhttpd
+ * takes 64 KB in one call, and the rest of the call needs a part of that.
+ */
+var REQUEST_MAX = 65000;
 
 /* A string goes in as text, not markup: see text() in widgets.js. */
 function notify(message, kind) {
@@ -436,8 +444,19 @@ return baseclass.extend({
 	 * be saved.
 	 */
 	getConfig: function(name) {
-		return callGetConfigRaw(name).catch(function() {
-			return L.resolveDefault(callGetConfig(name), {});
+		return callGetConfigRaw(name).catch(function(err) {
+			if (!changes.isDenied(err))
+				throw err;
+
+			return callGetConfig(name);
+		}).catch(function(err) {
+			/* An empty file would be a guess, and the next save would make it true. */
+			return {
+				result: false,
+				unanswered: true,
+				error: _("The router gave no answer in time (%s), so the file is not shown. Load the page again in a moment.")
+					.format((err && err.message) || err)
+			};
 		});
 	},
 
@@ -547,7 +566,10 @@ return baseclass.extend({
 	 */
 	setupFromDnsmasq: function(dryRun, cluster, replace) {
 		return callSetup(dryRun !== false, replace === true, cluster || {}).catch(function(err) {
-			return dryRun !== false ? null : unanswered(err);
+			if (dryRun === false)
+				return unanswered(err);
+
+			return changes.isDenied(err) ? { result: false, reason: _("this user has no permission for it") } : null;
 		});
 	},
 
@@ -666,12 +688,20 @@ return baseclass.extend({
 	 * to false when it was refused.
 	 *
 	 * "revision" is the one that came with the file the content was made
-	 * from: the backend refuses to undo what was written since.
+	 * from: the backend refuses to undo what was written since. Without one
+	 * there was no file, and there must be none now.
 	 */
 	saveConfig: function(name, content, revision) {
 		var self = this;
 
-		return callSaveConfig(name, content, revision || "").catch(unanswered).then(function(result) {
+		/* The router would close the connection, and nobody could tell why. */
+		if (new Blob([ JSON.stringify(content) ]).size > REQUEST_MAX) {
+			notify(self.daemonName(name) + ": " +
+				_("nothing was saved. The file is too large to be sent from this page: the web server of the router takes 64 KB at once. Change it on the router itself, in /etc/kea."), "danger");
+			return Promise.resolve(false);
+		}
+
+		return callSaveConfig(name, content, revision || "none").catch(unanswered).then(function(result) {
 			if (result && result.changed) {
 				notify(self.daemonName(name) + ": " +
 					_("nothing was saved. The file was changed while this page was open: by the other node of the pair, on another page or by another program. Reset the page to see the present configuration, then make your change again."), "danger");
@@ -839,6 +869,11 @@ return baseclass.extend({
 				});
 			});
 		}).then(function(answer) {
+			Object.keys((answer && answer.not_read) || {}).forEach(function(name) {
+				notify(_("%s may go on with the configuration it had, because it did not read its file: %s. Restart Kea on the Services page.")
+					.format(self.daemonName(name), answer.not_read[name]), "danger");
+			});
+
 			return changes.refresh().then(function() {
 				return answer ? Object.assign({ started: started }, answer) : answer;
 			});
@@ -915,10 +950,7 @@ return baseclass.extend({
 				return self.tellNothingWaits(data[2]);
 			}
 
-			/* A reload leaves a daemon alone whose file is the one it was started with. */
-			return self.applyConfigs(names, null, named([ "on" ]), data[0].items.some(function(item) {
-				return item.unsure && item.was === item.now;
-			}));
+			return self.applyConfigs(names, null, named([ "on" ]));
 		});
 	},
 
@@ -982,10 +1014,9 @@ return baseclass.extend({
 	/*
 	 * The same for more than one daemon: one reload is for all of them.
 	 * "warnings" has those of each by its name. "switched" has the daemons that
-	 * were switched on, which are to run afterwards. With "restart" every daemon
-	 * is started again.
+	 * were switched on, which are to run afterwards.
 	 */
-	applyConfigs: function(names, warnings, switched, restart) {
+	applyConfigs: function(names, warnings, switched) {
 		var self = this;
 		var label = function(list) {
 			return list.map(function(name) {
@@ -1023,7 +1054,7 @@ return baseclass.extend({
 				return stopped.indexOf(name) < 0;
 			});
 
-			return self.reloadKea(!!restart, warnings).then(function(result) {
+			return self.reloadKea(false, warnings).then(function(result) {
 				if (result && result.later)
 					return later();
 
@@ -1032,6 +1063,11 @@ return baseclass.extend({
 						_("configuration saved, but the reload failed.")), "danger");
 					return false;
 				}
+
+				/* What there is to say of those was said. */
+				names = names.filter(function(name) {
+					return !(name in (result.not_read || {}));
+				});
 
 				return wait(RELOAD_SETTLE_MS).then(function() {
 					return callServices();
@@ -1068,10 +1104,10 @@ return baseclass.extend({
 					});
 
 					if (!failed.length) {
-						if (names.length || !off.length)
+						if (names.length || (!off.length && !result.not_read))
 							notify(label(names) + ": " + _("configuration saved and applied.") + clusterNote(result));
 
-						return true;
+						return !result.not_read;
 					}
 
 					notify(label(failed) + ": " + _("the service is not running after the reload. Check the system log."), "danger");

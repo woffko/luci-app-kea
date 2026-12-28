@@ -485,6 +485,35 @@ main(async (page) => {
 		state.lost = [];
 		ok("a save that gets no answer is told, and not passed over");
 
+		/* The form of an empty file, saved, would replace the whole configuration. */
+		state.lost = [ "getConfigRaw" ];
+		await openPage(page, "dhcp4", "Kea DHCPv4");
+		await page.locator("#view .alert-message", { hasText: "so the file is not shown" }).waitFor();
+		assert.equal(await page.locator("#view .cbi-tabmenu li").count(), 0);
+		assert.equal(await page.locator("#view input[type=text]").count(), 0);
+		assert.doesNotMatch(await page.locator("#view").textContent(), /cannot be parsed/);
+		state.blocked = [];
+		await footerButton(page, "Save & Apply").click();
+		await page.waitForTimeout(1000);
+		assert.deepEqual(state.blocked, []);
+		state.lost = [];
+		await footerButton(page, "Reset").click();
+		await page.locator("#view .cbi-tabmenu li").first().waitFor();
+		assert.equal(await page.locator("#view .alert-message", { hasText: "so the file is not shown" }).count(), 0);
+		ok("a file that the router did not send is told, and there is no empty form to be saved");
+
+		await openRawEditor(page, "dhcp4");
+
+		const shown = await page.locator("#view textarea").inputValue();
+		const chosen = page.locator("#view select").first();
+
+		state.lost = [ "getConfigRaw" ];
+		await chosen.selectOption("dhcp6");
+		await expectNotification(page, "so the file is not shown");
+		assert.deepEqual([ await chosen.inputValue(), await page.locator("#view textarea").inputValue() ], [ "dhcp4", shown ]);
+		state.lost = [];
+		ok("and the text on the Configuration page is that of the file it names");
+
 		/* ---- the Services page ---- */
 
 		await openPage(page, "services", "Kea Services");

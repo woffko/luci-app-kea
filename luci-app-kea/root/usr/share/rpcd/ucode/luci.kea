@@ -209,12 +209,7 @@ const methods = {
 					return { result: false, error: 'the partner cannot stand in', reason };
 			}
 
-			let reply = service.init_action(ctx, request.args.action);
-
-			if (reply.result && request.args.action in [ 'start', 'reload', 'restart' ])
-				changes.applied(ctx);
-
-			return reply;
+			return changes.init_action(ctx, request.args.action);
 		}
 	},
 

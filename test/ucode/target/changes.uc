@@ -39,7 +39,17 @@ const ctx = config.context({
 	}
 });
 
+// What was sent to a daemon to have it read its file, and what becomes of that
+let sent = [];
+let reads = {};
+
 ctx.control = (name, command, ran) => {
+	if (command?.command == 'config-reload') {
+		push(sent, name);
+
+		return reads[name] ? reads[name]() : { error: 'no-reply' };
+	}
+
 	let told = (command?.command ?? command) == 'config-get' ? runs[name] : says[name];
 
 	if (sockets[name] && sockets[name] != config.control_socket(ctx, name, ran ?? fs.readfile(config.path(ctx, name))))
@@ -198,6 +208,122 @@ test('after a reload by the application nothing waits', () => {
 });
 
 const other = { result: false, error: 'the changes that wait are others by now', changed: true };
+
+// procd leaves a daemon alone whose file is the one it was started with, whatever Kea has.
+test('at a reload a daemon reads its file also when procd leaves it alone', () => {
+	let init = root + '/etc/init.d/kea';
+	let given = n => {
+		says.dhcp4 = { uptime: 100, reload: 5 };
+		runs.dhcp4 = json(text(n));
+	};
+	let takes = () => {
+		runs.dhcp4 = json(fs.readfile(file));
+		says.dhcp4 = { uptime: 200, reload: 0 };
+
+		return { result: 0 };
+	};
+
+	let before = fs.readfile(file);
+
+	config.mkdir_p(root + '/etc/init.d', 0o755);
+	fs.writefile(init, '#!/bin/sh\nexit 0\n');
+	fs.chmod(init, 0o755);
+	changes.forget(ctx);
+	fs.writefile(file, text(1000));
+	start('dhcp4');
+
+	// Nothing to do for one that has what it was started with, or read its file since.
+	sent = [];
+	reads = { dhcp4: takes };
+	equal([ changes.init_action(ctx, 'reload').result, sent ], [ true, [] ]);
+	given(1000);
+	equal([ changes.init_action(ctx, 'reload').result, sent ], [ true, [] ]);
+
+	// Somebody gave it another one, and the page saves that of the start.
+	fs.writefile(file, text(2000));
+	given(2000);
+	save(1000);
+	equal(waits(), [ 'dhcp4:file' ]);
+	equal([ changes.init_action(ctx, 'reload'), sent, waits() ], [ { result: true }, [ 'dhcp4' ], [] ]);
+
+	// The same without a note, and when nobody can tell what it has
+	given(3000);
+	sent = [];
+	equal([ changes.init_action(ctx, 'reload'), sent ], [ { result: true }, [ 'dhcp4' ] ]);
+	given(3000);
+	save(1001);
+	save(1000);
+	equal([ waits(), unsure() ], [ [ 'dhcp4:file' ], true ]);
+	sent = [];
+	equal([ changes.init_action(ctx, 'reload'), sent, waits() ], [ { result: true }, [ 'dhcp4' ], [] ]);
+
+	// It does not take the file: that is told, and it goes on waiting.
+	given(3000);
+	save(1001);
+	save(1000);
+	reads.dhcp4 = () => ({ result: 1, text: 'cannot open the lease file' });
+	equal(changes.init_action(ctx, 'reload'), { result: true, not_read: { dhcp4: 'cannot open the lease file' } });
+	equal([ waits(), unsure() ], [ [ 'dhcp4:file' ], true ]);
+
+	// procd starts it again: nothing is sent to the new one.
+	sent = [];
+	fs.writefile(init, '#!/bin/sh\n: > "$0.ran"\nexit 0\n');
+
+	let services = ctx.service_list, pid = daemons.dhcp4;
+
+	ctx.service_list = () => {
+		if (fs.access(init + '.ran')) {
+			fs.unlink(init + '.ran');
+			start('dhcp4');
+		}
+
+		return services();
+	};
+	equal([ changes.init_action(ctx, 'reload'), sent, waits(), daemons.dhcp4 != pid ], [ { result: true }, [], [], true ]);
+	ctx.service_list = services;
+
+	// It takes longer to load than the application waits for the answer.
+	given(3000);
+	save(1001);
+	save(1000);
+	reads.dhcp4 = () => {
+		takes();
+
+		return { error: 'no-reply' };
+	};
+	sent = [];
+	equal([ changes.init_action(ctx, 'reload'), sent, waits() ], [ { result: true }, [ 'dhcp4' ], [] ]);
+
+	// It does not answer at all: there is the signal, but none for one that is starting.
+	// The process of this test ends by it.
+	given(3000);
+	save(1001);
+	save(1000);
+	equal(unsure(), true);
+	says = {};
+	sent = [];
+	pid = daemons.dhcp4;
+	equal([ changes.init_action(ctx, 'reload'), sent, waits(), unsure() ],
+		[ { result: true, not_read: { dhcp4: 'it was started a moment ago' } }, [], [ 'dhcp4:file' ], true ]);
+	equal(system(`kill -0 ${pid} 2>/dev/null`), 0);
+	ctx.starts = 0;
+	equal([ changes.init_action(ctx, 'reload'), sent, waits() ], [ { result: true }, [], [] ]);
+	sleep(100);
+	ok(match(fs.readfile(`/proc/${pid}/stat`) ?? ' Z ', / Z /), 'it got the signal');
+	delete ctx.starts;
+
+	// Started again, whatever it had
+	start('dhcp4');
+	given(3000);
+	save(1001);
+	save(1000);
+	equal(unsure(), true);
+	equal([ changes.init_action(ctx, 'restart').result, sent, waits() ], [ true, [], [] ]);
+	fs.unlink(init);
+	reads = {};
+	changes.forget(ctx);
+	fs.writefile(file, before);
+});
 
 test('a change is taken back, with a backup of what was saved', () => {
 	start('dhcp4');
@@ -370,12 +496,12 @@ test('what Kea runs with is not told when nobody can know it', () => {
 	fs.unlink(socket);
 	case_of('it was slow, and what it has is the file', false, () => {
 		start('dhcp4');
-		says.dhcp4 = { uptime: 60, reload: 51 };
+		says.dhcp4 = { uptime: 9, reload: 0 };
 		runs.dhcp4 = { Dhcp4: { 'valid-lifetime': 1, 'renew-timer': 5, subnet4: [] }, hash: 'AB' };
 	});
 	case_of('there is a subnet that the file does not have', true, () => {
 		start('dhcp4');
-		says.dhcp4 = { uptime: 60, reload: 51 };
+		says.dhcp4 = { uptime: 9, reload: 0 };
 		runs.dhcp4 = { Dhcp4: { 'valid-lifetime': 1, subnet4: [ { subnet: '192.0.2.0/24' } ] } };
 	});
 	case_of('the clock was set back, and it was given another one after that', true, () => {
@@ -383,11 +509,53 @@ test('what Kea runs with is not told when nobody can know it', () => {
 		says.dhcp4 = { uptime: -3596, reload: 1 };
 		runs.dhcp4 = json(text(9999));
 	});
+
+	// A line that is gone is none that Kea would miss: only the time of the file tells.
+	case_of('a line was deleted by hand after Kea had read the file', true, () => {
+		start('dhcp4');
+		sleep(3100);
+		fs.writefile(file, '{ "Dhcp4": { "renew-timer": 5 } }');
+		says.dhcp4 = { uptime: 60, reload: 3 };
+		runs.dhcp4 = json('{ "Dhcp4": { "renew-timer": 5, "valid-lifetime": 1 } }');
+	});
+
+	// Applied in the second of the save. A test that begins late in one would go over it.
+	let at_once = environment => {
+		while (clock()[1] > 200000000)
+			sleep(20);
+
+		save(1);
+		equal(changes.init_action(ctx, 'reload').result, true);
+		start('dhcp4', true, environment);
+	};
+
+	config.mkdir_p(root + '/etc/init.d', 0o755);
+	fs.writefile(root + '/etc/init.d/kea', '#!/bin/sh\nexit 0\n');
+	fs.chmod(root + '/etc/init.d/kea', 0o755);
+	case_of('applied in the second of its save, and a later reload left it alone', false, () => {
+		at_once();
+		sleep(1500);
+		equal(changes.init_action(ctx, 'reload').result, true);
+	});
+	case_of('the clock was set back after the change was applied', false, () => {
+		at_once(`KEA_PIDFILE_DIR=${root}/pid`);
+		ctx.clock = () => time() - 60;
+		says.dhcp4 = { uptime: -60, reload: -60 };
+	});
+	delete ctx.clock;
+	fs.unlink(root + '/etc/init.d/kea');
+	fs.unlink(asked);
 	case_of('the file was put back with its old time', true, () => {
 		start('dhcp4');
 		ask(service.uptime() - 60);
 		sleep(1100);
 		fs.chmod(file, 0o600);
+	});
+	case_of('changed by hand in the second in which Kea was started for another file', true, () => {
+		sleep(1000 - int(clock()[1] / 1000000));
+		ask(service.uptime());
+		start('dhcp4', true);
+		fs.writefile(file, text(2));
 	});
 	fs.unlink(asked);
 
@@ -451,6 +619,35 @@ test('what Kea runs with is known as long as its process goes on', () => {
 	equal([ waits(), fs.lsdir(notes) ], [ [], [] ]);
 });
 
+test('another configuration is noticed also after the clock was set back, and so is one more', () => {
+	changes.forget(ctx);
+	fs.writefile(file, text(1));
+	start('dhcp4');
+	save(2);
+	equal(unsure(), false);
+
+	// An hour back, and then somebody gave Kea another one.
+	says.dhcp4 = { uptime: -3540, reload: 0 };
+	runs.dhcp4 = json(text(9999));
+	equal([ waits(), unsure(), changes.revert(ctx, seen()).result ], [ [ 'dhcp4:file' ], true, false ]);
+
+	// Set back, and given another one at once
+	changes.forget(ctx);
+	fs.writefile(file, text(1));
+	start('dhcp4');
+	save(2);
+	says.dhcp4 = { uptime: -3590, reload: 5 };
+	runs.dhcp4 = json(text(9999));
+	equal(unsure(), true);
+
+	// The file is as it was before, and Kea gets one more.
+	save(1);
+	equal([ waits(), unsure() ], [ [ 'dhcp4:file' ], true ]);
+	says.dhcp4 = { uptime: -3500, reload: 0 };
+	runs.dhcp4 = json(text(8888));
+	equal([ waits(), unsure() ], [ [ 'dhcp4:file' ], true ]);
+});
+
 test('without an answer of Kea nobody can tell what it runs with', () => {
 	let socket = root + '/run/a', other = root + '/run/b';
 	let write = (n, path) => equal(config.save(ctx, 'dhcp4', at_socket(n, path ?? socket)).result, true);
@@ -468,6 +665,13 @@ test('without an answer of Kea nobody can tell what it runs with', () => {
 	equal([ waits(), unsure(), changes.revert(ctx, seen()).result ], [ [ 'dhcp4:file' ], true, false ]);
 	says.dhcp4 = answer;
 	equal(unsure(), false, 'that held for the moment only');
+
+	// Nor for longer when the file is saved once more just then
+	says = {};
+	write(3);
+	equal(unsure(), true);
+	says.dhcp4 = answer;
+	equal([ changes.waiting(ctx, true)[0].was, unsure() ], [ at_socket(1, socket), false ]);
 
 	// It was given another one, and does not say so for a while.
 	says.dhcp4 = { uptime: 60, reload: 0 };
@@ -507,6 +711,12 @@ test('without an answer of Kea nobody can tell what it runs with', () => {
 	runs.dhcp4 = json(at_socket(7, socket));
 	write(8, other);
 	equal([ changes.waiting(ctx, true)[0].was, unsure() ], [ at_socket(7, socket), false ]);
+
+	// It has read the file, and answers at the socket of that from now on.
+	says.dhcp4 = { uptime: 120, reload: 0 };
+	runs.dhcp4 = json(at_socket(8, other));
+	sockets.dhcp4 = other;
+	equal(waits(), []);
 	delete ctx.starts;
 	changes.forget(ctx);
 });
@@ -588,8 +798,11 @@ test('what is taken back is noted for the service of a pair, which must not coun
 	changes.set_service(ctx, 'dhcp6', true);
 	equal([ service.taken_back(ctx, 'services'), service.taken_back(ctx, 'dhcp4')?.from ], [ null, from ]);
 	changes.set_service(ctx, 'dhcp6', false);
+	start('dhcp4');
+	save(7);
+	equal(length(fs.lsdir(notes)) > 1, true);
 	changes.forget(ctx);
-	equal(fs.stat(root + '/var/run/luci-app-kea/taken-back'), null);
+	equal([ fs.stat(root + '/var/run/luci-app-kea/taken-back'), fs.lsdir(notes) ], [ null, null ], 'the notes hold the secrets of the file');
 });
 
 test('a switch that could not be taken back leaves no note', () => {

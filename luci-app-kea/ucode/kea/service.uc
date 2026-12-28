@@ -254,18 +254,34 @@ export function uptime() {
 	return passed[0] + passed[1] / 1000000000.0;
 };
 
+function read_asked(ctx) {
+	let note = null;
+
+	try {
+		note = json(fs.readfile(fs.dirname(ctx.lock_file) + '/kea-asked') ?? '');
+	}
+	catch (e) {
+	}
+
+	return type(note) == 'object' && type(note.files) == 'object' ? note : null;
+}
+
 // Leave a note of when Kea was last told to read its files, and of what
 // they were then. The service for the pair needs it: procd passes a reload
 // on only when a file differs, and Kea tells when it last read a file but
 // not which one. The time is that since the start of the system, which no
 // setting of the clock moves; the note does not outlive the system either.
+// "since" is when it was first told to read the file as it is, without another one
+// in between: procd leaves a daemon alone that was started with that.
 function reading(ctx) {
-	let files = {};
+	let files = {}, since = {}, at = uptime(), last = read_asked(ctx);
 
-	for (let name in config.CONFIG_ORDER)
+	for (let name in config.CONFIG_ORDER) {
 		files[name] = config.revision(config.path(ctx, name));
+		since[name] = files[name] && last?.files?.[name] == files[name] ? last.since?.[name] ?? last.at : at;
+	}
 
-	return { at: uptime(), files };
+	return { at, files, since };
 }
 
 function note_reading(ctx, captured) {
@@ -279,15 +295,7 @@ function note_reading(ctx, captured) {
 
 // That note as { at, files }, or null.
 export function asked(ctx) {
-	let note = null;
-
-	try {
-		note = json(fs.readfile(fs.dirname(ctx.lock_file) + '/kea-asked') ?? '');
-	}
-	catch (e) {
-	}
-
-	return type(note) == 'object' && type(note.files) == 'object' ? note : null;
+	return read_asked(ctx);
 };
 
 // Leave a note of what a user takes back that was never in force: the file, or the
