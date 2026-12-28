@@ -384,11 +384,15 @@ beside that, "Unsaved Changes: Kea", with the same three buttons:
   in `/var/run/luci-app-kea/taken-back`. When the partner made the same change
   and applied it, that is not undone: the node takes it from there again. The
   partner says so itself (`made`). That it runs the version is no sign, as it
-  may never have had another one. When its daemon died of the change, it gets
-  the former file.
+  may never have had another one, and one that only saved something else for a
+  while, and has the text it ran with again, has made no change either. When its
+  daemon died of the change, it gets the former file. A socket that was missing
+  before is no such death.
 - What this leaves open: when a change of both nodes was changed once more here,
   only saved, and is then taken back, both changes go. The partner loses the
-  one it had applied. It is in a backup there, which the pages name.
+  one it had applied. It is in a backup there, which the pages name: a node
+  tells of its own change also when a later version brings back what was before
+  it.
 - When the file had been changed before, by hand or before an update, and
   nobody had applied that, the text of before is not the one Kea runs with.
   The dialog says so then, and offers no Revert. It does as well whenever
@@ -420,13 +424,19 @@ beside that, "Unsaved Changes: Kea", with the same three buttons:
   within some two seconds of the start, before the application looked once,
   passes for the file.
 - procd leaves a daemon alone at a reload whose file is the one it was started
-  with (measured), whatever Kea got since. So the backend looks before each
-  **Save & Apply** and **Reload** which daemons may have another configuration
-  than their file, and sends `config-reload` to those that are the same process
-  afterwards. One that does not answer gets `SIGHUP`, but not within half a
-  minute after its start: before Kea has read its first file the signal ends it.
-  When a daemon did not read its file, the page says so, and the change goes on
-  waiting.
+  with (measured), whatever Kea got since. So the backend looks after each
+  reload whether a daemon with a change that waits is still the same process. It
+  gives such a one six seconds, one more than procd does before it ends a process
+  that hangs. Those that were left alone go back to the page (`left`), and
+  their change goes on waiting. The page has Kea started again then. On a node of
+  a pair whose partner cannot stand in the user is asked before, as for any
+  restart, and told when it is not done.
+
+  The backend sent `config-reload` and `SIGHUP` to such a daemon for a while,
+  before any release. That is no way: with high availability a server that is
+  alone does not serve for a minute after it, and the signal ends a process
+  that has not read its first file yet, or reaches others when the process has
+  just ended.
 - While a daemon is stopped nothing waits, since its next start reads the file.
   The message after a save says that it has to be started, and so does
   **Save & Apply**.
@@ -707,12 +717,15 @@ What there is instead, in the order in which it counts:
    counts without the clock. A slow router needs some seconds before Kea
    begins to count, and that looks like a clock that was set back. Nobody can
    tell the two apart, and a change that this leaves in doubt waits for Save &
-   Apply. A file with a time the clock never had since the service looks at it
-   is older than that, or came in a time of more than half a minute in which
-   nobody looked. It counts as read by what Kea was seen to read later, or by
-   a process that was started later. Two steps before the first look, one
-   back and one forward again, leave no trace when the file was saved between
-   them: it looks older than it is.
+   Apply. The service also keeps between which two of its looks a file became
+   another one, as it goes by its revision. Only what the clock was in that time
+   counts for the change. When it was set for a moment, and set back before the
+   next look, the file has a time that the clock never showed: then the change
+   came at any time between the two looks. A file that was there at the first
+   look, with a time the clock never had since, is older than that. It counts as
+   read by what Kea was seen to read later, or by a process that was started
+   later. Two steps before the first look, one back and one forward again, leave
+   no trace when the file was saved between them: it looks older than it is.
 
    Kea also takes a configuration without a file (`config-set`), and gives
    the time of that as the one of its last reading (measured with 3.0.4). So
@@ -988,6 +1001,10 @@ network. The limits in the decoder are for damage, not for an attack.
 both have the same version. A replaced edit that was read on a node with a
 later version stays listed on the one with `0.17.0`, which knows one time
 for all nodes and not one for each. And `0.17.0` accepts more as applied.
+Before `0.17.5` a node does not say whether it made a change itself. A
+version of its own counts as its change then. When both nodes made the same
+one, and the version is that of the node with `0.17.5`, nobody can tell: taking
+it back there, where it was only saved, undoes it on the other one as well.
 So upgrade both nodes soon after each other, outside of a change that is
 under way, and end the pair before going back to a former version.
 
@@ -1173,7 +1190,9 @@ and `0.13.0` showed what that split did not cover; since `0.14.0`:
   secret of the file, or of another one that the file includes. The secrets of
   all files directly in `/etc/kea` are known and replaced, and so is the part
   of one that Kea quotes: of `ALGORITHM:NAME:KEY` in a TSIG key what stands
-  between the colons, and of the password in a URL what stands before a slash.
+  between the colons, and of the password in a URL what stands before a slash,
+  together with the words Kea puts in front of it. A part may be one letter or
+  a number: masked by itself it would go out of every line of the log.
   The same goes for the first word of a `secret-file`, which `kea-dhcp-ddns`
   quotes when it is no key. When a file
   includes one from elsewhere, or one of them is not in order, a reader gets
@@ -1197,7 +1216,10 @@ and `0.13.0` showed what that split did not cover; since `0.14.0`:
   does not ask that: the file was there before.
 - The `secret-file` of a TSIG key has to be directly in `/etc/kea`, unless the
   file on the router names it already. `kea-dhcp-ddns` reads it as root and
-  quotes its first word when that is no key, so any file could be asked for.
+  quotes its first word when that is no key, so any file could be asked for. A
+  backup may go back with another one, since it was the file of this router, and
+  so may the version of the other node of a pair, where the same was looked at
+  when it was saved.
 - Kea checks a file as root, and its errors quote what it read. An include
   directive would let a writer have Kea read any file of the router, and
   the run_script hook looks at the path it is given before it checks the

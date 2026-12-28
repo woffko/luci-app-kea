@@ -44,8 +44,9 @@ versions are alpha.
   arrive, and shows no form.
 - **Save & Apply** said that the configuration was applied, and Kea went on with
   another one, when somebody had given it that by hand and the file was then
-  the one it had been started with. Kea is told to read it now, and the page
-  says so when it does not.
+  the one it had been started with. Kea is started again now. On a router of a
+  pair whose partner cannot stand in the page asks first, and says that the
+  change waits when the answer is no.
 - A file of more than about 47 KB, or some 400 reservations, cannot be saved from
   the pages, because the web server takes 64 KB at once. The page said nothing
   about it, and says now what the reason is.
@@ -82,6 +83,9 @@ versions are alpha.
 - A node of a pair could refuse to go back to its own former file for the same
   reason, when Kea did not come up with a version of the partner, and stayed
   without a DHCP server.
+- In a pair, a change that was only saved could count as applied, and get to the
+  partner, when the clock of the router was set for a moment and set back while
+  it was saved.
 - Of two changes made while the routers did not reach each other, the earlier
   one could count when a clock had been ahead twice before.
 - Showing or saving a file with thousands of reservations and a secret takes as

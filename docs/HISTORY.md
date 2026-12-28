@@ -108,6 +108,19 @@ landed.
   commands, found two more after that: a change that was taken back came into
   force in one more way, and a node could forget over a restart of its service
   that Kea has its file.
+- One more review of the last fixes, by three agents and three that tried to
+  refute them, found 17 faults, 10 of them new in this version. The worst: the
+  first save on a router without a file was refused, and the `config-reload`
+  that the backend had begun to send left a pair without a DHCP server for 70
+  seconds when the partner was away, without a question. The command is out
+  again, and the signal for daemons that do not answer with it. The page starts
+  Kea again instead, which asks. That closed six of the 17 at once, among them one
+  in which the signal could reach every service of the router.
+- One case of the pair suite failed, once in 19 runs: a change that was only
+  saved got to the partner. The clock had been set and set back within the two
+  seconds between two looks of the service. `0.17.4` has that as well. In a
+  simulation of just this course it came 18 times in 300 runs of 15 steps, and
+  not once in 700 since.
 
 ## 2026-12-28: Release `v0.17.4`
 
