@@ -1,0 +1,605 @@
+// SPDX-License-Identifier: Apache-2.0
+
+"use strict";
+
+/*
+ * What the pages say of a call that the router did not answer, and of what is
+ * saved and not in force. The modules run with stand-ins for LuCI: "handlers" has
+ * the reply of every call by its method, or a function that gives it.
+ */
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { loadPage } = require("./luci-loader.js");
+
+const TIMEOUT = () => Promise.reject(new Error("XHR request timed out"));
+const DENIED = () => Promise.reject(new Error("RPC call to luci.kea/x failed with error -32002: Access denied"));
+/* ubus ended the call with an error, such as its own timeout */
+const STATUS = Symbol("ubus status 7");
+
+/* Text of the nodes that E() made, without the markup */
+function textOf(node) {
+	if (node == null || node === "")
+		return "";
+
+	if (Array.isArray(node))
+		return node.map(textOf).join(" ");
+
+	return typeof node === "object" && "children" in node ? textOf(node.children) : String(node);
+}
+
+function harness(handlers) {
+	const told = [];
+	const asked = [];
+	const events = [];
+	const reply = (method, args) => {
+		const handler = handlers[method];
+
+		asked.push(method);
+
+		return Promise.resolve(typeof handler === "function" ? handler(...args) : handler);
+	};
+	/* Without "reject" LuCI gives the default of "expect" for a ubus status other than 0. */
+	const declare = (options) => (...args) => reply(options.method, args).then((answer) => {
+		if (answer !== STATUS)
+			return answer;
+
+		if (options.reject)
+			throw new Error("RPC call to luci.kea/" + options.method + " failed with ubus code 7: Request timed out");
+
+		return Object.values(options.expect)[0];
+	});
+	const env = {
+		rpc: { declare },
+		ui: {
+			addNotification: (title, node, kind) => told.push({ text: textOf(node), kind }),
+			createHandlerFn: (self, fn) => (typeof fn === "string" ? self[fn] : fn).bind(self),
+			hideModal: () => {},
+			showModal: (title, nodes) => events.push(textOf(nodes))
+		},
+		changes: {
+			isDenied: (err) => /-32002/.test((err && err.message) || err),
+			refresh: () => ("refresh" in handlers ? reply("refresh", []) : Promise.resolve([]))
+		},
+		dialogs: {
+			ask: (...args) => Promise.resolve("ask" in handlers ? handlers.ask(...args) : true),
+			renderChanges: (lines) => "CHANGES " + lines.length
+		},
+		pair: { refusal: () => "refused" },
+		poll: { add: () => {} },
+		pairbox: { mount: () => {} },
+		L: {
+			resolveDefault: (promise, value) => Promise.resolve(promise).catch(() => value),
+			hasViewPermission: () => true,
+			url: (path) => path
+		},
+		window: { setTimeout: (fn) => setImmediate(fn), location: { reload: () => events.push("reload") } },
+		document: { dispatchEvent: (event) => events.push(event.name), addEventListener: () => {} },
+		CustomEvent: function(name) {
+			this.name = name;
+		}
+	};
+
+	env.backend = loadPage("kea.backend", env);
+
+	return {
+		told, asked, events, env,
+		backend: env.backend,
+		last: () => told[told.length - 1].text,
+		count: (method) => asked.filter((one) => one === method).length
+	};
+}
+
+function servicesPage(handlers, services) {
+	const page = harness({ getStatus: {}, getDaemonState: {}, setService: true, ...handlers });
+
+	page.view = loadPage("view.kea.services", page.env);
+	page.view.renderContent = () => {};
+	page.view.answered = true;
+	page.view.services = services;
+	page.view.pendingServices = { dhcp6: false };
+
+	return page;
+}
+
+const ON = { enabled: true, running: true };
+const IDLE = { enabled: true, running: false };
+const FILE = { name: "dhcp4", kind: "file", revision: "1" };
+
+test("without an answer nobody says that the service is not running", async () => {
+	/* The first question fails: nothing is asked for. */
+	let page = harness({ getServices: TIMEOUT, getWaitingRaw: [ FILE ], getPairDetails: {} });
+
+	assert.equal(await page.backend.applyConfigs([ "dhcp4" ], {}), false);
+	assert.match(page.last(), /configuration saved.*gave no answer in time.*nothing was applied/);
+	assert.equal(page.told.length, 1);
+	assert.equal(page.told[0].kind, "danger");
+	assert.equal(page.count("setInitAction"), 0);
+
+	/* The same for what waits, the state of the pair, and the services. */
+	for (const failing of [ "getServices", "getWaitingRaw", "getPairDetails" ]) {
+		page = harness({ getServices: { dhcp4: ON }, getWaitingRaw: [ FILE ], getPairDetails: {}, [failing]: TIMEOUT });
+		assert.equal(await page.backend.applyWaiting(), false, failing);
+		assert.match(page.last(), /gave no answer in time.*nothing was applied/, failing);
+		assert.equal(page.told.length, 1, failing);
+		assert.equal(page.count("setInitAction"), 0, failing);
+	}
+
+	/* The last one fails: Kea was told already. */
+	let calls = 0;
+
+	page = harness({
+		getServices: () => (calls++ ? TIMEOUT() : { dhcp4: ON }),
+		getWaitingRaw: [ FILE ], setInitAction: { result: true }
+	});
+	assert.equal(await page.backend.applyConfigs([ "dhcp4" ], {}), false);
+	assert.match(page.last(), /Kea was told to read its files.*not known/);
+	assert.equal(page.told.length, 1);
+	assert.equal(page.told[0].kind, "warning");
+	assert.deepEqual(page.events, [ "kea-applied" ]);
+});
+
+test("Kea is not told to read its files when nobody knows whether it would stop", async () => {
+	const page = harness({ getWaitingRaw: TIMEOUT, setInitAction: { result: true } });
+	const result = await page.backend.reloadKea(true);
+
+	assert.equal(result.unanswered, true);
+	assert.equal(result.result, false);
+	assert.match(result.error, /nothing was applied/);
+	assert.equal(page.count("setInitAction"), 0);
+});
+
+test("who may not see the files is told what waits all the same", async () => {
+	const page = harness({
+		getWaitingRaw: () => Promise.reject(new Error("failed with error -32002: Access denied")),
+		refresh: [ { name: "dhcp4", kind: "file" } ]
+	});
+
+	assert.deepEqual(await page.backend.getWaiting(), { items: [ { name: "dhcp4", kind: "file" } ], full: false });
+});
+
+test("a saved file is told as one that waits when nobody answers", async () => {
+	for (const [ handlers, expected ] of [
+		[ { getServices: TIMEOUT, refresh: null }, /not applied yet/ ],
+		[ { getServices: { dhcp4: ON }, refresh: null }, /not applied yet/ ],
+		[ { getServices: { dhcp4: IDLE }, refresh: null }, /is not running/ ],
+		[ { getServices: TIMEOUT, refresh: [ FILE ] }, /not applied yet/ ],
+		[ { getServices: TIMEOUT, refresh: [] }, /^kea-dhcp4: configuration saved\.$/ ],
+		[ { getServices: { dhcp4: ON }, refresh: [] }, /runs with it already/ ],
+		[ { getServices: { dhcp4: IDLE }, refresh: [] }, /is not running/ ]
+	]) {
+		const page = harness(handlers);
+
+		assert.equal(await page.backend.tellSaved("dhcp4"), true);
+		assert.match(page.last(), expected);
+		assert.equal(/not running/.test(page.last()), expected.source === "is not running");
+	}
+});
+
+test("a daemon that was switched on before is looked at after the reload of another one", async () => {
+	const waiting = [ FILE, { name: "dhcp6", kind: "on" } ];
+	const services = (dhcp6) => ({ dhcp4: ON, dhcp6, ctrl_agent: { enabled: false, running: false } });
+	const run = async (after, items) => {
+		let calls = 0;
+		const page = harness({
+			getServices: () => (calls++ ? after : services(IDLE)),
+			getWaitingRaw: items, setInitAction: { result: true }
+		});
+
+		return [ await page.backend.applyConfigs([ "dhcp4" ], {}), page.last() ];
+	};
+
+	let [ done, said ] = await run(services(IDLE), waiting);
+
+	assert.equal(done, false);
+	assert.match(said, /^kea-dhcp6: the service is not running after the reload/);
+
+	[ done, said ] = await run(services(ON), waiting);
+	assert.equal(done, true);
+	assert.match(said, /saved and applied/);
+
+	/* One that was off before and did not wait is nobody's concern here. */
+	[ done ] = await run(services(IDLE), [ FILE ]);
+	assert.equal(done, true);
+
+	/* Two of them, and each named once */
+	[ done, said ] = await run({ dhcp4: IDLE, dhcp6: IDLE }, waiting);
+	assert.equal(done, false);
+	assert.match(said, /^kea-dhcp4, kea-dhcp6: the service/);
+});
+
+test("switches that are saved: what they need is told by what is so now", async () => {
+	const pair = (dhcp4) => ({ dhcp4, dhcp6: { enabled: false, running: false } });
+
+	for (const [ services, waiting, expected ] of [
+		[ pair(ON), [], /Kea runs with them already/ ],
+		[ pair(IDLE), [], /Start Kea manually when ready/ ],
+		[ pair(ON), [ { name: "dhcp6", kind: "off" } ], /not applied yet/ ],
+		/* Another file waits, and none of the switches */
+		[ pair(ON), [ FILE ], /Kea runs with them already/ ],
+		[ pair(ON), null, /not applied yet/ ],
+		[ TIMEOUT, [], /^Kea service settings saved\.$/ ],
+		/* One that ended by itself is there for procd, and does not wait. */
+		[ { dhcp4: ON, dhcp6: IDLE }, [], /saved\. kea-dhcp6 is switched on and does not run: restart Kea/ ],
+		[ { dhcp4: IDLE, dhcp6: ON, dhcp_ddns: IDLE }, [], /saved\. kea-dhcp4, kea-dhcp-ddns is switched on/ ]
+	]) {
+		/* What the page had before says the contrary. */
+		const page = servicesPage({ getServices: services, refresh: waiting }, pair(services === TIMEOUT || services.dhcp4 === ON ? IDLE : ON));
+
+		assert.equal(await page.view.savePendingServices(false), true);
+		assert.match(page.last(), expected);
+		assert.equal(page.told.length, 1);
+		assert.deepEqual(page.view.pendingServices, {});
+	}
+});
+
+test("a switch the router gave no answer for is not told as refused", async () => {
+	const before = { dhcp4: ON, dhcp6: ON };
+	let page = servicesPage({ setService: TIMEOUT, getServices: before }, before);
+
+	assert.equal(await page.view.savePendingServices(false), false);
+	assert.match(page.last(), /gave no answer in time.*may still carry this out/);
+	assert.deepEqual(page.view.pendingServices, { dhcp6: false }, "the switch stays as the user set it");
+
+	/* It was carried out: to set the switch back is a change then. */
+	const off = { enabled: false, running: true };
+
+	page = servicesPage({ setService: TIMEOUT, getServices: { dhcp4: ON, dhcp6: off } }, before);
+	assert.equal(await page.view.savePendingServices(false), false);
+	assert.deepEqual([ page.view.pendingServices, page.view.services.dhcp6 ], [ {}, off ]);
+	page.view.setPendingService("dhcp6", true);
+	assert.deepEqual(page.view.pendingServices, { dhcp6: true });
+
+	page = servicesPage({ setService: false, getServices: before }, before);
+	assert.equal(await page.view.savePendingServices(false), false);
+	assert.match(page.last(), /Failed to save/);
+	assert.equal(page.told.length, 1);
+});
+
+test("one switch that is refused, and one without an answer", async () => {
+	const before = { dhcp4: ON, dhcp6: ON };
+	let page = servicesPage({ setService: (name) => (name === "dhcp4" ? false : TIMEOUT()), getServices: before }, before);
+
+	page.view.pendingServices = { dhcp4: false, dhcp6: false };
+	assert.equal(await page.view.savePendingServices(false), false);
+	assert.match(page.last(), /gave no answer in time/);
+
+	/* The others are saved, and the note at the top has to tell it. */
+	page = servicesPage({ setService: (name) => name === "dhcp4", refresh: [], getServices: before }, before);
+	page.view.pendingServices = { dhcp4: false, dhcp6: false };
+	assert.equal(await page.view.savePendingServices(false), false);
+	assert.equal(page.count("refresh"), 1);
+});
+
+test("Save & Apply of the switches does not start a Kea that was stopped meanwhile", async () => {
+	for (const [ services, expected, actions ] of [
+		[ { dhcp4: IDLE }, /Start Kea manually/, 0 ],
+		[ TIMEOUT, /not applied yet/, 0 ],
+		[ { dhcp4: ON }, /init action completed/, 1 ]
+	]) {
+		const page = servicesPage({ getServices: services, getWaitingRaw: [], setInitAction: { result: true } }, { dhcp4: ON });
+
+		await page.view.saveAndApply();
+		assert.match(page.last(), expected);
+		assert.equal(page.told.length, 1);
+		assert.equal(page.count("setInitAction"), actions);
+	}
+});
+
+test("without an answer the page goes on showing the services as they were", async () => {
+	const page = servicesPage({ getServices: TIMEOUT, getStatus: TIMEOUT }, { dhcp4: ON });
+
+	page.view.status = { init_installed: true };
+	page.view.daemons = { dhcp4: { reachable: true } };
+	page.view.pendingServices = { dhcp4: true };
+	await page.view.refresh();
+	assert.deepEqual(page.view.services, { dhcp4: ON });
+	assert.deepEqual([ page.view.status, page.view.daemons ], [ { init_installed: true }, { dhcp4: { reachable: true } } ]);
+	assert.deepEqual(page.view.pendingServices, { dhcp4: true }, "nobody knows whether the router has it");
+	assert.equal(page.view.answered, false);
+	assert.match(textOf(page.view.renderInitSection()), /gave no answer in time/);
+
+	page.env.rpc = null;
+
+	const other = servicesPage({ getServices: { dhcp4: IDLE } }, { dhcp4: ON });
+
+	await other.view.refresh();
+	assert.deepEqual(other.view.services, { dhcp4: IDLE });
+	assert.doesNotMatch(textOf(other.view.renderInitSection()), /gave no answer/);
+});
+
+test("a dnsmasq that gave no answer is not told as failed", async () => {
+	let page = servicesPage({ setConflictAction: TIMEOUT }, { dhcp4: ON });
+
+	await page.view.handleConflictAction("dnsmasq", "restart");
+	assert.match(page.last(), /gave no answer in time/);
+
+	page = servicesPage({ setConflictAction: false }, { dhcp4: ON });
+	await page.view.handleConflictAction("dnsmasq", "restart");
+	assert.match(page.last(), /Service action failed/);
+});
+
+test("the page Setup shows the note, and says what a running kea-dhcp4 needs", async () => {
+	const written = { result: true, reason: "written" };
+
+	for (const [ reply, waiting, running, expected ] of [
+		[ written, [ FILE ], true, /not applied yet/ ],
+		[ written, [], false, /start kea-dhcp4 on the Services page/ ],
+		[ written, [], true, /runs with it already/ ],
+		[ written, null, true, /not applied yet/ ],
+		[ written, null, false, /start kea-dhcp4 on the Services page/ ],
+		[ TIMEOUT, [], true, /gave no answer in time/ ]
+	]) {
+		const page = harness({ setupFromDnsmasq: reply, refresh: waiting });
+		const view = loadPage("view.kea.setup", page.env);
+
+		view.running = running;
+		view.reload = () => Promise.resolve();
+		await view.handleWrite(false);
+		assert.ok(page.count("refresh") > 0);
+		assert.match(page.last(), expected);
+	}
+});
+
+test("the page Setup is drawn again, and goes by kea-dhcp4 as it is then", async () => {
+	for (const [ after, waiting, running, expected, says ] of [
+		/* Another file waits. */
+		[ ON, [ { name: "dhcp6", kind: "file" } ], true, /runs with it already/, false ],
+		[ IDLE, [ { name: "dhcp6", kind: "file" } ], false, /start kea-dhcp4 on the Services page/, true ],
+		/* Nobody answers any more: it is told by what was known. */
+		[ TIMEOUT, null, true, /not applied yet/, false ]
+	]) {
+		const page = harness({
+			setupFromDnsmasq: { result: true, reason: "written" }, refresh: waiting, getStatus: {}, nodes: {},
+			getServices: after === TIMEOUT ? TIMEOUT : { dhcp4: after }
+		});
+		const view = loadPage("view.kea.setup", page.env);
+		let drawn = "";
+
+		/* What the page had before says the contrary, when the router answers. */
+		view.running = after === IDLE || after === TIMEOUT;
+		view.node = { replaceChildren: (node) => (drawn += textOf(node)) };
+		await view.handleWrite(false);
+		assert.match(page.last(), expected);
+		assert.equal(view.running, running);
+		assert.equal(/kea-dhcp4 is not running/.test(drawn), says);
+		assert.match(drawn, /Kea Setup/);
+	}
+});
+
+test("why the leases were not moved", async () => {
+	for (const [ reason, expected ] of [ [ "kea-not-running", /does not answer: start it first/ ], [ "no leases", /were not moved: no leases/ ] ]) {
+		const page = harness({ moveDnsmasqLeases: { result: false, reason } });
+
+		await loadPage("view.kea.setup", page.env).handleMoveLeases();
+		assert.match(page.last(), expected);
+	}
+});
+
+test("a call that ubus ended with an error is one without an answer", async () => {
+	for (const failing of [ "getServices", "getPairDetails" ]) {
+		const page = harness({ getServices: { dhcp4: ON }, getWaitingRaw: [ FILE ], getPairDetails: {}, [failing]: STATUS });
+
+		assert.equal(await page.backend.applyWaiting(), false, failing);
+		assert.match(page.last(), /gave no answer in time.*nothing was applied/, failing);
+	}
+
+	await assert.rejects(harness({ getPairDetails: DENIED, getPair: STATUS }).backend.askPair());
+
+	let page = servicesPage({ getServices: STATUS }, { dhcp4: ON });
+
+	await page.view.refresh();
+	assert.deepEqual([ page.view.answered, page.view.services ], [ false, { dhcp4: ON } ]);
+
+	page = servicesPage({ setService: STATUS, setConflictAction: STATUS, getServices: STATUS }, { dhcp4: ON });
+	await page.view.savePendingServices(false);
+	assert.match(page.last(), /gave no answer in time/);
+	await page.view.handleConflictAction("dnsmasq", "restart");
+	assert.match(page.last(), /gave no answer in time/);
+});
+
+test("who may not see the details of a pair gets what everybody may see", async () => {
+	const page = harness({ getPairDetails: DENIED, getPair: { me: "a" } });
+
+	assert.deepEqual(await page.backend.getPair(), { me: "a" });
+	assert.deepEqual(await page.backend.askPair(), { me: "a" });
+});
+
+test("a call that this user may not do is not told as one without an answer", async () => {
+	const page = servicesPage({ setService: DENIED, setConflictAction: DENIED, setInitAction: DENIED, moveDnsmasqLeases: DENIED,
+		reserveLease: DENIED, getServices: { dhcp4: ON } }, { dhcp4: ON });
+
+	await page.view.handleConflictAction("dnsmasq", "restart");
+	await page.view.handleInitAction("stop");
+	await page.view.savePendingServices(false);
+	await loadPage("view.kea.setup", page.env).handleMoveLeases();
+	await page.backend.reserveLease("dhcp4", "00:00:5e:00:53:01", "192.0.2.10", "");
+	assert.equal(page.told.length, 5);
+
+	for (const { text } of page.told) {
+		assert.match(text, /no permission/);
+		assert.doesNotMatch(text, /no answer|may still/);
+	}
+});
+
+test("after a call that changes something nobody says that nothing was applied", async () => {
+	const page = harness({ setupFromDnsmasq: TIMEOUT, moveDnsmasqLeases: TIMEOUT, setPair: TIMEOUT });
+
+	for (const reply of [ await page.backend.setPair("start", null), await page.backend.setupFromDnsmasq(false, {}),
+		await page.backend.moveDnsmasqLeases() ])
+		assert.match(String(reply.error), /may still carry this out/);
+});
+
+test("a reservation without an answer may have been made", async () => {
+	const reserve = (page) => page.backend.reserveLease("dhcp4", "00:00:5e:00:53:01", "192.0.2.10", "");
+	let page = harness({ reserveLease: TIMEOUT, refresh: [ FILE ] });
+
+	assert.equal(await reserve(page), false);
+	assert.match(page.last(), /^kea-dhcp4: The router gave no answer in time.*may still carry this out/);
+	assert.doesNotMatch(page.last(), /not reserved/);
+	assert.equal(page.count("refresh"), 1);
+
+	page = harness({ reserveLease: { result: false, error: "in use" } });
+	assert.equal(await reserve(page), false);
+	assert.match(page.last(), /the address was not reserved: in use/);
+
+	page = harness({ reserveLease: { result: true }, getServices: { dhcp4: ON }, getWaitingRaw: [ FILE ], setInitAction: { result: true } });
+	assert.equal(await reserve(page), true);
+	assert.match(page.last(), /saved and applied/);
+});
+
+test("the note at the top is asked for again after a question without an answer", async () => {
+	const page = harness({ getServices: TIMEOUT, refresh: [ FILE ] });
+
+	await page.backend.applyConfigs([ "dhcp4" ], {});
+	assert.equal(page.count("refresh"), 1);
+});
+
+test("the list of what waits is there without an answer, too", async () => {
+	const found = await harness({ getWaitingRaw: TIMEOUT }).backend.getWaiting();
+
+	assert.deepEqual([ found.items, found.full ], [ [], false ]);
+	assert.match(String(found.error), /nothing was applied/);
+});
+
+test("without an answer nobody says that nothing waits", async () => {
+	const page = harness({ getServices: TIMEOUT, getWaitingRaw: [], getPairDetails: {} });
+
+	assert.equal(await page.backend.applyWaiting(), false);
+	assert.match(page.last(), /gave no answer in time/);
+});
+
+test("the switches that wait are applied, and told by what they are", async () => {
+	const OFF = { enabled: false, running: false };
+	const ENDING = { enabled: false, running: true };
+	const run = async (items, before, after, shown) => {
+		let calls = 0;
+		const page = harness({
+			getServices: () => (calls++ < 2 ? before : after), getPairDetails: {}, getWaitingRaw: items,
+			setInitAction: (action) => ({ result: page.actions.push(action) > 0 })
+		});
+
+		page.actions = [];
+
+		return [ await page.backend.applyWaiting(shown), page.told.map((one) => one.text).join(" | "), page.actions ];
+	};
+	const on = { name: "dhcp6", kind: "on" }, off = { name: "dhcp6", kind: "off" };
+
+	let [ done, said, actions ] = await run([ on ], { dhcp4: ON, dhcp6: IDLE }, { dhcp4: ON, dhcp6: ON });
+
+	assert.deepEqual([ done, actions ], [ true, [ "reload" ] ]);
+	assert.match(said, /^kea-dhcp6: configuration saved and applied/);
+
+	/* One that is switched off is to stop. */
+	[ done, said, actions ] = await run([ off ], { dhcp4: ON, dhcp6: ENDING }, { dhcp4: ON, dhcp6: OFF });
+	assert.deepEqual([ done, actions ], [ true, [ "reload" ] ]);
+	assert.match(said, /^Kea: configuration saved and applied/);
+
+	/* That is no failure either when its file waits as well. */
+	const file6 = { name: "dhcp6", kind: "file" };
+
+	[ done, said ] = await run([ file6, off ], { dhcp4: ON, dhcp6: ENDING }, { dhcp4: ON, dhcp6: OFF });
+	assert.equal(done, true);
+	assert.match(said, /^kea-dhcp6: configuration saved\. The daemon is switched off and does not run any more\.$/);
+	[ done, said ] = await run([ FILE, file6, off ], { dhcp4: ON, dhcp6: ENDING }, { dhcp4: ON, dhcp6: OFF });
+	assert.equal(done, true);
+	assert.match(said, /kea-dhcp6: .*switched off.* \| kea-dhcp4: configuration saved and applied/);
+	[ done, said ] = await run([ FILE, file6, off ], { dhcp4: ON, dhcp6: ENDING }, { dhcp4: IDLE, dhcp6: OFF });
+	assert.equal(done, false);
+	assert.match(said, /\| kea-dhcp4: the service is not running after the reload/);
+
+	/* A reload would start a Kea that was stopped, maybe while the user looked at the list. */
+	for (const items of [ [ off ], [ on ], [ FILE, on ] ]) {
+		[ done, said, actions ] = await run([], { dhcp4: IDLE }, { dhcp4: ON }, items);
+		assert.deepEqual([ done, actions ], [ false, [] ]);
+		assert.match(said, /^There are no changes to apply to a running service\. kea-dhcp4 is switched on/);
+	}
+
+	/* procd starts no daemon again for the file it was started with. */
+	for (const [ now, action ] of [ [ "a", "restart" ], [ "b", "reload" ] ]) {
+		[ done, said, actions ] = await run([ { ...FILE, was: "a", now, unsure: true } ], { dhcp4: ON }, { dhcp4: ON });
+		assert.deepEqual([ done, actions ], [ true, [ action ] ]);
+	}
+});
+
+test("a daemon that nobody asked for is told when the reload ends it, and once", async () => {
+	for (const items of [ [ FILE ], [ FILE, { name: "dhcp6", kind: "on" } ] ]) {
+		let calls = 0;
+		const page = harness({
+			getServices: () => (calls++ ? { dhcp4: ON, dhcp6: IDLE } : { dhcp4: ON, dhcp6: ON }),
+			getWaitingRaw: items, setInitAction: { result: true }
+		});
+
+		assert.equal(await page.backend.applyConfigs([ "dhcp4" ], {}), false);
+		assert.match(page.last(), /^kea-dhcp6: the service is not running after the reload/);
+	}
+});
+
+test("the page says at once that the services gave no answer", async () => {
+	for (const [ services, expected ] of [ [ TIMEOUT, true ], [ { dhcp4: ON }, false ] ]) {
+		const page = servicesPage({ getServices: services }, null);
+		const shown = textOf(page.view.render(await page.view.load()));
+
+		assert.equal(/What is shown here of the services may not be so/.test(shown), expected);
+		assert.equal(page.view.answered, !expected);
+	}
+});
+
+test("the box of a pair stays as it was when the router gives no answer", async () => {
+	const pair = { ...loadPage("kea.pair", {}) };
+	let state = { me: "a", level: "bad" };
+	const page = harness({ getPairDetails: () => (state ? state : TIMEOUT()) });
+
+	pair.describe = (given) => ({ kind: given.level || "none", title: "T", lines: [], replaced: [] });
+
+	const box = loadPage("kea.pairbox", { ...page.env, pair, widgets: { notice: (kind) => "BOX " + kind } });
+	let shown = [ "nothing yet" ];
+	let look;
+
+	page.env.poll.add = (fn) => (look = fn);
+	await box.mount({ replaceChildren: (...nodes) => (shown = nodes), querySelectorAll: () => [] }, false);
+	assert.match(String(shown), /^BOX danger/);
+	state = null;
+	await look();
+	assert.match(String(shown), /^BOX danger/);
+	state = { me: "a" };
+	await look();
+	assert.deepEqual(shown, []);
+});
+
+test("the dialog says when nobody can tell what Kea runs with", async () => {
+	const show = async (item) => {
+		const page = harness({ getWaitingRaw: [ { ...FILE, path: "/etc/kea/kea-dhcp4.conf", ...item } ] });
+
+		await loadPage("kea.waiting", page.env).open();
+
+		return page.events[0];
+	};
+	const sure = await show({ was: "a\n", now: "b\n", unsure: false });
+	const other = await show({ was: "a\n", now: "b\n", unsure: true });
+	const same = await show({ was: "a\n", now: "a\n", unsure: true });
+
+	assert.match(sure, /CHANGES [1-9].*Revert/);
+	assert.doesNotMatch(sure, /Nobody can tell/);
+	assert.match(other, /Nobody can tell what Kea runs with.*CHANGES [1-9]/);
+	assert.doesNotMatch(other, /Revert|again as it was/);
+	assert.match(same, /again as it was before it was changed.*Nobody can tell/);
+	assert.doesNotMatch(same, /CHANGES|Revert/);
+	assert.match(same, /Save & Apply/);
+});
+
+test("a dry run without an answer is none, and the leases are told as not answered for", async () => {
+	const page = harness({ setupFromDnsmasq: TIMEOUT, moveDnsmasqLeases: TIMEOUT, setPair: TIMEOUT, getPairDetails: TIMEOUT });
+
+	assert.equal(await page.backend.setupFromDnsmasq(true, {}), null);
+	assert.equal((await page.backend.setupFromDnsmasq(false, {})).unanswered, true);
+	assert.equal((await page.backend.moveDnsmasqLeases()).unanswered, true);
+	assert.equal((await page.backend.setPair("start", null)).unanswered, true);
+	/* The box asks again in a moment. */
+	assert.deepEqual(await page.backend.getPair(), {});
+
+	const view = loadPage("view.kea.setup", page.env);
+
+	await view.handleMoveLeases();
+	assert.match(page.last(), /gave no answer in time/);
+});

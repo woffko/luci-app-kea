@@ -15,14 +15,16 @@ var callStatus = rpc.declare({
 var callServices = rpc.declare({
 	object: "luci.kea",
 	method: "getServices",
-	expect: { services: {} }
+	expect: { services: {} },
+	reject: true
 });
 
 var callSetService = rpc.declare({
 	object: "luci.kea",
 	method: "setService",
 	params: [ "name", "enabled" ],
-	expect: { result: false }
+	expect: { result: false },
+	reject: true
 });
 
 var callInitAction = rpc.declare({
@@ -36,7 +38,8 @@ var callConflictAction = rpc.declare({
 	object: "luci.kea",
 	method: "setConflictAction",
 	params: [ "name", "action" ],
-	expect: { result: false }
+	expect: { result: false },
+	reject: true
 });
 
 var SERVICE_ORDER = [
@@ -213,7 +216,7 @@ return view.extend({
 	load: function() {
 		return Promise.all([
 			L.resolveDefault(callStatus(), {}),
-			L.resolveDefault(callServices(), {}),
+			L.resolveDefault(callServices(), null),
 			backend.getDaemonState()
 		]);
 	},
@@ -222,13 +225,22 @@ return view.extend({
 		var self = this;
 
 		return Promise.all([
-			L.resolveDefault(callStatus(), {}),
-			L.resolveDefault(callServices(), {}),
+			L.resolveDefault(callStatus(), null),
+			L.resolveDefault(callServices(), null),
 			backend.getDaemonState()
 		]).then(function(data) {
-			self.status = data[0] || {};
-			self.services = data[1] || {};
-			self.daemons = data[2] || {};
+			/* Without an answer all stays as it was: "Stopped" or "Missing" would be a guess. */
+			self.answered = !!data[1];
+			self.status = data[0] || self.status || {};
+			self.services = data[1] || self.services || {};
+			self.daemons = self.answered || !self.daemons ? data[2] || {} : self.daemons;
+
+			/* What the router has by now is no change any more. */
+			Object.keys(data[1] ? self.pendingServices || {} : {}).forEach(function(name) {
+				if (boolValue(self.pendingServices[name]) === boolValue((self.services[name] || {}).enabled))
+					delete self.pendingServices[name];
+			});
+
 			self.renderContent();
 		});
 	},
@@ -273,31 +285,55 @@ return view.extend({
 		}
 
 		return Promise.all(names.map(function(name) {
-			return L.resolveDefault(callSetService(name, boolValue(pending[name])), false);
+			return callSetService(name, boolValue(pending[name])).catch(backend.unanswered);
 		})).then(function(results) {
-			var i;
+			var failed = results.filter(function(result) {
+				return result !== true;
+			});
 
-			for (i = 0; i < results.length; i++) {
-				if (!results[i]) {
-					ui.addNotification(null, E("p", _("Failed to save one or more Kea service settings.")), "danger");
+			if (failed.length) {
+				ui.addNotification(null, E("p", {}, [ (failed.filter(function(result) {
+					return result && result.unanswered;
+				})[0] || {}).error || _("Failed to save one or more Kea service settings.") ]), "danger");
+
+				/* The others are saved, and one without an answer may be. */
+				return Promise.all([ changes.refresh(), self.refresh() ]).then(function() {
 					return false;
-				}
+				});
 			}
 
 			self.pendingServices = {};
 
-			return changes.refresh().then(function(waiting) {
-				/* While Kea is stopped nothing waits: its next start goes by the switches. */
+			return Promise.all([ changes.refresh(), self.refresh() ]).then(function(data) {
 				if (!silent)
-					ui.addNotification(null, E("p", !waiting || waiting.length ?
-						_("Kea service settings saved, not applied yet. Apply them with Save & Apply, or with Unsaved Changes at the top of the page.") :
-						_("Kea service settings saved. Start Kea manually when ready.")), "info");
+					ui.addNotification(null, E("p", {}, [ self.toldOfSwitches(data[0]) ]), "info");
 
-				return self.refresh();
-			}).then(function() {
 				return true;
 			});
 		});
+	},
+
+	/*
+	 * What the switches that were saved need to come into force. "waiting" is what
+	 * changes.refresh() gave: null without an answer.
+	 */
+	toldOfSwitches: function(waiting) {
+		if (!waiting || waiting.some(function(item) {
+			return item.kind !== "file";
+		}))
+			return _("Kea service settings saved, not applied yet. Apply them with Save & Apply, or with Unsaved Changes at the top of the page.");
+
+		/* Every switch is as it was when Kea was started, or Kea is stopped and its next start goes by them. */
+		if (!this.answered)
+			return _("Kea service settings saved.");
+
+		if (!hasAnyRunningService(this.services))
+			return _("Kea service settings saved. Start Kea manually when ready.");
+
+		/* One that ended by itself waits for nothing, and a reload does not start it. */
+		return backend.idleServices(this.services) ?
+			_("Kea service settings saved. %s is switched on and does not run: restart Kea to start it.").format(backend.idleServices(this.services)) :
+			_("Kea service settings saved. Kea runs with them already.");
 	},
 
 	handleSave: function() {
@@ -310,7 +346,6 @@ return view.extend({
 
 	saveAndApply: function() {
 		var self = this;
-		var wasRunning = hasAnyRunningService(this.services || {});
 
 		/* What was saved before may still wait to be applied. */
 		if (!Object.keys(this.pendingServices || {}).length)
@@ -323,9 +358,10 @@ return view.extend({
 			if (!saved)
 				return;
 
-			if (!wasRunning) {
-				ui.addNotification(null, E("p", _("Kea service settings saved. Start Kea manually when ready.")), "info");
-				return self.refresh();
+			/* As it is now: a restart would start a Kea that was stopped meanwhile. */
+			if (!self.answered || !hasAnyRunningService(self.services)) {
+				ui.addNotification(null, E("p", {}, [ self.toldOfSwitches(self.answered ? [] : null) ]), "info");
+				return;
 			}
 
 			return self.handleInitAction("restart", _("Kea service settings saved, not applied yet. Apply them with Save & Apply, or with Unsaved Changes at the top of the page."));
@@ -366,9 +402,9 @@ return view.extend({
 	handleConflictAction: function(name, action) {
 		var self = this;
 
-		return callConflictAction(name, action).then(function(result) {
-			if (!result) {
-				ui.addNotification(null, E("p", _("Service action failed.")), "danger");
+		return callConflictAction(name, action).catch(backend.unanswered).then(function(result) {
+			if (result !== true) {
+				ui.addNotification(null, E("p", {}, [ result && result.unanswered ? result.error : _("Service action failed.") ]), "danger");
 				return;
 			}
 
@@ -400,6 +436,8 @@ return view.extend({
 		];
 
 		return E("div", { "class": "cbi-section" }, [
+			this.answered ? "" : E("p", { "class": "alert-message warning kea-unanswered" },
+				_("The router gave no answer in time. What is shown here of the services may not be so: load the page again in a moment.")),
 			E("h3", _("Init Service")),
 			E("table", { "class": "table" }, [
 				E("tr", { "class": "tr table-titles" }, [
@@ -531,6 +569,7 @@ return view.extend({
 
 	render: function(data) {
 		this.status = data[0] || {};
+		this.answered = !!data[1];
 		this.services = data[1] || {};
 		this.daemons = data[2] || {};
 		this.pendingServices = {};

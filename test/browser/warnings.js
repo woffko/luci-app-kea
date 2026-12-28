@@ -407,6 +407,22 @@ main(async (page) => {
 		state.lost = [];
 		ok("without an answer nobody is told that nothing waits, and the note stays");
 
+		state.running = true;
+		state.blocked = [];
+		await openPage(page, "dhcp4", "Kea DHCPv4");
+		state.lost = [ "getServices" ];
+		await footerButton(page, "Save & Apply").click();
+		await expectNotification(page, "so nothing was applied");
+		assert.equal(await page.locator(".alert-message", { hasText: "not running" }).count(), 0);
+		assert.deepEqual(state.blocked, []);
+		await openPage(page, "services", "Kea Services");
+		await page.locator("#view .kea-unanswered").waitFor();
+		state.lost = [];
+		await openPage(page, "services", "Kea Services");
+		assert.equal(await page.locator("#view .kea-unanswered").count(), 0);
+		state.running = false;
+		ok("nor that a service is stopped of which nobody knows");
+
 		/* ---- a daemon that was switched off on a node of a pair ---- */
 
 		const mine = { me: "0123456789abcdef", problems: [ { node: "0123456789abcdef", item: "services", code: "not-applied", level: "wait" } ] };

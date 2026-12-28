@@ -206,7 +206,7 @@ return view.extend({
 			E("div", { "class": "cbi-section" }, [
 				E("h3", [ config.path || this.currentName ]),
 				config.withheld ? E("div", { "class": "alert-message warning kea-withheld" },
-					_("This file has a secret in it and an error, so nobody can tell where the secret begins and ends. Only a user who may change the file gets to see it.")) : "",
+					_("There is a secret in this file, and nobody can tell where it begins and ends: the file has an error, or it includes a piece of another file. Only a user who may change the file gets to see it.")) : "",
 				this.textarea,
 				this.syntaxNode,
 				E("div", { "class": "right", "style": "margin-top: .5rem" }, E("button", {

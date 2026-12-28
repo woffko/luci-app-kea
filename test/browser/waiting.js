@@ -192,6 +192,16 @@ main(async (page) => {
 		await row.locator("span", { hasText: /^Stopped$/ }).waitFor();
 		assert.equal(await running("dhcp_ddns"), false);
 		ok("the dialog stops one that was switched off, and the page shows it");
+
+		await openPage(page, "services", "Kea Services");
+		await row.locator("input[type=checkbox]").check();
+		await footerButton(page, "Save").click();
+		await expectNotification(page, "Kea service settings saved, not applied yet");
+		await row.locator("input[type=checkbox]").uncheck();
+		await footerButton(page, "Save").click();
+		await expectNotification(page, "Kea service settings saved. Kea runs with them already.");
+		await note.waitFor({ state: "detached" });
+		ok("a switch that is set back needs nothing, and nobody is told to start a Kea that runs");
 	}
 	finally {
 		await call(page, "setInitAction", { action: "stop", anyway: true });

@@ -56,7 +56,7 @@ return baseclass.extend({
 		var refresh = function() {
 			changes.refresh();
 
-			return backend.getPair().then(function(state) {
+			return backend.askPair().then(function(state) {
 				var said = pair.describe(state);
 				var text = JSON.stringify(said);
 
@@ -73,7 +73,7 @@ return baseclass.extend({
 
 					return backend.setPair(action, state.lost).then(function(reply) {
 						if (!reply.result) {
-							backend.notify(pair.refusal(state, reply), "danger");
+							backend.notify(reply.unanswered ? reply.error : pair.refusal(state, reply), "danger");
 							shown = null;
 
 							return refresh();
@@ -88,6 +88,8 @@ return baseclass.extend({
 						return wait(SOON).then(refresh);
 					});
 				}));
+			}, function() {
+				/* Without an answer it stays as it was. */
 			});
 		};
 

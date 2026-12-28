@@ -23,9 +23,11 @@ function describe(item) {
 
 	return E("div", {}, [
 		E("h5", {}, [ name + (item.path ? ": " + item.path : "") ]),
-		item.unsure ? E("p", { "class": "alert-message warning kea-unsure" },
-			_("This file had been changed before, outside these pages or before the last update, and nobody had applied that. So Kea runs with a still older text, and more may change than is shown here.")) : "",
-		item.was != null ? dialogs.renderChanges(model.lineDiff(item.was, item.now)) : ""
+		item.unsure ? E("p", { "class": "alert-message warning kea-unsure" }, [
+			item.was === item.now ? _("The file is again as it was before it was changed.") + " " : "",
+			_("Nobody can tell what Kea runs with: the file had been changed before and not applied, or Kea was given another configuration, or it does not answer now. More may change than is shown here.")
+		]) : "",
+		item.was != null && (!item.unsure || item.was !== item.now) ? dialogs.renderChanges(model.lineDiff(item.was, item.now)) : ""
 	]);
 }
 
