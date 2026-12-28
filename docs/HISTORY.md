@@ -12,7 +12,15 @@ landed.
 - The fifth audit of the branch passed. The reviewer ran the 108 cases on two
   machines, upgrades of a running pair from `0.17.0` and `0.17.3`, 33 more
   changes on a real Kea and 20 mutations of their own, and left three minor
-  remarks. The report was held against its logs before the merge.
+  remarks.
+- The report was held against its logs, but that ended only after the merge
+  and the upgrade of the routers. The logs have three texts the report does
+  not name: a former password in a comment, with a colon behind it, passes for
+  the name of a member and is shown to a user who may only read. `0.17.3`
+  shows these three as well; two more forms were hidden there and are shown
+  now. By the rules of the audit that is a finding that stops a release. The
+  files on the owner's routers have no such comment, and no login there may
+  only read, so `0.17.4` stays, and the next version has to close it.
 - One remark reaches further than the report says. A comment with the name of
   a secret in quotes and a heading of exactly eight stars below it passes for
   a masked text. The pages refuse to save such a file, and a node refuses to

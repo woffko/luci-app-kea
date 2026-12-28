@@ -1079,6 +1079,9 @@ Kea, on OpenWrt.
   start.
 - `kea-dhcp-ddns` and `kea-ctrl-agent` have no check that loads their hook
   libraries.
+- A former password in quotes in a comment is shown to a user who may only
+  read when a colon follows it. The password in use is hidden, and so is one
+  in a comment without the colon.
 - Showing or saving a file that has a secret takes nearly twice as long as in
   `0.17.3`, since every comment and line is searched for one. It matters with
   thousands of reservations only: 2.8 seconds instead of 1.6 for 5000 on the

@@ -431,6 +431,7 @@ so a difference between the nodes is a fault, not an option. In `0.17.0`.
 - [x] Close the findings of two independent reviews (`0.17.1`), of their
       second round (`0.17.2`), and of the third one, with four audits of the
       fixes that did not pass and a fifth one that did (`0.17.4`).
+- [ ] Hide a former password in a comment also when a colon follows it.
 - [ ] Close the minor remarks of that audit: a heading of exactly eight stars
       in a comment passes for a masked secret, which also stops a node from
       going back to such a file.
