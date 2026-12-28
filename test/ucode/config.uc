@@ -1622,7 +1622,10 @@ test('the key in a file of its own is masked in what Kea says of it', () => {
 
 	for (let row in [ [ 'UmVhbFNlY3JldA', 'UmVhbFNlY3JldA' ], [ '  UmVhbFNlY3JldA a comment\n', 'UmVhbFNlY3JldA' ],
 	                  [ 'hmac-sha256:kea-key:UmVhbFNlY3JldA', 'UmVhbFNlY3JldA' ], [ 'x:Real-Bits:rest-of-it', 'Real-Bits' ],
-	                  [ 'x:y:Real:And:More', 'Real:And:More' ] ]) {
+	                  [ 'x:y:Real:And:More', 'Real:And:More' ],
+	                  // All that C++ takes for a blank ends the word, and it may be of any length.
+	                  [ "\f\vUmVhbFNlY3JldA\vmore", 'UmVhbFNlY3JldA' ], [ sprintf('%5000s', '') + 'UmVhbFNlY3JldA', 'UmVhbFNlY3JldA' ],
+	                  [ replace(sprintf('%5000s', ''), ' ', 'x') + 'Tail', replace(sprintf('%5000s', ''), ' ', 'x') + 'Tail' ] ]) {
 		fs.writefile(key_file, row[0]);
 		equal([ row[0], said(row[1]) ], [ row[0], said(M) ]);
 	}
@@ -1636,7 +1639,29 @@ test('the key in a file of its own is masked in what Kea says of it', () => {
 	// The same key in the configuration
 	fs.writefile(ddns, '{ "DhcpDdns": { "tsig-keys": [ { "secret": "hmac-sha512:ns1:UmVhbFNlY3JldA==" }, { "secret": "kea:Real:Pass" } ] } }');
 	equal([ said('UmVhbFNlY3JldA=='), said('Real'), said('kea') ], [ said(M), said(M), said('kea') ]);
+	fs.writefile(ddns, '{ "DhcpDdns": { "tsig-keys": [ { "secret": "UmVhbFNlY3JldA:hmac-sha256:128\\n" } ] } }');
+	equal(said('UmVhbFNlY3JldA'), said(M));
 	fs.unlink(ddns);
+});
+
+// A page that found no file says so, and gets no other one in its place.
+test('a file that was not there is saved for the first time, and is not written over', () => {
+	for (let name in config.CONFIG_ORDER) {
+		let file = config.path(ctx, name), there = fs.readfile(file);
+		let content = `{ "${config.CONFIGS[name].root}": {} }`;
+
+		fs.unlink(file);
+		equal([ name, config.save(ctx, name, content, 'none').result, fs.readfile(file) ], [ name, true, content ]);
+
+		let again = config.save(ctx, name, content + '\n', 'none');
+
+		equal([ again.result, again.changed, fs.readfile(file) ], [ false, true, content ]);
+		equal(config.save(ctx, name, content + '\n', config.revision(file)).result, true);
+		fs.unlink(file);
+
+		if (there != null)
+			fs.writefile(file, there);
+	}
 });
 
 test('only a file of the configuration directory may be named for a key', () => {
@@ -1659,6 +1684,13 @@ test('only a file of the configuration directory may be named for a key', () => 
 	// Who set up the router chose that place, and goes on using the pages.
 	fs.writefile(ddns, text('/etc/keys/ddns.key'));
 	equal([ refused('/etc/keys/ddns.key'), refused('/etc/keys/other.key') ], [ false, true ]);
+
+	// So does the other node of a pair, whose file this one does not have yet. An include
+	// from elsewhere goes to no other node.
+	fs.unlink(ddns);
+	equal(config.save(ctx, 'dhcp_ddns', text('/etc/keys/ddns.key')).result, false);
+	equal(config.save(ctx, 'dhcp_ddns', '{ <?include "/etc/keys/ddns.json"?> }', '', () => true, config.SHARED).result, false);
+	equal(config.save(ctx, 'dhcp_ddns', text('/etc/keys/ddns.key'), '', () => true, config.SHARED).result, true);
 	fs.unlink(ddns);
 });
 
@@ -1677,6 +1709,19 @@ test('a part of a secret that Kea quotes is masked as well', () => {
 
 	for (let value in [ '[ 123456789012345678901 ]', '{ "yy": "xx", "zz": 123456789012345678901 }', '[ "x", 1, 123456789012345678901 ]' ])
 		equal([ value, config.mask_known(ctx, 'out of range: 123456789012345678901', `{ "password": ${value} }`) ], [ value, `out of range: ${M}` ]);
+});
+
+// A part of one letter would be taken out of each line, and give away what it is.
+test('no part of a password is masked that Kea does not quote', () => {
+	let line = 'Dec 28 10:03:14 kea-dhcp4[2411]: INFO lease 192.0.2.10 for 1 hour, port 8000';
+
+	for (let text in [ '{ "password": "Winter:1" }', '{ "password": "a:kea:10" }', '{ "basic-auth-password": "1:2:3" }',
+	                   '{ "url": "http://admin:k/9sdf@192.0.2.1:8000/" }', '{ "url": "http://admin:/1@192.0.2.1:8000/" }' ])
+		equal([ text, config.mask_known(ctx, line, text) ], [ text, line ]);
+
+	equal(config.mask_known(ctx, 'invalid URL: invalid port number k in it', '{ "url": "http://admin:k/9sdf@192.0.2.1:8000/" }'),
+		`invalid URL: ${M} in it`);
+	equal(config.mask_known(ctx, 'no such user Winter:1', '{ "password": "Winter:1" }'), `no such user ${M}`);
 });
 
 test('files are included as deep as Kea goes', () => {

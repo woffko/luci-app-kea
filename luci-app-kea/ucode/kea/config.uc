@@ -1134,17 +1134,19 @@ function long_numbers(content, tokens) {
 }
 
 // What kea-dhcp-ddns quotes of a key: "ALGORITHM:NAME:KEY" is split at its colons, and
-// what stands between the first two is taken for the number of bits of a digest.
+// what stands between the first two is taken for the number of bits of a digest. The
+// first part only with a line end in the key.
 function key_parts(key) {
 	let parts = split(key, ':');
 
-	return [ key, parts[1] ?? '', join(':', slice(parts, 2)) ];
+	return [ key, parts[1] ?? '', join(':', slice(parts, 2)), ...(index(key, '\n') >= 0 ? [ parts[0] ] : []) ];
 }
 
+// The first word of a file as C++ reads it, of any length a key may have
 function first_word(file) {
-	let text = fs.stat(file)?.type == 'file' ? fs.readfile(file, 4096) : null;
+	let text = fs.stat(file)?.type == 'file' ? fs.readfile(file, 65536) : null;
 
-	return match_start(ltrim(text ?? ''), /^[^ \t\r\n]+/)?.[0] ?? '';
+	return match_start(ltrim(text ?? '', ' \t\r\n\v\f'), /^[^ \t\r\n\v\f]+/)?.[0] ?? '';
 }
 
 // The secrets of a configuration text, as written between their quotes and as
@@ -1159,12 +1161,16 @@ function secret_texts(apart) {
 	for (let place in apart.secrets) {
 		let tokens = slice(apart.list, place.first, place.last + 1);
 		let strings = map(filter(tokens, token => token.string), token => written(content, token));
+		// Of any other password no part is quoted, and one that is a number or a word would
+		// be taken out of every line of the log.
+		let named = apart.list[place.first - 2];
+		let is_key = place.first < 2 || !named?.string || decoded(written(content, named)) == 'secret';
 
 		for (let literal in strings) {
 			push(found, substr(literal, 1, max(0, length(literal) - 2)));
 
 			for (let value in readings(literal))
-				for (let part in key_parts(value))
+				for (let part in is_key ? key_parts(value) : [ value ])
 					push(found, ...with_head(part));
 		}
 
@@ -1178,10 +1184,17 @@ function secret_texts(apart) {
 
 	for (let url in apart.urls)
 		for (let value in readings(written(content, url)))
-			for (let place in url_passwords(value))
+			for (let place in url_passwords(value)) {
+				let password = substr(value, place.at, place.size);
+				let port = split(password, '/')[0];
+
+				push(found, ...with_head(password));
+
 				// The hook of high availability takes what stands in front of a slash for a port.
-				for (let part in uniq([ substr(value, place.at, place.size), split(substr(value, place.at, place.size), '/')[0] ]))
-					push(found, ...with_head(part));
+				// It may be one letter, so only what Kea says of it (measured) is masked.
+				if (port != '' && port != password)
+					push(found, ...with_head('invalid port number ' + port));
+			}
 
 	// Kea quotes the first word of such a file when it is no key.
 	for (let file in secret_files(content, apart.list))
@@ -1393,6 +1406,9 @@ export function read_masked(ctx, name) {
 	return reply;
 };
 
+// For "own" of save(): the text is the one the other node of a pair has.
+export const SHARED = 'shared';
+
 // Why a text must not be written, or null. Checked before Kea sees the
 // text, because Kea's own check runs as root and reports what it found:
 //
@@ -1406,14 +1422,15 @@ export function read_masked(ctx, name) {
 //   ctx.scripts_dir is passed on.
 // - kea-dhcp-ddns quotes the first word of the "secret-file" of a key when that is no
 //   key. Only a file directly in the configuration directory may be named, or one that
-//   the file on the router names already.
+//   the file on the router names already. With "shared" the text is that of the other node
+//   of a pair, where this was looked at when it was saved, and any file may be named.
 // - A secret that a reader got masked must not be written back as MASK.
 //
 // Kea's lexer takes "<?" for the start of a directive and allows blanks and
 // line ends around "include" and the file name: "<? include \"x\" ?>". Every
 // "<?" of the text is checked as one, also within a string or a comment,
 // so that no way of writing a directive is missed.
-export function forbidden(ctx, name, content) {
+export function forbidden(ctx, name, content, shared) {
 	let at = 0;
 
 	for (let start = index(content, '<?'); start >= 0; start = index(substr(content, at), '<?')) {
@@ -1455,7 +1472,7 @@ export function forbidden(ctx, name, content) {
 	}
 
 	// What the file names already is no news to who writes it.
-	if (index(unescape(content), 'secret-file') >= 0 || index(content, '<?') >= 0) {
+	if (!shared && (index(unescape(content), 'secret-file') >= 0 || index(content, '<?') >= 0)) {
 		let known = null;
 
 		for (let key_file in secret_files(content, taken_apart(content).list ?? [])) {
@@ -1763,7 +1780,7 @@ function save_unlocked(ctx, name, content, base, prepare, own) {
 	if (type(content) != 'string')
 		return { result: false, error: 'invalid config content' };
 
-	let refused = own ? null : forbidden(ctx, name, content);
+	let refused = own && own != SHARED ? null : forbidden(ctx, name, content, own == SHARED);
 
 	if (refused)
 		return { result: false, error: 'refused: ' + refused };
@@ -1840,11 +1857,17 @@ const NO_FILE = 'none';
 // base that is not looked at.
 //
 // "own" is for a text that was in this file before and goes back into it:
-// what forbidden() looks for came from here then, and is no way in.
+// what forbidden() looks for came from here then, and is no way in. SHARED in its
+// place is for one of the other node of a pair.
 export function save(ctx, name, content, base, prepare, own) {
 	return locked(ctx, () => {
-		if (type(base) == 'string' && base != '' && CONFIGS[name] && (revision(path(ctx, name)) ?? NO_FILE) != base)
-			return { result: false, error: 'the file was changed meanwhile', changed: true };
+		if (CONFIGS[name] && type(base) == 'string' && base != '') {
+			// '' without a file, and null for one that nobody could read just now
+			let now = revision(path(ctx, name));
+
+			if ((now === '' ? NO_FILE : now) != base)
+				return { result: false, error: 'the file was changed meanwhile', changed: true };
+		}
 
 		if (base == NO_FILE)
 			base = '';

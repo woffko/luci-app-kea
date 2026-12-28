@@ -113,7 +113,8 @@ const methods = {
 	restoreBackup: {
 		args: { name: 'name', id: 'id' },
 		call: function(request) {
-			return config.restore(ctx, request.args.name, request.args.id);
+			// A backup is what was in this file, so nothing comes in by it.
+			return config.restore(ctx, request.args.name, request.args.id, null, null, true);
 		}
 	},
 
