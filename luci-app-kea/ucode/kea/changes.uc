@@ -212,6 +212,12 @@ export function applied(ctx) {
 		drop_note(ctx, name);
 };
 
+// The same when the package is removed: the notes hold the secrets of the files.
+export function forget(ctx) {
+	applied(ctx);
+	fs.rmdir(notes_dir(ctx));
+};
+
 // Take back what waits: every file gets the text its daemon runs with, with a
 // backup of the other one, and every switch goes back. "revisions" are those of the
 // files the user has seen ({ NAME: REVISION }): one that was changed since stays.

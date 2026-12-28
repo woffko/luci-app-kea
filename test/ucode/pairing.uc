@@ -79,7 +79,7 @@ function kea_file(node, lease, extra) {
 }
 
 function lease_of(node) {
-	return json(fs.readfile(node.file)).Dhcp4['valid-lifetime'];
+	return jsonc.parse(fs.readfile(node.file)).config.Dhcp4['valid-lifetime'];
 }
 
 // Whether the servers of high availability reach each other. The port is
@@ -105,7 +105,7 @@ function make(id, name) {
 		run_dir: base + '/run',
 		clock: () => now + node.clock,
 		validator: (item, file) => {
-			let lease = json(fs.readfile(file)).Dhcp4?.['valid-lifetime'];
+			let lease = jsonc.parse(fs.readfile(file)).config.Dhcp4?.['valid-lifetime'];
 
 			return { valid: lease == null || lease != node.refuses, output: node.says ?? 'lifetime refused\nmore' };
 		}
@@ -169,7 +169,7 @@ function make(id, name) {
 			push(node.orders, command);
 
 			if (command.command == 'config-get')
-				return { result: 0, arguments: json(node.seen) };
+				return { result: 0, arguments: jsonc.parse(node.seen).config };
 
 			if (command.command != 'config-reload')
 				return { result: 0 };
@@ -424,6 +424,26 @@ test('a node whose Kea does not come up goes back to its former file', () => {
 	equal([ lease_of(two), two.up ], [ 100, true ]);
 	equal(codes(verdict(one)), [ 'two:dhcp4:does-not-run:bad' ]);
 	equal(lease_of(one), 200, 'the other node keeps its edit');
+});
+
+// The former file ran here, whatever a page would say of it now.
+test('a node goes back also to a file that no page would save', () => {
+	for (let remark in [ '// [hidden]\n', '# "password": "********"\n', '/* "secret": 1 ******** */\n' ]) {
+		let pair_of = joined(), one = pair_of[0], two = pair_of[1];
+
+		edit(two, remark + kea_file(two, 150));
+		apply(two);
+		rounds(one, two, 3);
+		equal([ lease_of(one), verdict(two).level ], [ 150, 'ok' ], remark);
+
+		two.crashes = 200;
+		edit(one, kea_file(one, 200));
+		apply(one);
+		rounds(one, two, 3);
+		equal([ lease_of(two), two.up ], [ 150, true ], remark);
+		equal(index(fs.readfile(config.path(two.ctx, 'dhcp4')), remark), 0, 'the very file');
+		equal(codes(verdict(one)), [ 'two:dhcp4:does-not-run:bad' ], remark);
+	}
 });
 
 test('a configuration that breaks Kea on its own node does not get to the other', () => {

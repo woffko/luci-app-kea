@@ -19,6 +19,7 @@
 'use strict';
 
 import * as fs from 'fs';
+import * as changes from 'luci.kea.changes';
 import * as config from 'luci.kea.config';
 import * as node from 'luci.kea.node';
 import * as pair from 'luci.kea.pair';
@@ -56,6 +57,7 @@ function leave() {
 
 	// They hold the secrets of the configuration.
 	pairing.forget_running(ctx);
+	changes.forget(ctx);
 	fs.unlink(pairing.shared_file(ctx));
 	fs.unlink(pairing.memory_file(ctx));
 	fs.unlink(pairing.seen_file(ctx));

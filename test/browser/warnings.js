@@ -351,6 +351,24 @@ main(async (page) => {
 		state.running = false;
 		state.replies = {};
 
+		/* ---- a file of which a user who may only read is shown nothing ---- */
+
+		state.replies = { getConfigRaw: {
+			result: true, name: "dhcp4", path: "/etc/kea/kea-dhcp4.conf", content: "", withheld: true, masked: true,
+			revision: "1", valid: false, validation: "error at 3.5-12 [hidden]", warnings: []
+		} };
+
+		await openPage(page, "configuration", "Kea Configuration");
+		await page.locator("#view .kea-withheld").waitFor();
+		assert.match(await page.locator("#view .kea-withheld").textContent(), /Only a user who may change the file gets to see it/);
+		assert.equal(await page.locator("#view textarea").inputValue(), "");
+		await openPage(page, "dhcp4", "Kea DHCPv4");
+		await page.locator("#view .alert-message", { hasText: "error at 3.5-12 [hidden]" }).first().waitFor();
+		assert.equal(await page.locator("#view .cbi-section input").count(), 0);
+		await screenshot(page, "warnings-withheld");
+		ok("a file with a secret and an error is told as such, and not as an empty one");
+		state.replies = {};
+
 		/* ---- the Services page ---- */
 
 		await openPage(page, "services", "Kea Services");

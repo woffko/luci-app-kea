@@ -138,6 +138,25 @@ write() {
 
 edit() { write "s/\"valid-lifetime\": *[0-9]*/\"valid-lifetime\": $1/"; }
 
+# The same on a page, with "Save" and nothing more
+page_save() {
+	ucode -e "
+		import { connect } from 'ubus'; import * as fs from 'fs';
+		let text = replace(fs.readfile('$CONF'), /\"valid-lifetime\": *[0-9]+/, '\"valid-lifetime\": $1');
+		exit(connect().call('luci.kea', 'saveConfig', { name: 'dhcp4', content: text, base: '' })?.result === true ? 0 : 1);"
+}
+
+# What the note at the top of the pages tells
+waits() { ubus call luci.kea getWaiting | jsonfilter -e '@.waiting[*].name' | tr '\n' ' '; }
+
+# "Revert" there
+take_back() {
+	ucode -e "
+		import { connect } from 'ubus'; import * as config from 'luci.kea.config';
+		let seen = { dhcp4: config.revision('$CONF') };
+		exit(connect().call('luci.kea', 'revertWaiting', { revisions: seen })?.result === true ? 0 : 1);"
+}
+
 # Until a second has just begun
 new_second() { ucode -e 'while (clock()[1] > 50000000) sleep(5);'; }
 
@@ -371,6 +390,34 @@ test_unapplied() {
 		check "it does once it is applied" same $((lease + 1)) 60
 		lease=$((lease + 2))
 	done
+}
+
+# The note at the top of the pages, and what its dialog does
+test_waiting() {
+	former="$(on one lifetime)"
+	first="$(on one 'pidof kea-dhcp4')"
+	second="$(on two 'pidof kea-dhcp4')"
+	on one 'page_save 3615'
+	check "a change that is saved on a page waits there" on one '[ "$(waits)" = "dhcp4 " ]'
+	check "and the pair says so on both nodes" says two 'ha-10-77-0-1:not-applied'
+	on one take_back
+	check "taken back, it leaves the pair as it was" same "$former" 60
+	check "with nothing waiting" on one '[ -z "$(waits)" ]'
+	check "and no Kea started again" eval \
+		'[ "$(on one "pidof kea-dhcp4")" = "$first" ] && [ "$(on two "pidof kea-dhcp4")" = "$second" ]'
+
+	on one 'page_save 3616; page_save 3617; apply'
+	check "one that is applied gets to the partner" same 3617 60
+	check "and waits on neither node" eval '[ -z "$(on one waits)" ] && [ -z "$(on two waits)" ]'
+
+	# Kept back on one node, and replaced by a later one of the other
+	on two 'page_save 3618; sleep 4'
+	on one 'edit 3619; apply'
+	on two 'sleep 6; apply'
+	check "with a change on both nodes the pair settles" on two \
+		'until_true 90 "[ \"\$(status @.level)\" = ok ]" && [ -z "$(waits)" ]'
+	settled="$(on two lifetime)"
+	check "on one of them" same "$settled" 60
 }
 
 # A slow router: the next change is saved before Kea gets to read its file.
@@ -760,11 +807,12 @@ test_return() {
 test_leave() {
 	check "nobody else can read the copies of what Kea runs with" on two \
 		'[ -s /var/run/luci-app-kea/running-dhcp4 ] && ! ls -l /var/run/luci-app-kea/running-* | grep -qv "^-rw-------"'
-	on two 'apk del luci-app-kea >/dev/null 2>&1'
+	on two 'page_save 3680; [ -s /var/run/luci-app-kea/waiting/dhcp4.was ] && apk del luci-app-kea >/dev/null 2>&1'
 	check "the partner of a node without the application says so" says one 'ha-10-77-0-2:left'
 	check "Kea goes on there" on two 'pidof kea-dhcp4 >/dev/null'
 	check "and nothing of the pair is left there" on two \
 		'[ ! -e /etc/config/kea-pair ] && [ ! -e /etc/kea/pair ] && [ ! -e /var/run/luci-app-kea/kea-seen ] &&
+			[ ! -e /var/run/luci-app-kea/waiting ] &&
 			[ -z "$(ls /var/run/luci-app-kea/running-* 2>/dev/null)" ] && ! uci -q get ha-cluster.kea'
 }
 
@@ -779,7 +827,7 @@ run_tests() {
 }
 
 # "leave" is the last: it takes the application off one machine.
-TESTS="${PAIR_TESTS:-start edits pages unapplied slow clock given refused rollback apart port password maintenance away cold script dual cluster return leave}"
+TESTS="${PAIR_TESTS:-start edits pages unapplied waiting slow clock given refused rollback apart port password maintenance away cold script dual cluster return leave}"
 
 if [ "${1:-}" = "--running" ]; then
 	shift
