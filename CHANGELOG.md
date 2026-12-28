@@ -34,15 +34,32 @@ versions are alpha.
   message that the change was saved and applied.
 - In a pair, a change that was applied, changed once more within a few seconds
   and then put back could stay "not applied", and did not get to the partner.
+  After a second click on Apply the later change could even be applied on both
+  nodes, though nobody had asked for that.
+- In a pair, a version of the partner that Kea did not come up with could put a
+  node back to the file from before its last Apply.
 - When the router took more than 20 seconds to save or to reload, the page said
-  nothing at all. It says now that no answer came, and that the router may have
-  done it all the same.
+  nothing at all, and when it did not tell in time what runs, the page said that
+  the service was stopped. It says now that no answer came, and that the router
+  may have done it all the same.
 - A user who may only read could see a former password in a comment when a
   colon followed it, as in `// was "...": changed in May`. Such a user sees no
   comment at all now in a file that has a password or a secret, and nothing of
   such a file while it is not in order. Such a user could also see the secret
-  of a file that Kea includes from another directory, when Kea refused it, and
-  the end of a password with an `@` in a URL.
+  of a file that Kea includes from another directory, when Kea refused it, the
+  end of a password with an `@` in a URL, a password with a quote or a slash in
+  a URL, a value behind a name with `\u0000` in it, and one with an include
+  directive between the name and the value.
+- The value of every member with "password" or "secret" anywhere in its name is
+  masked for such a user, unless the name ends in `-file`. It was only for names
+  that end in one of the two words.
+- On OpenWrt 25.12.7 such a user could see a password with a line break in a URL,
+  and a list or an object of passwords with `true`, `false` or `null` alone in
+  one of its lines: the ucode of that version reads regular expressions line by
+  line.
+- The page said that an address was not reserved, or that a file could not be
+  saved, when it only got no answer in time, and told a user without the
+  permission for something that the router gave no answer.
 - A file with a row of eight stars in a comment could not be saved when the
   word "password" stood in quotes above it.
 - A node of a pair could refuse to go back to its own former file for the same

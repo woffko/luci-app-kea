@@ -357,7 +357,14 @@ beside that, "Unsaved Changes: Kea", with the same three buttons:
   how long ago it read its configuration. The difference of the two does not
   change when the clock is set, so that is what is compared. After a
   `config-set` it changes as well, though the file was not read: then the
-  configuration Kea has is compared with the file, as for a pair.
+  configuration Kea has is compared with the file, as for a pair. When it has
+  neither that of the file nor the one of before, the note stays, and says that
+  nobody knows. It stays as well when the file has the text of before again,
+  since Kea does not have it then.
+- Kea is asked through the socket of the configuration it runs with, which is
+  not the one in the file when the change was about the socket. Kea does not
+  open its socket again after a `config-reload` or a `config-set` that names
+  the same one (measured with 3.0.4).
 - A daemon that is switched on or off waits likewise, when procd has it
   otherwise.
 - **Save & Apply** applies what waits, whether there is something new to save
@@ -369,11 +376,38 @@ beside that, "Unsaved Changes: Kea", with the same three buttons:
 - What a user takes back on a node of a pair is no edit of that moment. It has
   the time of the change it takes back, so that whatever the partner changed
   since goes on counting. The backend leaves a note for the service of the pair
-  in `/var/run/luci-app-kea/taken-back`.
+  in `/var/run/luci-app-kea/taken-back`. When the partner made the same change
+  and runs with it, that is not undone: the node takes it from there again.
 - When the file had been changed before, by hand or before an update, and
   nobody had applied that, the text of before is not the one Kea runs with.
-  That shows in the time of the file, unless the application had Kea read that
-  very file. The dialog says so then, and offers no Revert.
+  The dialog says so then, and offers no Revert. It does as well whenever
+  nobody can tell, and when there was no file before. The text of before
+  counts as the one Kea has when something proves it:
+  - Kea has read no configuration since its start, and the application had it
+    started with that very file, or the file is older than the process, by a
+    whole second at least: the time of a file is in whole seconds.
+  - Or Kea got a configuration since, and what it says of it has every value
+    of the file, and no subnet, client or option beyond it. Kea writes some
+    values in a way of its own, so this proves something only when it fits.
+
+  "Since its start" goes by what Kea says. A slow router may need seconds until
+  Kea reads its file, which looks like a second reading. Then the time of the
+  control socket tells: Kea opens it at the end of the first one. A process
+  that is younger than half a minute and does not answer yet may read the new
+  file still, so nothing is proven.
+
+  The kernel counts the start of a process from the start of the system. When
+  the clock was set since, that gives another time than the clock of the file
+  had. So the file with the number of its process counts, which Kea writes
+  before it reads its configuration, and without it the age Kea tells of
+  itself.
+
+  What this leaves open: a configuration that somebody sends with `config-set`
+  within some two seconds of the start, before the application looked once,
+  passes for the file.
+- What waits and cannot be told is applied by starting every daemon again, when
+  the file has the text of before. procd leaves a daemon alone at a reload
+  whose file is the one it was started with (measured).
 - While a daemon is stopped nothing waits, since its next start reads the file.
   The message after a save says that it has to be started, and so does
   **Save & Apply**.
@@ -386,7 +420,9 @@ daemon that ran before.
 
 LuCI waits 20 seconds for an answer, and a router can take longer to check a
 large file. The page says so then, instead of nothing: the file may have been
-written all the same.
+written all the same. A question without an answer is no answer either: a page
+does not say of a service that it is stopped, nor ask Kea to read its files,
+when it was not told what runs and what waits.
 
 A file somebody changed by hand, or a script, is not told: nobody has what was
 in it before. In a pair the nodes do tell it, from what Kea itself says, see
@@ -611,6 +647,12 @@ What there is instead, in the order in which it counts:
    change is only saved. Kea may run with it all the same, since a process
    opens its file a moment after its start, on a slow router some seconds
    later. Nobody asked for that, so it waits for Save & Apply like any other.
+   When that change is taken back, the file is the one of the note again, and
+   nobody knows by then what was in the other one: Kea may have all that is in
+   the file and a pool more. So Kea is asked to read it once, as under 4. A
+   process that is older than the note was left alone by procd, as when
+   somebody presses Apply twice: it was started with the contents of the
+   note, or is about to be replaced, and a later change is only saved.
    Only what such a process read more than ten seconds after its start was
    somebody else's doing. `0.17.0` left the hash of the contents out of the
    revision. Such a note proves nothing, since an edit made in place in the
@@ -672,9 +714,12 @@ What there is instead, in the order in which it counts:
    second of the edit, however long it took to get to its file, unless what
    it runs with shows the change. Nobody can tell, so the service sends
    `config-reload`, once, when the partner can stand in. Its answer proves that the file was
-   read. The same is done five seconds after a reload that was asked for
-   through the application and of which nothing shows: procd may have
-   swallowed it.
+   read. Kea may need longer than the second and a half the service waits for
+   it. Then a reading since the command proves the same, and without one Kea is
+   told twice more, half a minute apart. The same is done five seconds after a
+   reload that was asked for through the application and of which nothing
+   shows: procd may have swallowed it. This goes for every daemon that would
+   hold the node back, also while its own item is a version of the partner.
 
 Each look begins with what the last reload proves, for every daemon. The next
 reload takes the place of its note, be it for another file, and a file that is
@@ -1062,10 +1107,24 @@ The ACL of the application has two groups. An external audit of `0.11.0`
 and `0.13.0` showed what that split did not cover; since `0.14.0`:
 
 - A reader gets the configuration files without their passwords and secrets:
-  the values of all members named `password` or `secret`, or ending in
-  `-password` or `-secret`, and the password in a URL are replaced by eight
-  stars. A name may be written with escapes (`"\u0070assword"`), and a comment
-  may stand between a name and its value.
+  the values of all members with `password` or `secret` in the name, in
+  letters of any size, and the password in a URL are replaced by eight stars.
+  Only a name that ends in `-file` is a path, and its value is shown. A name may
+  be written with escapes (`"\u0070assword"`), and a comment or an include
+  directive may stand between a name and its value. Where a directive stands
+  there, the value is hidden whatever the name is: the file may have another
+  name in it.
+- Kea puts an included file in the place of its directive sign by sign, so one
+  with `], "password": [` in it makes a password of what stands behind the
+  directive, and Kea takes that (measured with 3.0.4). So the text is read as
+  Kea reads it, with the contents of every file it includes, ten files deep as
+  Kea goes. A reader sees nothing of a text when a secret begins in one file
+  and ends in another one, when a file includes itself, or when there are more
+  than 1000 files or one of more than 8 MB.
+- In a string everything from the user's colon to the `@` is the password of a
+  URL: quotes, blanks, line breaks and another `@`. With a slash in it, it is
+  one as well unless only digits stand in front of the slash, which make a
+  port. Outside of a string a URL ends at a blank or a quote.
 - What stands in a comment is anything, such as the password of before, with
   or without quotes, on the line behind it or five lines below. Until
   `0.17.4` rules told which word of a comment is a secret. Three releases
@@ -1086,7 +1145,14 @@ and `0.13.0` showed what that split did not cover; since `0.14.0`:
   includes one from elsewhere, or one of them is not in order, a reader gets
   the place of the error only.
 - A search with a regular expression ends at a NUL byte, and Kea takes
-  `\u0000` in a string. So both count as a blank in these searches.
+  `\u0000` in a string. So another control character takes its place in these
+  searches. It was a blank at first, and a blank ends a URL.
+- The ucode of OpenWrt 25.12.7 takes `^`, `$`, `.` and `[^x]` in an expression
+  for each line of a text, and that of 25.12.6 for the text as a whole. So a
+  value with line breaks was taken for `true` or `null` there, and shown, when
+  one of its lines was. The code uses none of these for a text that may have
+  more than one line: `expr.uc` has the functions for it, and the tests run with
+  both.
 - What a value says in plain words is shown, as in the member `comment` or a
   description in `user-context`: that is data of the server, and nothing marks
   a password in it.

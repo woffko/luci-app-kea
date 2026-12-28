@@ -21,8 +21,10 @@ landed.
   longer, up to some 700 lines, and the logs of the last audit had three forms
   it showed. Nobody can tell which word of a remark is a password. A user who
   may only read sees no comment of a file with a secret, and nothing of such a
-  file while it has an error. That is stricter, much shorter, and as fast as in
-  `0.17.3` again: 1.7 seconds for 5000 reservations, against 3.0 in `0.17.4`.
+  file while it has an error. That is stricter and much shorter. For a file
+  with 5000 reservations it takes a reader 2.7 seconds of processor time to get
+  the masked text, against 3.2 in `0.17.3` and 5.8 in `0.17.4`. The masking
+  alone takes 2.4 seconds, 1.7 in `0.17.3` and 3.1 in `0.17.4`.
 - A node goes back to its former file whatever is in it. The check for masked
   secrets, which is for the pages, had refused that in a rare case.
 - The number of a version can have several times of an edit in it, for a clock
@@ -37,6 +39,46 @@ landed.
   the partner had changed meanwhile. In 5700 random files and 45 chosen ones, judged by the real Kea
   3.0.4, a reader sees no value that the file calls a secret, and gets each
   valid file but one with lists more than 30 deep.
+
+- The audit before the release did not pass, and rightly so: two ways in which
+  a user who may only read got to see a secret, five faults in what waits and in
+  Revert, and two smaller ones. The reviewer proposed fixes with tests. Not all
+  of them closed the cause, so the causes were fixed instead:
+  - The search for secrets and the check of the text did not go by the same
+    signs: one passed over include directives, the other one did not. Both go by
+    one list now. While the masking was tried against the real Kea again, one
+    more form came up that nobody had named: an included file that closes one
+    list and begins another one.
+  - Revert was offered for a text Kea never ran with, in four ways. The rule is
+    the other way round now: a text counts as the one Kea has only when
+    something proves it.
+  - Of a version that has the time of its edit behind another time, Revert took
+    the wrong one of the two. In a simulation of the reviewer that undid what the
+    partner had changed 17 and 19 times in 600 steps, and not once since.
+  - The pages took a question without an answer for the answer "nothing runs".
+  - Six changes of the code went by without a test noticing. There are tests for
+    them now, and for the pages, which had none that run without a router.
+- Nine agents reviewed those fixes, before anybody else saw them, and others
+  tried to refute what they found. That brought up 40 more points. The worst:
+  - A node could refuse every version of the partner for ever, after a change
+    had been taken back at the wrong moment. That was new in this version.
+  - Revert on one node undid a change on both that the partner had made as well
+    and applied. That is older.
+  - What Kea runs with was guessed from times in four more cases. Two measured
+    facts of Kea 3.0.4 replaced the guesses: it writes the file with its
+    process number before it reads its configuration, and it opens its control
+    socket at the end of the first reading, and not again.
+  - 66 changes of the code went by without a test noticing.
+- The owner's routers had OpenWrt 25.12.7 by then, whose ucode reads `^`, `$`
+  and `.` line by line. A list of passwords with `null` in a line of its own was
+  shown to a reader there. The code does not depend on it any more, and the
+  tests in CI run on both versions.
+- A random simulation of two nodes, 700 runs with ten steps each, found two more
+  ways to leave a change "not applied" for ever, and one in which the service
+  had Kea read a change that nobody had applied. All three came from a slow Kea
+  or from Apply pressed twice, and all are older than this version. With a slow
+  Kea the service did the last one 20 times in 500 runs with `0.17.4`, and
+  twice since.
 
 ## 2026-12-28: Release `v0.17.4`
 

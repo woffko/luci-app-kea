@@ -537,6 +537,7 @@ the `luci.kea.*` ucode modules:
 | `node.uc` | The node itself for `pairing.uc`: addresses, daemons, and `ha-cluster` as the transport |
 | `changes.uc` | What was saved or switched on the pages and is not in force yet, and how it is taken back |
 | `jsonc.uc` | JSON with `//`, `#` and `/* */` comments |
+| `expr.uc` | Searches with a regular expression that mean the same in every version of ucode |
 | `net.uc` | IPv4 helpers |
 
 | Method | ACL | Purpose |
@@ -551,7 +552,7 @@ the `luci.kea.*` ucode modules:
 | `getPairDetails` | write | The same report with diagnostic text from Kea |
 | `validate` | read | The Kea binary's own check of the DHCPv4, DHCPv6, DDNS and control agent configs, with the warnings for a file that passed |
 | `getConfigList` | read | The four Kea config files with size and presence |
-| `getConfig` | read | File content; when it has a secret, with the values of passwords and secrets masked and the comments hidden (`masked` counts both), and without content (`withheld`) when such a file is not in order. Plus validation result and warnings |
+| `getConfig` | read | File content; when it has a secret, with the values of passwords and secrets masked and the comments hidden (`masked` counts both), and without content (`withheld`) when such a file is not in order or includes a piece of another file. Plus validation result and warnings |
 | `getConfigRaw` | write | The same, byte for byte: for the pages that edit the files |
 | `getWaiting` | read | What is saved and not in force: the names of files, and of daemons switched on or off |
 | `getWaitingRaw` | write | The same with the text Kea runs with and the one that was saved |
