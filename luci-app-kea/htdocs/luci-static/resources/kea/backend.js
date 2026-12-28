@@ -637,6 +637,12 @@ return baseclass.extend({
 
 	notify: notify,
 
+	/* Say which daemons a start or a reload left alone with their change. */
+	tellLeft: function(names) {
+		notify(_("%s goes on with the configuration it had: Kea is started again only for another file than the one it was started with. Restart Kea on the Services page.")
+			.format(names.map(this.daemonName).join(", ")), "danger");
+	},
+
 	/*
 	 * Boxes that say what Kea will do with a file beyond accepting it, or
 	 * null when there is nothing to say. "warnings" is what the backend
@@ -817,7 +823,7 @@ return baseclass.extend({
 	 * when the user says no. "started" in it has the daemons that were switched
 	 * on since the last time, which are to run from now on. A reload that leaves a
 	 * daemon with a change alone is followed by a restart, and "left" has those that
-	 * still wait because the user said no to that.
+	 * still wait because the user said no to that, or because it failed.
 	 */
 	reloadKea: function(restart, warnings) {
 		var self = this;
@@ -879,14 +885,16 @@ return baseclass.extend({
 
 				/* For these a reload was nothing: their file is the one they were started with. */
 				return act("restart", _("Restart Kea"), _("Restart anyway")).then(function(again) {
-					if (!again || !again.later)
+					if (again && (again.result || again.unanswered))
 						return again;
 
-					notify(_("%s goes on with the configuration it had: a reload does not reach a daemon whose file is the one it was started with. Restart Kea on the Services page.")
-						.format(result.left.map(function(name) {
-							return self.daemonName(name);
-						}).join(", ")), "danger");
+					if (again && again.later)
+						self.tellLeft(result.left);
+					else
+						notify(_("%s had to be started again for its configuration, and that failed. Check the system log.")
+							.format(result.left.map(self.daemonName).join(", ")), "danger");
 
+					/* The others were reloaded. */
 					return result;
 				});
 			});

@@ -399,6 +399,11 @@ return view.extend({
 			}
 
 			ui.addNotification(null, E("p", [ _("Kea init action completed.") + backend.clusterNote(result) ]), "info");
+
+			/* A press on Start is no wish to end a Kea that runs. */
+			if (action === "start" && (result.left || []).length)
+				backend.tellLeft(result.left);
+
 			return self.refresh();
 		});
 	},

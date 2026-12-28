@@ -121,6 +121,15 @@ landed.
   seconds between two looks of the service. `0.17.4` has that as well. In a
   simulation of just this course it came 18 times in 300 runs of 15 steps, and
   not once in 700 since.
+- Those fixes were looked at once more in the same way, which brought up nine
+  points, seven of them minor. The two others: after a no to the restart the service of the pair
+  sent `config-reload` on its own, so the only server paused for a minute all the
+  same; and a node that saved something else and came back to its own applied
+  change did not call it its own any more, so a Revert on the partner undid it
+  without a word. Of some 3000 courses of four steps after the same change on
+  both nodes the latter came in 40, and in none since. The rest were messages, a
+  gap between two looks that were a minute apart, and nine faults put into the
+  code that no test noticed.
 
 ## 2026-12-28: Release `v0.17.4`
 

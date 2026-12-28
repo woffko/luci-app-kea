@@ -397,14 +397,15 @@ export function applied(ctx, kept) {
 // How long procd gives a daemon to end before it ends it, and some time for the next one
 const ENDS = 6;
 
-// The daemons with a change that waits: { NAME: the start of its process }
+// The daemons with a change that waits: { NAME: the start of its process }. The service
+// of a pair also knows of one that was made and read without this application.
 function with_changes(ctx) {
-	let found = {};
+	let found = {}, told = node.not_applied(ctx);
 
 	for (let name in config.CONFIG_ORDER) {
-		let daemon = read_note(ctx, name) ? node.daemon(ctx, name) : null;
+		let daemon = name in told || read_note(ctx, name) ? node.daemon(ctx, name) : null;
 
-		if (daemon?.running && former(ctx, name, fs.readfile(config.path(ctx, name)) ?? ''))
+		if (daemon?.running && (name in told || former(ctx, name, fs.readfile(config.path(ctx, name)) ?? '')))
 			found[name] = daemon.started;
 	}
 
@@ -417,9 +418,10 @@ function with_changes(ctx) {
 // configuration since, over its socket or by a signal, and its change is not applied
 // then. "left" in the reply has their names: a restart is for them, too. Nothing is sent
 // to a single process here. It may end just then, and on a pair the user has to be asked.
+// So the service of a pair is told to leave them alone as well.
 export function init_action(ctx, action) {
 	let waited = action in [ 'start', 'reload' ] ? with_changes(ctx) : {};
-	let reply = service.init_action(ctx, action);
+	let reply = service.init_action(ctx, action, keys(waited));
 
 	if (!reply.result || !(action in [ 'start', 'reload', 'restart' ]))
 		return reply;

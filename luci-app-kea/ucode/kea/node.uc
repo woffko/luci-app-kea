@@ -472,7 +472,8 @@ export function env(ctx) {
 			if (!note)
 				return null;
 
-			return { at: note.at, ago: service.uptime() - note.at, sig: note.files[name], since: +(note.since?.[name] ?? note.at) };
+			return { at: note.at, ago: service.uptime() - note.at, sig: note.files[name],
+				since: +(note.since?.[name] ?? note.at), watched: name in (note.watched ?? []) };
 		},
 		// What a user took back a moment ago: { from, to }
 		taken_back: name => service.taken_back(ctx, name),
@@ -482,6 +483,19 @@ export function env(ctx) {
 		transport: () => transport(ctx),
 		service_running: () => has_running(instances_of(ctx, 'kea-pair'))
 	};
+};
+
+// The daemons of this node that run with another file than the one that is there, as
+// the pages of a pair say it.
+export function not_applied(ctx) {
+	if (!config.is_file(pairing.shared_file(ctx)))
+		return [];
+
+	let found = pairing.report(env(ctx));
+
+	return found.enabled && found.service ? map(filter(found.problems, problem =>
+		problem.node == found.me && problem.code == 'not-applied' && problem.item in config.CONFIG_ORDER),
+		problem => problem.item) : [];
 };
 
 // Whether the service is to run: on every node of a cluster. The partner

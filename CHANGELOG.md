@@ -46,7 +46,9 @@ versions are alpha.
   another one, when somebody had given it that by hand and the file was then
   the one it had been started with. Kea is started again now. On a router of a
   pair whose partner cannot stand in the page asks first, and says that the
-  change waits when the answer is no.
+  change waits when the answer is no. The service of the pair could have Kea read
+  its file without a question then, and the only server gave no addresses for a
+  minute. It does not any more.
 - A file of more than about 47 KB, or some 400 reservations, cannot be saved from
   the pages, because the web server takes 64 KB at once. The page said nothing
   about it, and says now what the reason is.

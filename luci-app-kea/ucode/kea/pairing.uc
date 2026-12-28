@@ -124,6 +124,8 @@ function object(value) {
 //   state,                    the state of the pair as last known
 //   known: { ITEM: ... },     the version this node had in force, with its
 //                             comparable text: what the file is compared to
+//   ran: { ITEM: ... },       the last text that was in force here, and whether it
+//                             was a change made here: { text, made, instead, time }
 //   loaded: { ITEM: ... },    the last file Kea was seen to have read, with
 //                             the hash of what it had then, and what is known
 //                             of its process: see save_seen()
@@ -265,9 +267,13 @@ export function load_memory(ctx) {
 	for (let name, known in memory.known)
 		known.text ??= item_text(name, memory.state.items[name]);
 
-	for (let name, ran in memory.ran)
-		if (ran === true)
-			memory.ran[name] = memory.known[name]?.text;
+	for (let name, ran in memory.ran) {
+		if (type(ran) != 'object')
+			memory.ran[name] = ran = { text: ran };
+
+		if (ran.text === true)
+			ran.text = memory.known[name]?.text;
+	}
 
 	memory = { ...memory, ...json(sprintf('%J', PASSING)) };
 	load_seen(ctx, memory);
@@ -295,7 +301,7 @@ function save_memory(ctx, memory) {
 		saved.known[name] = known.version == memory.state.items[name]?.version ? { ...known, text: null } : known;
 
 	for (let name, ran in memory.ran)
-		saved.ran[name] = ran == memory.known[name]?.text ? true : ran;
+		saved.ran[name] = ran.text == memory.known[name]?.text ? { ...ran, text: true } : ran;
 
 	let content = sprintf('%J\n', saved);
 
@@ -537,6 +543,15 @@ function started_since(started, asked) {
 	return started != null && asked != null && started + 0.01 >= asked.at;
 }
 
+// What was not changed until this look: see note_file().
+function watch_files(env, memory) {
+	let at = env.mono();
+
+	for (let name, last in memory.files)
+		if (index(text(last.sig), config.stat_revision(config.path(env.ctx, name)) + ':') == 0)
+			last.at = at;
+}
+
 // Take down when the clock is set, and by how much. What has a time by the clock
 // can then be put in order: see moments(). The service calls this every two
 // seconds, and knows the moment so well. Returns whether it was set.
@@ -546,7 +561,10 @@ function started_since(started, asked) {
 //   since    at the first one
 //   steps    the clock was set between "from" and "to", and "was" ahead by that
 //   blind    the end of the last time in which nobody looked for a while
+// The files are looked at with it. Without a change the rest is done once a minute only.
 export function watch_clock(env, memory) {
+	watch_files(env, memory);
+
 	let offset = env.offset();
 	let at = env.mono();
 	let clock = memory.clock;
@@ -1378,6 +1396,29 @@ function note_loaded(env, memory, name, here, pid, hash) {
 	last.kept = last.kept || keep_running(env.ctx, name, here.sig);
 }
 
+function in_maintenance(status) {
+	return length(filter(status.reachable ? (status.ha ?? []) : [], relation => relation.local.state == 'in-maintenance')) > 0;
+}
+
+// Why a DHCP server should not be reloaded now, or null: it has to go on
+// serving because the partner cannot stand in for it, or cannot be asked. A
+// server that is not ready yet serves nobody. A passive backup never stands
+// in, so there is nothing to wait for.
+function hindrance(status) {
+	if (!status.reachable)
+		return status.reason in NO_SOCKET ? null : 'no-status';
+
+	if (in_maintenance(status))
+		return 'maintenance';
+
+	for (let relation in (status.ha ?? []))
+		if (relation.mode != 'passive-backup' && relation.local.state in SETTLED &&
+		    (!relation.remote.in_touch || relation.remote.interrupted || !(relation.remote.state in STANDS_IN)))
+			return 'partner-away';
+
+	return null;
+}
+
 // The state of a daemon that is not known to have read its file, or null
 // when it has by now.
 //
@@ -1387,24 +1428,30 @@ function note_loaded(env, memory, name, here, pid, hash) {
 // somebody asked for a reload of this very file and nothing shows that it
 // came to pass, Kea itself is told to read it, once for each time it was
 // asked for. Its answer proves it, and says why it does not load a file.
+// One that a page looks after is not told, also later: the user is asked there, and may
+// have said no.
 //
-// The same with "doubt", after a reload from elsewhere about the second of
-// the edit, as from a script that writes the file and reloads Kea. Most
+// The same when "read" is null and nobody can tell, after a reload from elsewhere about
+// the second of the edit, as from a script that writes the file and reloads Kea. Most
 // likely Kea has the file already, and then nothing changes by it.
 //
 // When its answer is lost and nothing shows later that it read the file, it is
-// told again, three times in all.
-function unread(env, memory, name, here, doubt) {
+// told again, three times in all. A server whose partner cannot stand in is not told, as
+// it would not serve for a minute.
+function unread(env, memory, name, here, read, status) {
 	let asked = env.asked(name);
 	let wish = asked?.sig == here.sig ? asked.at : null;
 
-	if (wish != null ? asked.ago < FOLLOW : !doubt)
+	if (wish != null ? asked.watched || asked.ago < FOLLOW : read === false)
 		return { state: 'written' };
 
 	let told = memory.pressed[name];
 	let known = told?.sig == here.sig && told.wish == wish;
 
 	if (!known || (told.unanswered != null && told.times < 3 && env.mono() - told.unanswered >= AGAIN)) {
+		if (hindrance(status))
+			return { state: 'written' };
+
 		let at = env.mono();
 		let reply = env.command(name, { command: 'config-reload' });
 
@@ -1428,29 +1475,6 @@ function socket_errors(status) {
 		return [];
 
 	return length(status.sockets.errors ?? []) ? status.sockets.errors : [ '' ];
-}
-
-function in_maintenance(status) {
-	return length(filter(status.reachable ? (status.ha ?? []) : [], relation => relation.local.state == 'in-maintenance')) > 0;
-}
-
-// Why a DHCP server should not be reloaded now, or null: it has to go on
-// serving because the partner cannot stand in for it, or cannot be asked. A
-// server that is not ready yet serves nobody. A passive backup never stands
-// in, so there is nothing to wait for.
-function hindrance(status) {
-	if (!status.reachable)
-		return status.reason in NO_SOCKET ? null : 'no-status';
-
-	if (in_maintenance(status))
-		return 'maintenance';
-
-	for (let relation in (status.ha ?? []))
-		if (relation.mode != 'passive-backup' && relation.local.state in SETTLED &&
-		    (!relation.remote.in_touch || relation.remote.interrupted || !(relation.remote.state in STANDS_IN)))
-			return 'partner-away';
-
-	return null;
 }
 
 // Note which daemons have read their file, where the last reload that somebody asked
@@ -1540,7 +1564,7 @@ function activity(env, memory, name, here) {
 	let read = has_read(env, memory, name, here, status);
 
 	if (!read) {
-		let pending = unread(env, memory, name, here, read == null && !hindrance(status));
+		let pending = unread(env, memory, name, here, read, status);
 
 		if (pending)
 			return pending;
@@ -1688,7 +1712,7 @@ function held_back(env, memory, name, own, words) {
 
 		// Nobody else asks Kea for it as long as the item of this one is a version of
 		// the partner that waits, maybe for the present one.
-		if (!read && status.reachable && !unread(env, memory, other, here, read == null && !hindrance(status))) {
+		if (!read && status.reachable && !unread(env, memory, other, here, read, status)) {
 			note_loaded(env, memory, other, here, status.pid, () => env.hash(other));
 			read = true;
 		}
@@ -1800,16 +1824,27 @@ function refuse(memory, name, item, code, detail) {
 // The note on an edit of this node that does not count, or null. "edit" is
 // the version the node had, or its edit. When both nodes had made the same change, the
 // other one may bring back what was before it: it does not know of the change of
-// this node, nor whether it is in force here. That is told, too. One more change on top is not.
-function replaced(env, memory, me, name, item, edit, backup) {
-	let undone = edit?.made == true && edit.instead != null && edit.instead == item_text(name, item);
+// this node, nor whether it is in force here. That is told, too, also when something
+// else was saved here since. One more change on top is not, nor what a node did that had
+// another text in force itself: somebody put that back there on purpose.
+// "backup" has the file that is replaced, and "ran_in" the one Kea ran with, when that
+// was another one.
+function replaced(env, memory, me, name, item, edit, backup, ran_in) {
+	if (!edit)
+		return null;
 
-	if (!edit || (edit.author != me && edit.made != true) || (pair.follows(item, edit.version) && !undone))
+	let said = memory.state.nodes[item.author]?.items?.[name];
+	let knew = said?.version == item.version && said.made == true;
+	let undone = change => change?.made == true && change.instead != null && !knew && change.instead == item_text(name, item);
+	let mine = (edit.author == me || edit.made == true) && (!pair.follows(item, edit.version) || undone(edit));
+	let ran = mine ? null : memory.ran[name];
+
+	if (!mine && !undone(ran))
 		return null;
 
 	let at = max(env.now(), item.time, pair.seen(memory.state, me) + 1, (memory.lost[0]?.at ?? 0) + 1);
 
-	return { item: name, time: pair.edited_at(edit), by: item.author, backup, at };
+	return { item: name, time: ran?.time ?? pair.edited_at(edit), by: item.author, backup: (ran && ran_in) || backup, at };
 }
 
 function take_services(env, memory, me, name, item, own, edit, words) {
@@ -2095,12 +2130,10 @@ function take(env, memory, me, name, item, here, own, edit, words) {
 	let next = remember(item, item_text(name, item), length(pair.peer_names(name, made.config)) > 0);
 	let base = here.sig ?? '';
 	let saved = config.save(ctx, name, content, base, (backup, written) => {
-		let lost = replaced(env, memory, me, name, item, edit, backup);
-
 		if (env.installed && !env.installed())
 			return false;
 
-		if ((reads || lost) && backup && !config.pin_backup(ctx, name, backup))
+		if ((reads || replaced(env, memory, me, name, item, edit, backup)) && backup && !config.pin_backup(ctx, name, backup))
 			return false;
 
 		if (!reads)
@@ -2110,6 +2143,8 @@ function take(env, memory, me, name, item, here, own, edit, words) {
 
 		if (ran != null && !(ran_in && config.pin_backup(ctx, name, ran_in)))
 			return false;
+
+		let lost = replaced(env, memory, me, name, item, edit, backup, ran_in);
 
 		memory.trial = {
 			name, version: item.version, author: item.author, base, backup, ran: ran_in, written, former, next,
@@ -2206,6 +2241,17 @@ function note_made(memory, name, made, instead) {
 		known.instead = instead;
 }
 
+// Keep the last text that was in force here. It goes on being a change of this node when
+// the version is another one by now, as long as no other node had it in force as well.
+function note_ran(memory, me, name, known) {
+	let last = memory.ran[name];
+
+	if (known.made == true)
+		memory.ran[name] = { text: known.text, made: true, instead: known.instead, time: pair.edited_at(known) };
+	else if (last?.text != known.text || last.made != true || runs_elsewhere(memory.state, me, name, known.version))
+		memory.ran[name] = { text: known.text, made: false };
+}
+
 // Whether an edit only takes back a change that was saved on this node and never
 // in force on it. The version it belongs to may be one of the partner, where
 // somebody made the same change.
@@ -2282,13 +2328,15 @@ function settle(env, memory, me, name, own, words) {
 		// was first. It is that of both as soon as the other one runs with it. Who changed
 		// it after that, and put it back, had it too. Another change that was saved here
 		// and never in force does not count: with the text of before it the node only has
-		// what it had all along.
+		// what it had all along, and that is a change of its own when it was one before.
 		// A node with 0.17.4 did not note it: its own version was its change.
+		let ran = memory.ran[name];
+		let last = before?.text == here.text ? before : (ran?.text == here.text ? ran : null);
 		let made = before != null && !runs_elsewhere(memory.state, me, name, item.version) &&
 			(before.version == item.version ? (before.made ?? before.author == me) == true :
-				here.text != (memory.ran[name] ?? before.text) ||
-				(before.text == here.text && before.made == true && !pair.follows(item, before.version)));
-		let instead = before?.made == true && before.text == here.text ? before.instead : memory.ran[name];
+				here.text != (ran?.text ?? before.text) ||
+				(last?.made == true && !pair.follows(item, before.version)));
+		let instead = last?.made == true ? last.instead : ran?.text;
 
 		memory.known[name] = remember(item, here.text, length(pair.peer_names(name, here.parsed)) > 0);
 		memory.known[name].sig = here.sig;
@@ -2344,8 +2392,11 @@ function settle(env, memory, me, name, own, words) {
 			}
 
 			item = publish(env, memory, me, name, here, known, at);
-			// What the node ran with all along is no change of its own.
-			note_made(memory, name, here.text != memory.ran[name], memory.ran[name]);
+			// What the node ran with all along is one of its own only when it was one before.
+			let ran = memory.ran[name];
+			let again = ran != null && ran.text == here.text;
+
+			note_made(memory, name, !again || ran.made == true, again ? ran.instead : ran?.text);
 			env.log(`${name}: an edit made on this node goes to the pair`);
 
 			return in_file(env, memory, name, item, here);
@@ -2590,7 +2641,7 @@ export function step(env, memory) {
 
 					// The last text in force here, be it with a socket that was missing before
 					if (word.state == 'runs' || (word.code == 'sockets' && word.old == true))
-						memory.ran[name] = known.text;
+						note_ran(memory, me, name, known);
 				}
 
 				words[name] = word;

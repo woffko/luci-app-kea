@@ -843,7 +843,9 @@ test("Kea is started again for a daemon that a reload leaves alone", async () =>
 		[ { left: [ "dhcp4" ] }, { reason: "partner-away" }, true, [ "reload false", "restart false", "restart true" ], true ],
 		[ { left: [ "dhcp4" ] }, { reason: "partner-away" }, false, [ "reload false", "restart false" ], false ],
 		[ { left: [ "dhcp6" ] }, { reason: "partner-away" }, false, [ "reload false", "restart false" ], false ],
-		[ { left: [ "dhcp4" ] }, TIMEOUT, true, [ "reload false", "restart false" ], false ]
+		[ { left: [ "dhcp4" ] }, TIMEOUT, true, [ "reload false", "restart false" ], false ],
+		[ { left: [ "dhcp4" ] }, { result: false }, true, [ "reload false", "restart false" ], false ],
+		[ { left: [ "dhcp6" ] }, { result: false }, true, [ "reload false", "restart false" ], false ]
 	]) {
 		const calls = [];
 		const page = harness({ ask: () => yes, getServices: { dhcp4: ON, dhcp6: ON }, getWaitingRaw: [ FILE ], setInitAction: (action, anyway) => {
@@ -861,12 +863,46 @@ test("Kea is started again for a daemon that a reload leaves alone", async () =>
 		assert.deepEqual(calls, sent);
 
 		const said = page.told.map((one) => one.text).join(" | ");
+		const failed = !done && restart.result === false;
 		const left = !done && restart !== TIMEOUT && reload.left[0];
 
-		assert.equal(/goes on with the configuration it had: a reload does not reach/.test(said), !!left);
-		assert.equal(said.includes(`kea-${left} goes on`), !!left);
+		assert.equal(said.includes(`kea-${left} goes on with the configuration it had: Kea is started again only for another file`), !!left && !failed);
+		assert.equal(said.includes(`kea-${left} had to be started again for its configuration, and that failed`), failed);
 		assert.equal(/kea-dhcp4: configuration saved and applied/.test(said), restart !== TIMEOUT && left !== "dhcp4");
+		assert.equal(/configuration saved and applied/.test(said), restart !== TIMEOUT && left !== "dhcp4");
+		assert.doesNotMatch(said, /the reload failed/);
 		assert.equal(/no answer/.test(said), restart === TIMEOUT);
+	}
+});
+
+test("no answer to what the user wants anyway is told", async () => {
+	for (const [ reply, said ] of [ [ TIMEOUT, /no answer/ ], [ () => ({ result: true }), /configuration saved and applied/ ] ]) {
+		const page = harness({ ask: () => true, getServices: { dhcp4: ON }, getWaitingRaw: [ FILE ],
+			setInitAction: (action, anyway) => anyway ? reply() : { result: false, reason: "partner-away" } });
+
+		assert.equal(await page.backend.applyConfigs([ "dhcp4" ], {}), reply !== TIMEOUT);
+		assert.match(page.told.map((one) => one.text).join(" | "), said);
+	}
+});
+
+test("Start tells which daemons go on without their change", async () => {
+	for (const [ action, left, calls ] of [ [ "start", [ "dhcp4" ], [ "start" ] ], [ "start", undefined, [ "start" ] ],
+	                                        [ "restart", undefined, [ "restart" ] ] ]) {
+		const sent = [];
+		const page = servicesPage({ getWaitingRaw: [ FILE ], setInitAction: (name) => {
+			sent.push(name);
+
+			return { result: true, ...(left ? { left } : {}) };
+		} }, { dhcp4: ON });
+
+		page.view.refresh = () => {};
+		await page.view.handleInitAction(action);
+		assert.deepEqual(sent, calls);
+
+		const said = page.told.map((one) => one.text).join(" | ");
+
+		assert.match(said, /Kea init action completed/);
+		assert.equal(/kea-dhcp4 goes on with the configuration it had/.test(said), !!left);
 	}
 });
 

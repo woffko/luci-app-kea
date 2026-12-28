@@ -7,6 +7,8 @@ import * as fs from 'fs';
 import { test, equal, ok, tmpdir, rm_rf, mode, done } from '../lib.uc';
 import * as changes from 'luci.kea.changes';
 import * as config from 'luci.kea.config';
+import * as node from 'luci.kea.node';
+import * as pairing from 'luci.kea.pairing';
 import * as service from 'luci.kea.service';
 
 const root = tmpdir();
@@ -240,9 +242,13 @@ test('a change is told that is not applied by a reload, because procd left the d
 		return services();
 	};
 
-	// Without a change nobody waits for a process to end.
+	// Without a change nobody waits for a process to end, nor with one that was put back.
 	ctx.ends = 100;
 	equal(changes.init_action(ctx, 'reload'), { result: true });
+	save(1001);
+	save(1000);
+	equal([ waits(), changes.init_action(ctx, 'reload') ], [ [], { result: true } ]);
+	changes.forget(ctx);
 	given(3000);
 	equal(changes.init_action(ctx, 'reload'), { result: true });
 	ctx.ends = 0.2;
@@ -254,6 +260,9 @@ test('a change is told that is not applied by a reload, because procd left the d
 	equal(waits(), [ 'dhcp4:file' ]);
 	equal([ changes.init_action(ctx, 'reload'), waits() ], [ { result: true, left: [ 'dhcp4' ] }, [ 'dhcp4:file' ] ]);
 	equal([ changes.init_action(ctx, 'start'), waits() ], [ { result: true, left: [ 'dhcp4' ] }, [ 'dhcp4:file' ] ]);
+
+	// The service of a pair leaves that to the page.
+	equal(map([ 'dhcp4', 'dhcp6' ], name => node.env(ctx).asked(name).watched), [ true, false ]);
 
 	// Nobody can tell what it has.
 	given(3000);
@@ -271,6 +280,7 @@ test('a change is told that is not applied by a reload, because procd left the d
 
 	// A restart is for all of them.
 	equal([ changes.init_action(ctx, 'restart'), waits() ], [ { result: true }, [] ]);
+	equal(node.env(ctx).asked('dhcp4').watched, false);
 
 	// One that procd starts again has its file, also when the former one takes its time to end.
 	ctx.ends = 100;
@@ -286,6 +296,23 @@ test('a change is told that is not applied by a reload, because procd left the d
 		ends = looks;
 		equal([ changes.init_action(ctx, 'reload'), waits() ], [ { result: true }, [] ], `${looks}`);
 	}
+
+	// It has some seconds for that, by the clock and not by the number of looks.
+	delete ctx.ends;
+	again = false;
+	given(3000);
+	save(1001);
+	save(1000);
+	fs.unlink(init + '.ran');
+	again = true;
+	ends = 0;
+
+	let as_procd = ctx.service_list, until = service.uptime() + 2.5;
+
+	ctx.service_list = () => service.uptime() < until ? services() : as_procd();
+	equal([ changes.init_action(ctx, 'reload'), waits() ], [ { result: true }, [] ]);
+	ctx.service_list = as_procd;
+	ctx.ends = 100;
 
 	// So has one that was switched off and has ended.
 	again = false;
@@ -307,6 +334,51 @@ test('a change is told that is not applied by a reload, because procd left the d
 	runs = {};
 	fs.writefile(file, before);
 	changes.forget(ctx);
+});
+
+test('what only the service of a pair knows not to be applied is looked after as well', () => {
+	let init = root + '/etc/init.d/kea', services = ctx.service_list, runs_there = true, before = fs.readfile(file);
+	let me = node.env(ctx).label();
+	let said = 0;
+	let say = (state, enabled) => {
+		let state_of = { enabled, changed: 1, seen: 1, ack: {}, retry: 0,
+			items: { dhcp4: { version: '1-a', time: 1, author: me, history: [], content: '{}' } },
+			nodes: { [me]: { seq: 1, label: me, since: 1, items: { dhcp4: { version: '1-a', state } }, lost: [] } } };
+
+		config.mkdir_p(fs.dirname(pairing.memory_file(ctx)), 0o755);
+		config.mkdir_p(fs.dirname(pairing.shared_file(ctx)), 0o755);
+		fs.writefile(pairing.shared_file(ctx), '');
+		fs.writefile(pairing.memory_file(ctx), sprintf('%J', { state: state_of, note: ++said }));
+	};
+
+	config.mkdir_p(root + '/etc/init.d', 0o755);
+	fs.writefile(init, '#!/bin/sh\nexit 0\n');
+	fs.chmod(init, 0o755);
+	changes.forget(ctx);
+	start('dhcp4');
+	ctx.ends = 0.2;
+	ctx.service_list = name => ({ ...services(), 'kea-pair': { instances: { a: { running: runs_there } } } });
+	equal(changes.init_action(ctx, 'reload'), { result: true });
+	say('written', true);
+	equal([ node.not_applied(ctx), waits(), changes.init_action(ctx, 'reload') ], [ [ 'dhcp4' ], [], { result: true, left: [ 'dhcp4' ] } ]);
+
+	// Not when it runs with it, nor by what was true before the pair or the service ended
+	say('runs', true);
+	equal(changes.init_action(ctx, 'reload'), { result: true });
+	say('written', false);
+	equal(changes.init_action(ctx, 'reload'), { result: true });
+	say('written', true);
+	runs_there = false;
+	equal(changes.init_action(ctx, 'reload'), { result: true });
+
+	ctx.service_list = services;
+	delete ctx.ends;
+	stop('dhcp4');
+	fs.unlink(init);
+	fs.unlink(pairing.shared_file(ctx));
+	fs.unlink(pairing.memory_file(ctx));
+	says = {};
+	fs.writefile(file, before);
 });
 
 test('a change is taken back, with a backup of what was saved', () => {

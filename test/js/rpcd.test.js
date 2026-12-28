@@ -47,6 +47,12 @@ test("the backend calls no ubus object that rpcd serves", () => {
 		assert.ok(SERVED_ELSEWHERE.includes(object), file + " calls the ubus object " + object);
 });
 
+test("a backup is put back with the checks that keep foreign files out", () => {
+	const text = fs.readFileSync(path.join(ROOT, "root", "usr", "share", "rpcd", "ucode", "luci.kea"), "utf8");
+
+	assert.match(text, /config\.restore\(ctx, request\.args\.name, request\.args\.id, null, null, config\.SHARED\)/);
+});
+
 test("historical diagnostic text needs raw configuration privileges", () => {
 	const file = path.join(ROOT, "root", "usr", "share", "rpcd", "acl.d", "luci-app-kea.json");
 	const acl = JSON.parse(fs.readFileSync(file, "utf8"))["luci-app-kea"];

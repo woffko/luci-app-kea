@@ -1133,9 +1133,9 @@ function long_numbers(content, tokens) {
 	return filter(words, word => length(word) >= 8);
 }
 
-// What kea-dhcp-ddns quotes of a key: "ALGORITHM:NAME:KEY" is split at its colons, and
-// what stands between the first two is taken for the number of bits of a digest. The
-// first part only with a line end in the key.
+// What kea-dhcp-ddns quotes of a key: "ALGORITHM:NAME:KEY" is split at its colons. It
+// takes what stands between the first two for the algorithm, and what is behind them for
+// the number of bits of a digest. The first part only with a line end in the key.
 function key_parts(key) {
 	let parts = split(key, ':');
 
@@ -1161,8 +1161,8 @@ function secret_texts(apart) {
 	for (let place in apart.secrets) {
 		let tokens = slice(apart.list, place.first, place.last + 1);
 		let strings = map(filter(tokens, token => token.string), token => written(content, token));
-		// Of any other password no part is quoted, and one that is a number or a word would
-		// be taken out of every line of the log.
+		// Of another password the daemons of OpenWrt quote no part, and one that is a number or
+		// a word would be taken out of every line of the log.
 		let named = apart.list[place.first - 2];
 		let is_key = place.first < 2 || !named?.string || decoded(written(content, named)) == 'secret';
 
@@ -1406,7 +1406,7 @@ export function read_masked(ctx, name) {
 	return reply;
 };
 
-// For "own" of save(): the text is the one the other node of a pair has.
+// For "own" of save(): the text is the one the other node of a pair has, or a backup.
 export const SHARED = 'shared';
 
 // Why a text must not be written, or null. Checked before Kea sees the
@@ -1858,7 +1858,8 @@ const NO_FILE = 'none';
 //
 // "own" is for a text that was in this file before and goes back into it:
 // what forbidden() looks for came from here then, and is no way in. SHARED in its
-// place is for one of the other node of a pair.
+// place is for one of the other node of a pair, and for a backup a user puts back: only
+// its secret-file is let through.
 export function save(ctx, name, content, base, prepare, own) {
 	return locked(ctx, () => {
 		if (CONFIGS[name] && type(base) == 'string' && base != '') {

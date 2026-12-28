@@ -272,8 +272,9 @@ function read_asked(ctx) {
 // not which one. The time is that since the start of the system, which no
 // setting of the clock moves; the note does not outlive the system either.
 // "since" is when it was first told to read the file as it is, without another one
-// in between: procd leaves a daemon alone that was started with that.
-function reading(ctx) {
+// in between: procd leaves a daemon alone that was started with that. "watched" has the
+// names of those that whoever asked looks after.
+function reading(ctx, watched) {
 	let files = {}, since = {}, at = uptime(), last = read_asked(ctx);
 
 	for (let name in config.CONFIG_ORDER) {
@@ -281,7 +282,7 @@ function reading(ctx) {
 		since[name] = files[name] && last?.files?.[name] == files[name] ? last.since?.[name] ?? last.at : at;
 	}
 
-	return { at, files, since };
+	return { at, files, since, watched: watched ?? [] };
 }
 
 function note_reading(ctx, captured) {
@@ -293,7 +294,7 @@ function note_reading(ctx, captured) {
 		fs.unlink(note + '.new');
 }
 
-// That note as { at, files }, or null.
+// That note as { at, files, since, watched }, or null.
 export function asked(ctx) {
 	return read_asked(ctx);
 };
@@ -361,7 +362,7 @@ export function taken_back(ctx, name) {
 // because Kea was made to read its files: true when its command succeeded.
 // Its failure is not a failure of the action.
 
-export function init_action(ctx, action) {
+export function init_action(ctx, action, watched) {
 	if (!init_installed(ctx, 'kea'))
 		return { result: false, error: 'Kea init script is not installed' };
 
@@ -373,7 +374,7 @@ export function init_action(ctx, action) {
 	if (reads_files && !ensure_state(ctx))
 		return { result: false, error: 'failed to prepare Kea runtime state' };
 
-	let captured = reads_files ? reading(ctx) : null;
+	let captured = reads_files ? reading(ctx, watched) : null;
 
 	let status = run_init(ctx, 'kea', action);
 

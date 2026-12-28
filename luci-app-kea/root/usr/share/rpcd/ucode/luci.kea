@@ -95,7 +95,7 @@ const methods = {
 	},
 
 	// "base" is the "revision" that came with the file the content was made
-	// from; '' when there was none.
+	// from; 'none' when there was none. Without one that is not looked at.
 	saveConfig: {
 		args: { name: 'name', content: 'content', base: 'base' },
 		call: function(request) {
@@ -113,8 +113,8 @@ const methods = {
 	restoreBackup: {
 		args: { name: 'name', id: 'id' },
 		call: function(request) {
-			// A backup is what was in this file, so nothing comes in by it.
-			return config.restore(ctx, request.args.name, request.args.id, null, null, true);
+			// The secret-file in a backup was in this file, so nothing comes in by it.
+			return config.restore(ctx, request.args.name, request.args.id, null, null, config.SHARED);
 		}
 	},
 

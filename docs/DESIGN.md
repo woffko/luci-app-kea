@@ -385,14 +385,16 @@ beside that, "Unsaved Changes: Kea", with the same three buttons:
   and applied it, that is not undone: the node takes it from there again. The
   partner says so itself (`made`). That it runs the version is no sign, as it
   may never have had another one, and one that only saved something else for a
-  while, and has the text it ran with again, has made no change either. When its
+  while, and has the text it ran with again, has made no change by that: it goes on
+  as before, when that text was a change of its own, too. When its
   daemon died of the change, it gets the former file. A socket that was missing
   before is no such death.
 - What this leaves open: when a change of both nodes was changed once more here,
   only saved, and is then taken back, both changes go. The partner loses the
   one it had applied. It is in a backup there, which the pages name: a node
   tells of its own change also when a later version brings back what was before
-  it.
+  it, and names the backup with what was in force. It does not when the other node had
+  another text in force before: then somebody put that back on purpose.
 - When the file had been changed before, by hand or before an update, and
   nobody had applied that, the text of before is not the one Kea runs with.
   The dialog says so then, and offers no Revert. It does as well whenever
@@ -431,6 +433,15 @@ beside that, "Unsaved Changes: Kea", with the same three buttons:
   their change goes on waiting. The page has Kea started again then. On a node of
   a pair whose partner cannot stand in the user is asked before, as for any
   restart, and told when it is not done.
+
+  A press on Start is no wish to end a Kea that runs, so no restart follows it.
+  The page says that the change still waits.
+
+  The service of a pair knows of a daemon that runs with another file also when
+  the change was made and read without this application, and leaves no note. Such
+  a one is looked after in the same way. What the page looks after, the service
+  leaves alone: it does not send `config-reload` to it, also not later, until
+  somebody asks again or the file is another one.
 
   The backend sent `config-reload` and `SIGHUP` to such a daemon for a while,
   before any release. That is no way: with high availability a server that is
@@ -760,7 +771,8 @@ What there is instead, in the order in which it counts:
    it. Then a reading since the command proves the same, and without one Kea is
    told twice more, half a minute apart. The same is done five seconds after a
    reload that was asked for through the application and of which nothing
-   shows: procd may have swallowed it. This goes for every daemon that would
+   shows: procd may have swallowed it. A page that waits for its reload looks after
+   that itself, and asks the user. This goes for every daemon that would
    hold the node back, also while its own item is a version of the partner.
 
 Each look begins with what the last reload proves, for every daemon. The next

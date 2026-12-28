@@ -1691,6 +1691,31 @@ test('only a file of the configuration directory may be named for a key', () => 
 	equal(config.save(ctx, 'dhcp_ddns', text('/etc/keys/ddns.key')).result, false);
 	equal(config.save(ctx, 'dhcp_ddns', '{ <?include "/etc/keys/ddns.json"?> }', '', () => true, config.SHARED).result, false);
 	equal(config.save(ctx, 'dhcp_ddns', text('/etc/keys/ddns.key'), '', () => true, config.SHARED).result, true);
+
+	// And a backup of this file, which is no way in for anything else
+	let kept = config.keep_text(ctx, 'dhcp_ddns', text('/etc/keys/former.key'));
+	let foreign = config.keep_text(ctx, 'dhcp_ddns', '{ <?include "/etc/keys/ddns.json"?> }');
+	let restored = (id, own) => config.restore(ctx, 'dhcp_ddns', id, null, null, own).result;
+
+	equal([ restored(kept), restored(foreign, config.SHARED), restored(kept, config.SHARED), fs.readfile(ddns) ],
+		[ false, false, true, text('/etc/keys/former.key') ]);
+
+	for (let id in map(config.list_backups(ctx, 'dhcp_ddns').items, entry => entry.id))
+		fs.unlink(`${ctx.backup_dir}/kea-dhcp-ddns.${id}.conf`);
+
+	fs.unlink(ddns);
+});
+
+test('a first save does not go over a file that somebody made meanwhile', () => {
+	let ddns = config.path(ctx, 'dhcp_ddns');
+	let busy = { ...ctx, validator: () => {
+		fs.writefile(ddns, 'of somebody else');
+
+		return { valid: true, output: '' };
+	} };
+
+	fs.unlink(ddns);
+	equal([ config.save(busy, 'dhcp_ddns', '{ "DhcpDdns": {} }', 'none').changed, fs.readfile(ddns) ], [ true, 'of somebody else' ]);
 	fs.unlink(ddns);
 });
 

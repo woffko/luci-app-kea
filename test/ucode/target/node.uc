@@ -233,6 +233,12 @@ test('the note on what Kea was told to read is given as it was made', () => {
 	note({ dhcp4: config.revision(path) });
 	equal(asked().sig, config.revision(path));
 
+	// When it was first told, and what whoever asked looks after
+	equal([ asked().at, asked().since, asked().watched ], [ 1, 1, false ]);
+	fs.writefile(ctx.root + '/run/kea-asked', sprintf('%J', { at: 9, files: {}, since: { dhcp4: 4 }, watched: [ 'dhcp4' ] }));
+	equal([ asked().at, asked().since, asked().watched, node.env(ctx).asked('dhcp6').since, node.env(ctx).asked('dhcp6').watched ],
+		[ 9, 4, true, 9, false ]);
+
 	// 0.17.0 left out the contents, which may have changed since: that must
 	// not be taken for the file of now.
 	note({ dhcp4: config.stat_revision(path) });
