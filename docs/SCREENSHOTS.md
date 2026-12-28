@@ -6,7 +6,7 @@ the import are from version `0.7.0`, where these pages look the same; those
 of the DHCP pages and the warning are from `0.8.0`, the Overview page as a
 whole and the leases on the status overview of LuCI from `0.12.0`, the
 Services page from `0.14.0`, those of a pair with one configuration from
-`0.17.1`, the others from `0.9.0`. `test/browser/screenshots.js` regenerates
+`0.17.1`, that of a change that waits from `0.17.5`, the others from `0.9.0`. `test/browser/screenshots.js` regenerates
 them; see [DEVELOPMENT.md](DEVELOPMENT.md#screenshots).
 
 ## Overview
@@ -117,6 +117,14 @@ the gateway was changed and one reservation switched off, which moves it
 into the subnet's `user-context`.
 
 ![View of the pending changes](images/changes.png)
+
+## Changes that are saved and not applied
+
+**Save** leaves Kea alone. The note at the top right, **Unsaved Changes: Kea**,
+is on every page of LuCI then, and opens this dialog. Here a reservation was
+deleted.
+
+![Dialog with a change that is saved and not applied](images/waiting.png)
 
 ## What the running daemons say
 
