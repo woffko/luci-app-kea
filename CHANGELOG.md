@@ -58,8 +58,8 @@ A third round of the independent reviews, on 0.17.3.
   password in a line that is commented out, whatever comments and signs are
   around it. What is in quotes in a comment next to a secret or below it, or
   behind the word "password", is hidden as well, since it is often the
-  password of before. A long file with a value without quotes, or with a very
-  long line, took very long to be shown.
+  password of before. A file with a very long line took very long
+  to be shown.
 - A node whose address is in none of the peer URLs, as when the servers meet
   over a tunnel, could take its own earlier message for one of its partner.
   It then kept a configuration with which its server did not find the

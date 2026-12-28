@@ -1,6 +1,6 @@
 # Project Status
 
-Status date: 2026-12-27. Package version `0.17.4-r1`, alpha.
+Status date: 2026-12-28. Package version `0.17.4-r1`, alpha.
 
 This is a code-level inventory of what exists and what is missing. The work
 needed to close the gaps is ordered in [ROADMAP.md](ROADMAP.md). Packaging
@@ -11,7 +11,7 @@ issues are listed separately in [PACKAGING.md](PACKAGING.md).
 | Area | State |
 |------|-------|
 | Package skeleton, menu, ACL | Done |
-| rpcd backend (`luci.kea`, 21 methods) | Done, in ucode |
+| rpcd backend (`luci.kea`, 24 methods) | Done, in ucode |
 | Overview page | Done, with the Kea version, what the running DHCP daemons say about themselves, the recent log messages and where the daemons write their log |
 | Services page | Done, with what dnsmasq and odhcpd are configured to serve and whether a running Kea daemon listens |
 | Raw configuration editor | Done, with syntax check, change view, backups and restore |
@@ -290,6 +290,14 @@ and `owsync` 1.3.0-r9, in five parts on machines of their own. By hand:
   taken back, the answer was right as well, but for a few after which Kea
   gives the same hash as before. With 10,000 reservations that answer has
   2 MB; it is asked for only when Kea has read again without a new start.
+
+The package file of `v0.17.4` was built by the release workflow from the
+tagged commit, passed the same tests in that run, and holds the same files
+as the package that passed the 108 cases and the audit. With the owner's go
+it was installed on both routers of the owner's high availability pair, the
+standby first. Kea kept its process on both, its files stayed as they were,
+both nodes went on saying that the pair is identical, and the servers stayed
+in hot standby, in touch with each other.
 
 The package file of `v0.17.3` was built by the release workflow from the
 tagged commit, passed the same tests in that run, and holds the same files
@@ -938,9 +946,14 @@ Kea, on OpenWrt.
 - Two nodes only were run. The rules hold for more, but no cluster of three
   was tried.
 - Of two edits made while the nodes could not reach each other, the later
-  one counts by the clocks of the routers. A clock that is wrong decides
-  wrongly, and one that was far ahead goes on winning over edits made apart
-  until its time has come; the replaced file is in the backups either way.
+  one counts by the clocks of the routers. A clock that is wrong while an
+  edit is made decides wrongly, and two edits can tie after a clock was ahead
+  twice by different times; the replaced file is in the backups either way.
+- A comment with `"password"` or `"secret"` in quotes and, further down in
+  the same comments, a row of exactly eight stars passes for a masked text.
+  The pages refuse to save such a file, and a node does not go back to it
+  when Kea does not come up with a version of the partner; the file has to be
+  changed by hand there. Nine stars or dashes do no harm.
 - It runs on one pair of routers since 2026-12-23; a node switched off, edits
   made apart and a rollback were run on virtual machines only.
 
@@ -1066,6 +1079,10 @@ Kea, on OpenWrt.
   start.
 - `kea-dhcp-ddns` and `kea-ctrl-agent` have no check that loads their hook
   libraries.
+- Showing or saving a file that has a secret takes nearly twice as long as in
+  `0.17.3`, since every comment and line is searched for one. It matters with
+  thousands of reservations only: 2.8 seconds instead of 1.6 for 5000 on the
+  computer it was measured on.
 - The plugin runs inside `rpcd`, so a call blocks other LuCI requests for
   the second or two that the Kea binary or an init action takes. `luci-base`
   runs init actions the same way.

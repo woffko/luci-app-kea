@@ -7,6 +7,22 @@ Section dates are the days the work was done, taken from those notes. Work was
 often committed later; the [commit table](#commits) shows where each part
 landed.
 
+## 2026-12-28: Release `v0.17.4`
+
+- The fifth audit of the branch passed. The reviewer ran the 108 cases on two
+  machines, upgrades of a running pair from `0.17.0` and `0.17.3`, 33 more
+  changes on a real Kea and 20 mutations of their own, and left three minor
+  remarks. The report was held against its logs before the merge.
+- One remark reaches further than the report says. A comment with the name of
+  a secret in quotes and a heading of exactly eight stars below it passes for
+  a masked text. The pages refuse to save such a file, and a node refuses to
+  go back to it as well when Kea does not come up with a version of the
+  partner. `0.17.3` went back. Found with the simulation, and left for the
+  next version: no file on the owner's routers has such a line.
+- Merged, released and installed on the owner's word, the standby first. Kea
+  kept its process on both routers, the pair was called identical in every
+  look, and the servers stayed in touch.
+
 ## 2026-12-26: A third round, and changes that were only saved (`0.17.4-r1`)
 
 - Two reviewers looked at `0.17.3`. The first one gave seven findings and a
@@ -171,9 +187,10 @@ landed.
   without it, but for two that only save time, and those for which none could
   be found were taken out.
 - What a change brought is compared by the place it is in, and what a real
-  Kea makes of each of 273 kinds of change is judged right, read and not
-  read, but for a few that leave Kea as it was. With 10,000 reservations that takes two seconds on the
-  computer it was written on, where the first version took twelve.
+  Kea makes of 273 changes, some 150 kinds for each server, is judged right,
+  read and not read, but for a few that leave Kea as it was. With 10,000
+  reservations that takes two seconds on the computer it was written on,
+  where the first version took twelve.
 - A dozen mutations of that comparison were not caught at first. While tests
   for them were written, random configurations showed one more fault: a default
   that was written into a subnet passed for read, since Kea says of every

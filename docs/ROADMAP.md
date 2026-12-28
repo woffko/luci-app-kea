@@ -221,7 +221,8 @@ are no longer in use.
       `v0.11.0`, `v0.12.0`, `v0.13.0`, `v0.14.0` and `v0.15.0` on
       2026-11-22, `v0.15.1` on 2026-11-23, `v0.15.2` on 2026-11-27,
       `v0.15.3` on 2026-12-21, `v0.16.0` and `v0.17.0` on 2026-12-23,
-      `v0.17.1`, `v0.17.2` and `v0.17.3` on 2026-12-25.
+      `v0.17.1`, `v0.17.2` and `v0.17.3` on 2026-12-25, `v0.17.4` on
+      2026-12-28.
 - [x] Document installation of the package that CI builds.
 - [x] Run the on-target and browser tests in CI against an OpenWrt root
       filesystem or virtual machine. Done with the official image under
@@ -427,8 +428,12 @@ so a difference between the nodes is a fault, not an option. In `0.17.0`.
 - [x] Show on both nodes whether the pair is identical, and why not.
 - [x] Refuse a save made from a page that is out of date.
 - [x] Run it on the owner's pair of routers, since `v0.17.0`.
-- [x] Close the findings of two independent reviews (`0.17.1`), and of their
-      second round (`0.17.2`).
+- [x] Close the findings of two independent reviews (`0.17.1`), of their
+      second round (`0.17.2`), and of the third one, with four audits of the
+      fixes that did not pass and a fifth one that did (`0.17.4`).
+- [ ] Close the minor remarks of that audit: a heading of exactly eight stars
+      in a comment passes for a masked secret, which also stops a node from
+      going back to such a file.
 - [ ] Agree with `ha-cluster` on who lists the shared file in its sync
       groups; the application adds it itself for now.
 

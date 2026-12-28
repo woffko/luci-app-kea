@@ -600,8 +600,8 @@ What there is instead, in the order in which it counts:
    number of the change is not there or not gone; or when half of what the
    change brought is missing. A single text that is missing proves nothing, since Kea writes some in a way of its own: `RFC 6440` options with
    the one it adds, whole blocks as prefixes, addresses in their short form.
-   Which these are was measured with 3.0.4, over 270 kinds of change, each of
-   them read from the file. The test `target/answer.uc` keeps the most common
+   Which these are was measured with 3.0.4, some 150 kinds of change for
+   each server, each of them read from the file. The test `target/answer.uc` keeps the most common
    ones, read and not read. A member that only repeated a default is there
    still when Kea has read the file without it. The hash is the same then,
    too, so such a change waits when nothing but `config-reload` came after it.
@@ -834,7 +834,7 @@ a node of a pair with those versions.
 **Taking the application off a node** (`apk del`) leaves the partner with a
 last word that says so (tried for ten seconds), takes the shared file out of
 every `sync_group` of `/etc/config/ha-cluster` and deletes the pair's two
-files. A group that was made for the file (`managed_by`, or just the name
+files, and what the service keeps in `/var/run`. A group that was made for the file (`managed_by`, or just the name
 `kea` of `0.17.0`) goes with it, one of somebody else stays: left in a
 group, the file would come back from the partner, with the secrets in it.
 Kea and its files stay. A service that was only stopped says nothing: the
@@ -1023,7 +1023,7 @@ and `0.13.0` showed what that split did not cover; since `0.14.0`:
   comment, every word that is or ends like one of these names counts as a
   name, also when it is written with escapes, and what may be its value is
   masked. A file with several such errors at once can still show a secret.
-  The rules were tried with some 100,000 made-up texts: configurations that
+  The rules were tried with 146,000 made-up texts: configurations that
   are commented out in any way, with remarks anywhere, with signs too many or
   too few, and signs, names and values in any order.
   The pages that edit a file ask for it with the write-level `getConfigRaw`
