@@ -153,6 +153,28 @@ export function ip6_in_subnet(addr, subnet) {
 	return true;
 };
 
+// The first and the last address of a pool as "first-last", for either protocol,
+// whether it is written as such or as a prefix; null when it is neither.
+export function range_text(value) {
+	let ends = split(value ?? '', '-');
+
+	if (length(ends) == 2) {
+		ends = map(ends, end => iptoarr(trim(end)));
+
+		return ends[0] && ends[1] ? arrtoip(ends[0]) + '-' + arrtoip(ends[1]) : null;
+	}
+
+	let block = parse_cidr6(value);
+
+	if (block)
+		return arrtoip(map(block.bytes, (byte, i) => byte & byte_mask(block.prefix, i))) + '-' +
+			arrtoip(map(block.bytes, (byte, i) => byte | (0xff ^ byte_mask(block.prefix, i))));
+
+	block = parse_cidr(value);
+
+	return block ? int_to_ipv4(block.first) + '-' + int_to_ipv4(block.last) : null;
+};
+
 // The address made of a subnet prefix and an interface token (the "hostid"
 // of an OpenWrt static lease: up to 16 hex digits, the low 64 bits).
 // Needs a prefix of /64 or shorter. Returns null if it cannot be built.

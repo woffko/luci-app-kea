@@ -239,6 +239,13 @@ function kea_event(ctx, action) {
 	connect()?.call('service', 'event', event);
 }
 
+// Seconds since the start of the system
+export function uptime() {
+	let passed = clock(true);
+
+	return passed[0] + passed[1] / 1000000000.0;
+};
+
 // Leave a note of when Kea was last told to read its files, and of what
 // they were then. The service for the pair needs it: procd passes a reload
 // on only when a file differs, and Kea tells when it last read a file but
@@ -250,7 +257,7 @@ function reading(ctx) {
 	for (let name in config.CONFIG_ORDER)
 		files[name] = config.revision(config.path(ctx, name));
 
-	return { at: clock(true)[0], files };
+	return { at: uptime(), files };
 }
 
 function note_reading(ctx, captured) {

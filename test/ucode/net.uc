@@ -63,6 +63,19 @@ test('IPv6 addresses are parsed, compared and made canonical', () => {
 	equal(net.ip6_in_subnet('fd00:1::10', 'nope'), false);
 });
 
+test('a pool is the same range as a prefix and as two addresses', () => {
+	for (let row in [
+		[ '10.1.0.128/25', '10.1.0.128-10.1.0.255' ],
+		[ '10.1.0.128 - 10.1.0.255', '10.1.0.128-10.1.0.255' ],
+		[ '10.1.0.7/32', '10.1.0.7-10.1.0.7' ],
+		[ 'fd00:1:0:80::/57', 'fd00:1:0:80::-fd00:1:0:ff:ffff:ffff:ffff:ffff' ],
+		[ 'FD00:0:0::10-fd00::00ff', 'fd00::10-fd00::ff' ],
+		[ '10.1.0.7', '10.1.0.7-10.1.0.7' ],
+		[ 'fd00::1', null ], [ 'nope', null ], [ '10.0.0.1-x', null ], [ 'a-b-c', null ], [ null, null ]
+	])
+		equal(net.range_text(row[0]), row[1], row[0]);
+});
+
 test('an IPv6 token is combined with the subnet prefix', () => {
 	equal(net.token_address('fd00:1::/64', '23'), 'fd00:1::23');
 	equal(net.token_address('fd00:1::/64', 'AABBCCDDEEFF0011'), 'fd00:1::aabb:ccdd:eeff:11');

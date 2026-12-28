@@ -1,6 +1,7 @@
 // A stand-in for the control socket of a Kea daemon, for test/ucode/runtime.uc.
 //
 //   ucode control-server.uc PATH reply    answer one command like Kea does
+//   ucode control-server.uc PATH large    the same with more than a megabyte
 //   ucode control-server.uc PATH silent   take one command and say nothing
 //
 // It serves one connection and removes its socket.
@@ -27,11 +28,28 @@ if (conn) {
 
 	if (ARGV[1] == 'silent')
 		socket.poll(4000, [ conn, socket.POLLHUP ]);
-	else
-		conn.send(sprintf('%J', {
-			result: 0,
-			arguments: { command: request.command, sockets: { status: 'ready' } }
-		}));
+	else {
+		const reply = { result: 0, arguments: { command: request.command, sockets: { status: 'ready' } } };
+
+		if (ARGV[1] == 'large') {
+			reply.arguments.reservations = [];
+
+			for (let i = 0; i < 5000; i++)
+				push(reply.arguments.reservations, { hostname: sprintf('host-%0250d', i) });
+		}
+
+		let text = sprintf('%J', reply);
+
+		// One call may take only a part of it.
+		while (length(text)) {
+			const sent = conn.send(text);
+
+			if (!sent)
+				break;
+
+			text = substr(text, sent);
+		}
+	}
 
 	conn.close();
 }

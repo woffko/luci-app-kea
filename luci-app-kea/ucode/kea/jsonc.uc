@@ -107,10 +107,13 @@ export function tokens(text) {
 // Parse a Kea configuration file. Returns { config, error }.
 //
 // Most files are plain JSON, and going through a text character by
-// character to find comments is a hundred times slower than reading it.
+// character to find comments is a hundred times slower than reading it. The
+// reader knows comments, too, but takes "**/" for no end of one, and leaves out
+// all up to the next end without a word.
 export function parse(text) {
 	try {
-		return { config: json(text ?? ''), error: null };
+		if (index(text ?? '', '**/') < 0)
+			return { config: json(text ?? ''), error: null };
 	}
 	catch (e) {
 	}

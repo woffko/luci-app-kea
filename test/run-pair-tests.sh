@@ -64,6 +64,17 @@ live_lifetime() {
 		print(reply.arguments.Dhcp4.subnet4[0]["valid-lifetime"]);'
 }
 
+# What Kea runs with is the file it was started with, some seconds ago, and
+# nobody had it read one since. A file that is saved in the moment before a
+# new process opens it is read by that process, which nobody can prevent.
+read_at_start_only() {
+	ucode -e '
+		import * as config from "luci.kea.config";
+		import * as runtime from "luci.kea.runtime";
+		let said = runtime.control(config.context(), "dhcp4", "status-get").arguments;
+		exit(said.uptime >= 7 && said.uptime - said.reload <= 1 ? 0 : 1);'
+}
+
 # Use the actual reload second even if the shell crosses a clock tick.
 cold_save() {
 	/etc/init.d/kea-pair stop || return 1
@@ -104,6 +115,20 @@ tell() {
 		print(runtime.control(config.context(), 'dhcp4', given));"
 }
 
+# What Kea runs with and one member more, without a file, as from a program
+# that knows nothing of files.
+give() {
+	ucode -e '
+		import * as config from "luci.kea.config";
+		import * as runtime from "luci.kea.runtime";
+		let ctx = config.context();
+		let runs = runtime.control(ctx, "dhcp4", "config-get").arguments;
+		delete runs.hash;
+		runs.Dhcp4["cache-threshold"] = 0.3;
+		let reply = runtime.control(ctx, "dhcp4", { command: "config-set", arguments: runs });
+		exit(reply.result === 0 ? 0 : 1);'
+}
+
 # Change the file as an editor does, behind the back of the application.
 write() {
 	sed "$1" "$CONF" > /etc/kea/edit.new
@@ -113,9 +138,18 @@ write() {
 
 edit() { write "s/\"valid-lifetime\": *[0-9]*/\"valid-lifetime\": $1/"; }
 
+# Until a second has just begun
+new_second() { ucode -e 'while (clock()[1] > 50000000) sleep(5);'; }
+
+# set_clock SECONDS: by how much, back with a minus
+set_clock() { date -s "@$(($(date +%s) + $1))" >/dev/null; }
+
 serves() { ubus call luci.kea getDaemonState | grep -q hot-standby && ubus call luci.kea getDaemonState | grep -q '"status": "ready"'; }
 
 status() { "$PAIR" status | jsonfilter -e "$1" 2>/dev/null; }
+
+# The backup of what a version of the partner replaced last: replaced 1|2
+replaced() { status "@.lost[@.node=\"ha-10-77-0-$1\"].backup" | head -n 1; }
 
 codes() {
 	paste_codes="$(status '@.problems[*].node')"
@@ -197,7 +231,15 @@ config sync_group 'dhcp'
 B
 /etc/init.d/ha-cluster enable
 /etc/init.d/ha-cluster restart >/dev/null 2>&1
-/usr/libexec/luci-app-kea/setup-from-dnsmasq > /tmp/setup.json || { cat /tmp/setup.json; exit 1; }
+# rpcd answers for ha-cluster. Now and then it hangs when it starts while apk
+# still writes one of its plugins, and only a restart helps then, no reload.
+tries=15
+until /usr/libexec/luci-app-kea/setup-from-dnsmasq > /tmp/setup.json; do
+	tries=\$((tries - 1))
+	[ "\$tries" -gt 0 ] || { cat /tmp/setup.json; exit 1; }
+	[ \$((tries % 5)) -gt 0 ] || /etc/init.d/rpcd restart
+	sleep 2
+done
 # The leases are Kea's from here on: dnsmasq keeps the port as long as it
 # serves DHCP anywhere.
 uci set dhcp.pair.dhcpv4=disabled
@@ -317,6 +359,76 @@ test_unapplied() {
 	check "it does once it is applied" same 3610
 	on one 'edit 3611; edit 3610; apply'
 	check "a file changed back to what Kea runs with counts as applied" same 3610 60
+
+	# Saved before the service of the pair had a look at the one before
+	lease=3612
+	for pause in 0 700; do
+		on one "until_true 60 serves; edit $lease; apply; ucode -e 'sleep($pause)'; edit $((lease + 1))"
+		check "a change saved ${pause} ms after another was applied is not applied along" on one \
+			"sleep 9; { [ \"\$(live_lifetime)\" = $lease ] || read_at_start_only; } && [ \"\$(status @.level)\" = wait ]"
+		check "and does not get to the partner" on two "[ \"\$(lifetime)\" != $((lease + 1)) ]"
+		on one apply
+		check "it does once it is applied" same $((lease + 1)) 60
+		lease=$((lease + 2))
+	done
+}
+
+# A slow router: the next change is saved before Kea gets to read its file.
+test_slow() {
+	on one 'until_true 60 serves; mv /usr/sbin/kea-dhcp4 /usr/sbin/kea-dhcp4.real
+		printf "#!/bin/sh\nsleep 3\nexec /usr/sbin/kea-dhcp4.real \"\$@\"\n" > /usr/sbin/kea-dhcp4
+		chmod 755 /usr/sbin/kea-dhcp4; edit 3660; apply; sleep 1; edit 3661'
+	check "a later change that a slow Kea finds when it starts is not taken for applied" on one \
+		'sleep 12; [ "$(live_lifetime)" = 3661 ] && [ "$(status @.level)" = wait ]'
+	check "nor when the service of the pair is started again" on one \
+		'/etc/init.d/kea-pair restart; sleep 8; [ "$(status @.level)" = wait ]'
+	check "and it does not get to the partner" on two '[ "$(lifetime)" != 3661 ] && [ "$(live_lifetime)" != 3661 ]'
+	on one 'apply'
+	check "it does once it is applied" same 3661 60
+
+	# Kea starts in the second of the change, and reads it some seconds later.
+	# What is taken away goes on by default.
+	on one 'write "s/\"valid-lifetime\"/\"match-client-id\": true, &/"; apply'
+	check "a default that is written out gets to the partner" on two \
+		'until_true 60 "grep -q match-client-id $CONF && [ \"\$(status @.level)\" = ok ]"'
+	on one 'until_true 60 serves; sleep 12; new_second
+		write "s/\"match-client-id\": true, //"; /etc/init.d/kea reload'
+	check "and so does a script that takes it out and reloads the slow Kea in the same second" on two \
+		'until_true 60 "! grep -q match-client-id $CONF && [ \"\$(status @.level)\" = ok ]"'
+	on one 'mv /usr/sbin/kea-dhcp4.real /usr/sbin/kea-dhcp4'
+}
+
+# The clock is set while everything runs. More than half a minute between the
+# nodes is too much for Kea, so one that stands alone has the large step.
+test_clock() {
+	for node in one two; do on "$node" '/etc/init.d/sysntpd stop; until_true 60 serves'; done
+
+	on one 'edit 3670; tell "{ command: \"config-reload\" }" >/dev/null; until_true 20 "[ \"\$(status @.level)\" = ok ]"
+		edit 3671; tell "{ command: \"config-reload\" }" >/dev/null; sleep 3; set_clock -4; edit 3672'
+	check "a change saved after the clock was set back is not taken for applied" on one \
+		'sleep 8; [ "$(live_lifetime)" = 3671 ] && [ "$(status @.level)" = wait ]'
+	check "nor when it is right again and the service was started again" on one \
+		'set_clock 4; /etc/init.d/kea-pair restart; sleep 8; [ "$(status @.level)" = wait ]'
+	check "and it does not get to the partner" on two '[ "$(lifetime)" != 3672 ]'
+	on one apply
+	check "it does once it is applied" same 3672 60
+
+	on two '/etc/init.d/kea stop'
+	check "a file nobody changed is known as such with the clock set back and other rights" on one \
+		'until_true 90 "ha_says partner-down"; pid="$(pidof kea-dhcp4)"; set_clock -15; chmod 640 "$CONF"; sleep 5
+			said="$(objection)"; sleep 2; chmod 600 "$CONF"; [ -z "$said" ] && [ "$(pidof kea-dhcp4)" = "$pid" ]'
+	check "a remark is not, with the clock set forward" on one \
+		'write "1i // a remark"; set_clock 75; sleep 5; said="$(objection)"; set_clock -60; [ "$said" = partner-away ]'
+	on two '/etc/init.d/kea start'
+	on one 'write "/^\/\/ a remark/d"'
+	check "both are the same afterwards" same 3672 120
+
+	# Some time after the step, and with nothing but the time to tell it by
+	on one 'until_true 60 serves; set_clock -10; sleep 12; edit 3673; sleep 3
+		tell "{ command: \"config-reload\" }" >/dev/null'
+	check "a change that Kea has read counts as applied with the clock set back before" same 3673 30
+	on one 'set_clock 10'
+	for node in one two; do on "$node" '/etc/init.d/sysntpd start'; done
 }
 
 test_refused() {
@@ -338,12 +450,28 @@ test_rollback() {
 	check "a node whose Kea does not come up goes back" says one 'ha-10-77-0-2:does-not-run' 90
 	check "and serves with its former file" \
 		on two "until_true 30 '[ \"\$(lifetime)\" = $former ] && serves'"
+
+	# Now with a change on that node that nobody applied
+	noted="$(on two 'replaced 2')"
+	on two 'edit 3632; sleep 5'
+	on one 'edit 3633; apply'
+	check "a node with a change that waits goes back, too" \
+		on two "until_true 90 '[ \"\$(replaced 2)\" != \"$noted\" ]' && until_true 30 serves"
+	check "to what its Kea ran with, and not to the change" \
+		on two "[ \"\$(lifetime)\" = $former ] && [ \"\$(live_lifetime)\" = $former ]"
+	check "which does not get to the partner" on one '[ "$(lifetime)" = 3633 ] && [ "$(live_lifetime)" = 3633 ]'
+	check "and is in the named backup" \
+		on two 'grep -q "\"valid-lifetime\": 3632" "/etc/kea/backups/kea-dhcp4.$(replaced 2).conf"'
 	on two 'rmdir /var/lib/kea/pair-test.csv'
 	on one 'write "s/\"name\": \"pair-test.csv\", //"; edit 3631; apply'
 	check "the next version is taken" same 3631 60
 }
 
 test_apart() {
+	# Both make their change from a file that had the time of a system whose clock
+	# is a day ahead.
+	on one 'edit 3638; touch -d "@$(($(date +%s) + 86400))" "$CONF"; apply'
+	check "a file with a time to come gets to the partner" same 3638 60
 	on two 'ip link set eth2 down'
 	sleep 2
 	on one 'edit 3640; apply'
@@ -352,8 +480,8 @@ test_apart() {
 	sleep 3
 	on two 'ip link set eth2 up'
 	check "of two edits made apart the later one counts" same 3641 90
-	check "and the node says which edit was replaced" on two '[ "$(status "@.lost[0].node")" = ha-10-77-0-1 ]'
-	backup="$(on one 'status "@.lost[0].backup"')"
+	check "and the node says which edit was replaced" on two '[ -n "$(replaced 1)" ]'
+	backup="$(on one 'replaced 1')"
 	check "the replaced edit is in the named backup" on one "grep -q '\"valid-lifetime\": 3640' /etc/kea/backups/kea-dhcp4.$backup.conf"
 }
 
@@ -407,6 +535,11 @@ test_away() {
 		'until_true 60 "ha_says partner-down"; edit 3648; [ "$(objection)" = partner-away ] && [ "$(live_lifetime)" != 3648 ]'
 	on one apply
 	check "and does it when the user wants it" on one 'until_true 30 "[ \"\$(live_lifetime)\" = 3648 ]"'
+	check "a reload that finds nothing new is not asked about, however often" on one \
+		'until_true 90 "ha_says partner-down"; pid="$(pidof kea-dhcp4)"; [ -z "$(objection)" ] && sleep 11 && write "" && [ -z "$(objection)" ] && sleep 2 && [ "$(pidof kea-dhcp4)" = "$pid" ]'
+	# procd goes by the bytes of the file, and not by its time
+	check "it asks as well when only a remark was added, with an old date" on one \
+		'until_true 90 "ha_says partner-down"; write "1i // a remark"; touch -d "@$(($(date +%s) - 9000))" "$CONF"; sleep 5; [ "$(objection)" = partner-away ]'
 	on two '/etc/init.d/kea start'
 	check "the partner has the change when it is back" same 3648 120
 	# This Kea learns with its next heartbeat that the other one is ready again
@@ -427,6 +560,32 @@ test_cold() {
 	on one apply
 	check "an explicit Apply clears the pending change" same "$next"
 	check "Kea reports the new lifetime on the partner" on two "[ \"\$(live_lifetime)\" = $next ]"
+}
+
+# What Kea says of its last reading is not always about the file, and the time of
+# a file not always about this system.
+test_given() {
+	on one 'until_true 60 serves; edit 3680; sleep 4; give'
+	check "a change that waits is not applied when Kea is given another configuration" on one \
+		'sleep 8; [ "$(live_lifetime)" != 3680 ] && [ "$(status @.level)" = wait ]'
+	check "and does not get to the partner" on two '[ "$(lifetime)" != 3680 ]'
+	on one 'tell "{ command: \"config-reload\" }" >/dev/null'
+	check "it does once Kea has read it" same 3680 60
+
+	# The other configuration has a part of the change in it.
+	on one 'write "s/\"valid-lifetime\"/\"cache-threshold\": 0.3, &/"; edit 3683; sleep 4; give'
+	check "nor when that one has a part of the change in it" on one \
+		'sleep 8; [ "$(live_lifetime)" != 3683 ] && [ "$(status @.level)" = wait ]'
+	check "which does not get to the partner either" on two '[ "$(lifetime)" = 3680 ] && ! grep -q cache-threshold "$CONF"'
+	on one 'write "s/\"cache-threshold\": 0.3, //"; edit 3680; apply'
+	check "and can be taken back" on one 'until_true 60 "[ \"\$(status @.level)\" = ok ]"'
+
+	for by in 86400 -86400; do
+		on one "until_true 60 serves; edit $((3681 + (by < 0))); touch -d @\$((\$(date +%s) + $by)) \$CONF; sleep 6"
+		check "a file with a time of another system waits as well ($by)" on two '[ "$(lifetime)" = '$((3680 + (by < 0)))' ]'
+		on one 'tell "{ command: \"config-reload\" }" >/dev/null'
+		check "and is known to be applied once Kea has read it" same $((3681 + (by < 0))) 60
+	done
 }
 
 # What a change of the file does not tell by itself: a default written out is
@@ -501,11 +660,18 @@ test_dual() {
 	check "other ports for both servers at once get to the partner" same_six 4001 180
 	check "with the file for DHCPv4" same 3671 60
 
+	on one 'uci set kea.dhcp6.disabled=1; uci commit kea'
+	check "a server that was switched off and not stopped is told" says two 'ha-10-77-0-1:not-applied'
+	check "and goes on, on both nodes" on two "sleep 5; [ -n \"\$(pidof kea-dhcp6)\" ]"
+	on two 'edit 3672; apply; sleep 12'
+	check "a change of the partner does not stop it either" on one \
+		'pidof kea-dhcp6 >/dev/null && [ "$(lifetime)" = 3671 ] && [ "$(pidof kea-dhcp4 | wc -w)" = 1 ]'
 	four="$(on two 'pidof kea-dhcp4')"
-	on one 'uci set kea.dhcp6.disabled=1; uci commit kea; apply'
+	on one apply
 	check "a DHCPv6 server switched off on one node goes on the other" on two \
 		'until_true 60 "! pidof kea-dhcp6 >/dev/null && [ \"\$(status @.level)\" = ok ]"'
 	check "and the DHCPv4 server there goes on" on two "[ \"\$(pidof kea-dhcp4)\" = $four ]"
+	check "and the change that waited gets through" same 3672 60
 }
 
 test_cluster() {
@@ -546,14 +712,27 @@ while (clock(true)[0] < 120) {
 E
 }
 
+# How often the second node went down, by its console
+downs() {
+	grep -ac 'reboot: Restarting system' "$WORK/two/serial.log" || true
+}
+
 # The second node is switched off, and SECONDS later the first one changed.
 one_return() {
 	seconds="$1"
 	next="$2"
 	old="$(on two lifetime)"
+	before="$(downs)"
 	# In the background there: a connection to a machine that goes down
 	# without a word would never end.
 	on two 'sync; (sleep 1; reboot -f) >/dev/null 2>&1 &'
+	limit=60
+	# On a busy host that takes a while, and what is sent until then is lost.
+	until [ "$(downs)" -gt "$before" ]; do
+		limit=$((limit - 1))
+		[ "$limit" -gt 0 ] || break
+		sleep 1
+	done
 	sleep "$seconds"
 	on one "edit $next; apply"
 	limit=60
@@ -579,11 +758,14 @@ test_return() {
 }
 
 test_leave() {
+	check "nobody else can read the copies of what Kea runs with" on two \
+		'[ -s /var/run/luci-app-kea/running-dhcp4 ] && ! ls -l /var/run/luci-app-kea/running-* | grep -qv "^-rw-------"'
 	on two 'apk del luci-app-kea >/dev/null 2>&1'
 	check "the partner of a node without the application says so" says one 'ha-10-77-0-2:left'
 	check "Kea goes on there" on two 'pidof kea-dhcp4 >/dev/null'
 	check "and nothing of the pair is left there" on two \
-		'[ ! -e /etc/config/kea-pair ] && [ ! -e /etc/kea/pair ] && ! uci -q get ha-cluster.kea'
+		'[ ! -e /etc/config/kea-pair ] && [ ! -e /etc/kea/pair ] && [ ! -e /var/run/luci-app-kea/kea-seen ] &&
+			[ -z "$(ls /var/run/luci-app-kea/running-* 2>/dev/null)" ] && ! uci -q get ha-cluster.kea'
 }
 
 run_tests() {
@@ -597,7 +779,7 @@ run_tests() {
 }
 
 # "leave" is the last: it takes the application off one machine.
-TESTS="${PAIR_TESTS:-start edits pages unapplied refused rollback apart port password maintenance away cold script dual cluster return leave}"
+TESTS="${PAIR_TESTS:-start edits pages unapplied slow clock given refused rollback apart port password maintenance away cold script dual cluster return leave}"
 
 if [ "${1:-}" = "--running" ]; then
 	shift

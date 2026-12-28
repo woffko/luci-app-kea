@@ -36,6 +36,17 @@ test('parse returns the configuration or the parser error', () => {
 	ok(bad.error, 'a parser error is reported');
 });
 
+test('a comment ends at the first star and slash, however many stars there are', () => {
+	for (let sign in [ '/** a **/', '/***/', '/****/', '/* a **/', '/* a ***/', '/**\n * a\n **/', '/**/' ])
+		for (let next in [ '/* b */', '/** b **/', '// b */\n', '# b */\n', '' ]) {
+			let read = parse(`{ "a": 1, ${sign} "b": { "c": [ 2 ] }, ${next} "d": 3 }`);
+
+			equal(read, { config: { a: 1, b: { c: [ 2 ] }, d: 3 }, error: null }, `${sign} ${next}`);
+		}
+
+	equal(parse('{ "a": "x **/ y", /* b */ "c": 3 }').config, { a: 'x **/ y', c: 3 });
+});
+
 test('the DHCPv4 fixture with all three comment styles parses', () => {
 	let parsed = parse(fs.readfile(fixture('kea-dhcp4-rich.conf')));
 

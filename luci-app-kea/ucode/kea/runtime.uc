@@ -57,8 +57,10 @@ catch (e) {
 // must not wait for a daemon that hangs.
 const CONTROL_TIMEOUT = 1500;
 
-// More than any reply read here; a reply that long is cut off.
-const CONTROL_MAX = 262144;
+// More than any reply read here; a reply that long is cut off. That to
+// "config-get" is about three times as long as the file, for Kea adds what
+// the file leaves out: 1.2 MB with 5000 reservations.
+const CONTROL_MAX = 8 * 1024 * 1024;
 
 function now(ctx) {
 	return ctx.clock ? ctx.clock() : time();
@@ -220,9 +222,9 @@ export function control(ctx, name, command) {
 	conn.send(sprintf('%J', type(command) == 'object' ? command : { command }));
 
 	// Kea closes the connection after its reply.
-	let text = '';
+	let chunks = [], size = 0;
 
-	while (length(text) < CONTROL_MAX) {
+	while (size < CONTROL_MAX) {
 		let events = socket.poll(CONTROL_TIMEOUT, conn);
 
 		if (!(events?.[0]?.[1]))
@@ -233,7 +235,8 @@ export function control(ctx, name, command) {
 		if (chunk == null || !length(chunk))
 			break;
 
-		text += chunk;
+		push(chunks, chunk);
+		size += length(chunk);
 	}
 
 	conn.close();
@@ -241,7 +244,7 @@ export function control(ctx, name, command) {
 	let reply = null;
 
 	try {
-		reply = json(text);
+		reply = json(join('', chunks));
 	}
 	catch (e) {
 	}

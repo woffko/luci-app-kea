@@ -519,7 +519,18 @@ A change that is saved and not applied stays on its node; the pages of
 both say that it waits. `/etc/init.d/kea reload` has every daemon read its
 file that changed, so a node with such a change takes nothing for the other
 daemons either until it is applied: it would apply a change its user held
-back.
+back. The same holds for the switches of the daemons, since that reload
+starts and stops them by `/etc/config/kea`. A switch counts as applied when
+procd keeps an instance of just the daemons that are switched on; one that
+ended by itself still has one. With Kea stopped altogether there is none to
+go by, and what was said of the same switches before holds.
+
+What holds a node back is the file on its disk, and not what the node says
+about that item. When the partner saves a later change of the same file, the
+item is the partner's from then on, and the node waits for it, but its own
+saved file is still there, and the next reload would apply it. A daemon that
+is off takes a file at once, since there is nothing to reload, except when
+the author has only saved it: the daemon would start with it.
 
 **Whether Kea has read a file.** Kea does not say which file it runs with.
 What there is instead, in the order in which it counts:
@@ -532,61 +543,144 @@ What there is instead, in the order in which it counts:
    but only while the process is the same.
 2. The note the application leaves with every reload its init script
    accepted: the revision of each file, and the time since the start of the
-   system. A process that was started after a note on just this file has read
-   it. `0.17.0` left the hash of the contents out of the revision. Such a
-   note proves nothing, since an edit made in place in the same second looks
-   the same. When the version comes from another node or runs on one, it is
-   no edit somebody holds back, and Kea is asked as under 4.
+   system in fractions of a second, as the kernel has it for the start of a
+   process. A process that was started after a note on just this file has
+   read it. One that was started within ten seconds after a note on another
+   file is that of the note: the file was changed once more since, and that
+   change is only saved. Kea may run with it all the same, since a process
+   opens its file a moment after its start, on a slow router some seconds
+   later. Nobody asked for that, so it waits for Save & Apply like any other.
+   Only what such a process read more than ten seconds after its start was
+   somebody else's doing. `0.17.0` left the hash of the contents out of the
+   revision. Such a note proves nothing, since an edit made in place in the
+   same second looks the same. When the version comes from another node or
+   runs on one, it is no edit somebody holds back, and Kea is asked as under
+   4.
 3. The time. Kea says how long ago it last read a file, in whole seconds.
    After a reload from elsewhere that is compared with the time of the file.
    Kea counts by the clock of the system: set back by a minute, it said to
-   have read its file in 57 seconds from now, which says nothing.
-4. Kea itself. A reload from elsewhere about the second of the edit may have
-   come before it or after it, as when a script writes the file and reloads
-   Kea. Nobody can tell, so the service sends `config-reload`, once, when
-   the partner can stand in. Its answer proves that the file was read. The
-   same is done five seconds after a reload that was asked for through the
-   application and of which nothing shows: procd may have swallowed it.
+   have read its file in 57 seconds from now, and a minute later a file that
+   was saved after that step looks like one it has read. So the service
+   compares the clock with the time since the start of the system every two
+   seconds, and keeps when it was set and by how much, for the last twenty
+   times. With that every time by the clock, of the file and of Kea, turns
+   into one or more times since the start of the system: a clock that was set
+   back shows the same time twice. A change counts as read only when it came
+   first in every way in which both can have been. What the service saw at an
+   earlier look counts too: Kea had not read the file then, and how long after
+   its start it read one does not depend on the clock. When it was set back in
+   between, two readings can seem to be as long after the start, and then the
+   hash Kea gives for what it runs with tells them apart. Of what was before
+   the first look, the age Kea gives for itself has to tell, which the kernel
+   counts without the clock. A slow router needs some seconds before Kea
+   begins to count, and that looks like a clock that was set back. Nobody can
+   tell the two apart, and a change that this leaves in doubt waits for Save &
+   Apply. A file with a time the clock never had since the service looks at it
+   is older than that, or came in a time of more than half a minute in which
+   nobody looked. It counts as read by what Kea was seen to read later, or by
+   a process that was started later. Two steps before the first look, one
+   back and one forward again, leave no trace when the file was saved between
+   them: it looks older than it is.
+
+   Kea also takes a configuration without a file (`config-set`), and gives
+   the time of that as the one of its last reading (measured with 3.0.4). So
+   when a process goes on that was started before the change, the service asks
+   for what Kea runs with, once for each reading, and looks there for what the
+   change brought and took away. It knows that from its copy of the file Kea
+   ran with before; without that copy, as after an update with a change that
+   waits, the change waits for Save & Apply.
+
+   A value counts with the place it is in: the subnet, pool, client, class or
+   option it belongs to. The same timer in the next subnet says nothing. Nor
+   does a value that Kea also says of the server or the network around it:
+   every subnet inside has that one, with the change and without it. Kea was
+   given something else, and the change waits, when an old value is still in
+   the place of a new one; when what was taken away is still there although Kea
+   has another value further outside; when a subnet, a client, a class or a
+   number of the change is not there or not gone; or when half of what the
+   change brought is missing. A single text that is missing proves nothing, since Kea writes some in a way of its own: `RFC 6440` options with
+   the one it adds, whole blocks as prefixes, addresses in their short form.
+   Which these are was measured with 3.0.4, over 270 kinds of change, each of
+   them read from the file. The test `target/answer.uc` keeps the most common
+   ones, read and not read. A member that only repeated a default is there
+   still when Kea has read the file without it. The hash is the same then,
+   too, so such a change waits when nothing but `config-reload` came after it.
+4. Kea itself. A reload from elsewhere in the second of the edit or the next
+   one may have come before it or after it, as when a script writes the file
+   and reloads Kea. The same goes for a process that was started in the
+   second of the edit, however long it took to get to its file, unless what
+   it runs with shows the change. Nobody can tell, so the service sends
+   `config-reload`, once, when the partner can stand in. Its answer proves that the file was
+   read. The same is done five seconds after a reload that was asked for
+   through the application and of which nothing shows: procd may have
+   swallowed it.
+
+Each look begins with what the last reload proves, for every daemon. The next
+reload takes the place of its note, be it for another file, and a file that is
+not looked at because a version of the partner waits would lose its proof.
 
 What is not proven is shown as not applied, and Reload on the Services page
-settles it. The service does not compare the configuration Kea returns with
-the file. `0.17.1` did, and both ways were wrong: Kea sorts the reservations
-and writes ranges as prefixes, so an equal one looked different, and a
-member that was taken out of the file cannot be told from a default.
+settles it. Beyond that question the service does not compare the
+configuration Kea returns with the file. `0.17.1` did, and both ways were
+wrong: Kea sorts the reservations and writes ranges as prefixes, so an equal
+one looked different, and a member that was taken out of the file cannot be
+told from a default. As long as the file does not change, the pages do not
+tell either when Kea was given another configuration than the one in it.
 
 A daemon without a control socket cannot be asked. Its process has to be
-younger than the note or the file.
+younger than the note or the file, and one that was seen with another file
+has that one still. The age of a file is that of its last change of any kind
+(`ctime`), which is always by the clock of this system: a file can be put in
+place with the time it had elsewhere. The price is that a file which was only
+given other rights looks changed too. That matters as long as the service has
+not seen Kea with this file yet: it is told as not applied then, and Reload
+settles it.
 
-**Never both at once.** A node takes a version only after
-another one runs it, and a node whose partner cannot stand in for it does
-not take one: a reload would leave the clients without a server. That is a
-partner that is away, starting, in maintenance, or in the state
-`terminated`, in which Kea has ended high availability, and a server that
-does not answer on its control socket, so that nobody knows. The other DHCP
-server of the node counts as well, but only when the reload reaches it:
-procd starts a daemon again when its file is another one than at the last
-call of the init script, and leaves the others alone (measured, by the
-process numbers). So a DHCPv6 server without a partner does not stand in the
-way of a change for DHCPv4, nor of its own end. A restart reaches them all.
-A server that is not ready serves nobody and need not wait, and a
+What the service knows of the processes is in
+`/var/run/luci-app-kea/kea-seen`: their numbers and starts, when the clock was
+set, when Kea read its files, and what procd has. An update of the application
+starts the service again and leaves Kea alone, so it must not be forgotten
+then. After a restart of the system it must: a number and a start could be
+those of another process by chance. So it is not with the rest in
+`/etc/kea/pair`.
+
+**Never both at once.** A node takes a version only after another one runs it,
+and a node whose partner cannot stand in for it does not take one: a reload
+would leave the clients without a server. That is a partner that is away,
+starting, in maintenance, or in the state `terminated`, in which Kea has ended
+high availability, and a server that does not answer on its control socket, so
+that nobody knows. The other DHCP server of the node counts as well, but only
+when the reload reaches it: procd starts a daemon again when its file is
+another one than at the last call of the init script, and leaves the others
+alone (measured, by the process numbers). It goes by the bytes: a remark is
+enough, although the file says the same to Kea, and the same bytes in a new
+file are none. Which bytes procd has is known from the note: the first process
+that is started within ten seconds after a reload has those of the note, and
+one that was not started again had them already. They stay the same as long as
+the process does, since other ones mean another process, so the service
+remembers them with it. When somebody else had a process started, procd has
+the file of then, or, after a crash, still the one of before; when these
+differ, nobody can tell, and the daemon counts as one that would be started
+again. The time of the file decides only where there is neither a note nor a
+memory. So a DHCPv6 server without a partner does not
+stand in the way of a change for DHCPv4, nor of its own end. A restart reaches
+them all. A server that is not ready serves nobody and need not wait, and a
 passive backup never stands in, so there is nothing to wait for. One case
 looks the same and is not: when the change is one of the peers themselves,
 such as another port, address or certificate, the servers lose each other
-because only one of them has it. Then the node asks the partner's node
-through `owsync`, and takes it. A timer is no such change. Another password
-would be one, but Kea 3.0.4 stays in touch with a partner that sends a
-wrong one or none, seen with its own listener for high availability.
-
-That a partner can stand in does not mean that it answers during a reload.
-In `hot-standby` the standby serves no scope until it has taken over, which
-it does when the primary stays away. While the primary reads its file nobody
-answers: four seconds on a pair of real routers with 24 leases. Clients ask
-again, and addresses in use stay valid. What the order prevents is that both
-are away, or that the primary does not come back and nobody takes over.
-
-A user who applies a change on a page, or restarts Kea there, is asked
-instead, with the reason. The partner may be off for good, and then the
-remaining router still has to be managed.
+because only one of them has it. Then the node asks the partner's node through
+`owsync`, and takes it. A timer is no such change. Another password would be
+one, but Kea 3.0.4 stays in touch with a partner that sends a wrong one or
+none, seen with its own listener for high availability. That a partner can
+stand in does not mean that it answers during a reload. In `hot-standby` the
+standby serves no scope until it has taken over, which it does when the
+primary stays away. While the primary reads its file nobody answers: four
+seconds on a pair of real routers with 24 leases. Clients ask again, and
+addresses in use stay valid. What the order prevents is that both are away, or
+that the primary does not come back and nobody takes over. A user who applies
+a change on a page, or restarts Kea there, is asked instead, with the reason.
+The partner may be off for good, and then the remaining router still has to be
+managed.
 
 **The state and its merge.** `/etc/config/kea-pair` holds a version of
 every item with its time and author, and one section per node with what
@@ -596,7 +690,13 @@ So a node never takes the file as it is: it merges it with what it
 remembers in `/etc/kea/pair/state.json`, which an upgrade of the system
 keeps (`/lib/upgrade/keep.d`). Of an item the later version
 counts, where a version made on top of another is always later than that
-one, whatever the clocks say; of a node, its own latest word. The result
+one, whatever the clocks say; of a node, its own latest word. The time of a
+version is that of the edit, by the clock of its node and never a time to
+come: a file can have any. When the version it was made from has a later
+time, because the clock was ahead then, the new one keeps that time and says
+its own behind it (`TIME-tEDIT`, in hex). It counts as later than the one it
+was made from, also on a node with `0.17.3`, and of two such versions the one
+that was edited later counts. The result
 does not depend on order or repetition, so the nodes end up with the same
 state. The file is written only when the state changed, and when all is
 told, nothing is written. If the private state is lost and the last
@@ -609,9 +709,10 @@ its own version was not the base of the one it takes, and notes that in the
 state with the name of the backup: both nodes show it until a user has
 read it, and that long the backup is not removed by newer ones. Which edit
 is the later one is up to the clocks of the nodes. Kea itself ends high
-availability when they differ by more than a minute; an edit made while a
-clock was far ahead goes on winning over edits made apart until that time
-has come. A replaced set of service switches is recorded with its
+availability when they differ by more than a minute. An edit made while a
+clock was far ahead wins over edits of a node that does not know it, until
+that time has come. It has no part in which of two edits counts that were
+both made after it. A replaced set of service switches is recorded with its
 previous values. Each acknowledgement covers only the messages shown for
 each node. At 32 unread conflicts a node waits before replacing another
 independent edit.
@@ -660,6 +761,22 @@ the change, and the node that took it goes back. The messages of Kea are
 compared for that, not only whether there are any, and without the numbers
 of the sockets. What was lost before is remembered over a restart of the
 service.
+
+**What a node goes back to** is the file its Kea ran with, not the one that
+was in place. The two differ when a change was saved there and not applied:
+to put that one back would apply it, and pass it on. The same goes for a file
+of which nobody can tell whether Kea has read it. So the service keeps a
+copy of the file whenever it sees Kea run with a new one, as
+`/var/run/luci-app-kea/running-*`, which only root can read and which a
+restart of the system empties. The change that was only saved is out of its
+place then. It is in a backup, and both nodes say so, as with two edits made
+apart. Without a copy, as after an update while a change waits, the node does
+not take the version, and says that its own change has to be applied first. A
+file that is put back is no new change: what the node remembers of it stays
+that of before, so it does not win over the version of the partner. The reload
+that starts Kea again reaches the other daemons, too. A change of another file
+that was saved while the node tried the version, half a minute at most, is
+applied by that.
 
 **A daemon that does not run.** Two nodes with the same files are no pair
 when one of them does not serve. A daemon that is gone for half a minute,
@@ -883,12 +1000,35 @@ and `0.13.0` showed what that split did not cover; since `0.14.0`:
   secrets masked: any member named `password` or `secret`, or ending in
   `-password` or `-secret`. The text is masked where it stands, so that
   comments and layout stay. Since `0.15.2` it is read as Kea's lexer reads
-  it: a comment between a name and its colon, or a name written with
-  escapes (`"\u0070assword"`), does not hide a secret, and a secret
-  written out in a comment is masked too. The pages that edit a file ask
-  for it with the write-level `getConfigRaw` first and fall back to the
-  masked one; a text with a masked secret is not saved, so a masked value
-  cannot replace the real one.
+  it: a comment between a name and its colon, or a name written with escapes
+  (`"\u0070assword"`), does not hide a secret, and a secret written out in a
+  comment is masked too. A comment ends at the first `*/`, also when that is
+  `**/`, which the JSON reader of ucode takes for a part of the comment. A value without quotes, which Kea refuses, is
+  masked as well, also below a comment, and quotes in that comment do not
+  matter. What is in comments that follow each other is searched as a text of
+  its own, in which nothing is sure: a word that is or ends like one of these
+  names with a colon behind it is a name, with quotes or without, comments
+  within the comment are passed over, and a comment that stands where the
+  value should be is the value. That never goes beyond the comments. A
+  member that is commented out the way it would be written, name, colon and
+  value with nothing in between, has that value masked. With anything else in
+  between nobody can tell which part is the value, and all is masked up to
+  the next line that begins with a member that is no secret. A string in
+  quotes in a comment between a name and its secret, behind that, or below it
+  up to the next member is masked too: it is often the value of before, and so
+  is one behind the word "password" in a remark. What somebody wrote there in
+  words, without quotes, stays, since nobody can tell it from any other
+  remark. When a file is no JSON at all, because a quote is missing or too
+  many, nobody can tell what is in quotes. Then all of it is taken for such a
+  comment, every word that is or ends like one of these names counts as a
+  name, also when it is written with escapes, and what may be its value is
+  masked. A file with several such errors at once can still show a secret.
+  The rules were tried with some 100,000 made-up texts: configurations that
+  are commented out in any way, with remarks anywhere, with signs too many or
+  too few, and signs, names and values in any order.
+  The pages that edit a file ask for it with the write-level `getConfigRaw`
+  first and fall back to the masked one; a text with a masked secret is not
+  saved, so a masked value cannot replace the real one.
 - Kea checks a file as root, and its errors quote what it read. An include
   directive would let a writer have Kea read any file of the router, and
   the run_script hook looks at the path it is given before it checks the

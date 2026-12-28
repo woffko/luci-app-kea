@@ -7,6 +7,191 @@ Section dates are the days the work was done, taken from those notes. Work was
 often committed later; the [commit table](#commits) shows where each part
 landed.
 
+## 2026-12-26: A third round, and changes that were only saved (`0.17.4-r1`)
+
+- Two reviewers looked at `0.17.3`. The first one gave seven findings and a
+  branch with tests, the second one ended without a report; its logs were
+  read instead, and two of its observations are the same. Every finding was
+  repeated on two machines or with the simulation before anything was
+  changed. The fixes are our own.
+- The most important one: a change saved about a second after another one was
+  applied got applied as well, on both nodes. The note on a reload had whole
+  seconds, and a process that was started for the first file passed for one
+  with the second. It has fractions now, like the kernel's time.
+- A daemon that was switched off or on and not told so yet was a version of
+  the pair at once. A switch counts as applied now when procd has just the
+  daemons that are switched on.
+- Two of the findings need names in the peer URLs, which Kea 3.0.4 refuses.
+  The fault behind them, a node that does not find its own address in any
+  URL, also occurs with addresses `ha-cluster` does not know, and is fixed.
+- The random walk of the second reviewer had no rule for changes that are
+  only saved. With one it found three more ways in which they were applied,
+  all of them older than `0.17.3`: a saved file whose item had gone over to a
+  later change of the partner was forgotten, the same while Kea did not
+  answer, and a daemon that was off took a file its author had only saved.
+  A clock that was set back did it as well. After the fixes sixteen walks of
+  1200 steps, with more than 4000 looks at a node with such a change, showed
+  none; with `0.17.3` each of eight walks did.
+- The tests on two machines showed what the simulation did not: a file that
+  is written again with the same bytes has another time and is no other file
+  to procd. The first version of the fix asked the user before a reload that
+  did nothing.
+- On GitHub one test failed that had passed everywhere else, and once in
+  forty runs when it was repeated. The change of a file's record (`ctime`)
+  counts since this round, and may be a second later than that of its
+  contents. After an update from `0.17.0` such a file would have been called
+  not applied for good. The test makes that case certain now.
+- Four mutations of the first reviewer and two of the second had survived the
+  tests of `0.17.3`. Five of them are caught now, and the sixth was in a
+  condition that decided nothing and is gone.
+- The first reviewer then looked at these fixes, before the release, and did
+  not let them pass: four findings, three of them in the new code, each with
+  a test and on two machines. All were repeated here first. A slow router was
+  the case the first fix had not covered: Kea opened its file three seconds
+  after its start, when the next change was there already, and that one went
+  to the partner. A clock set back by four seconds was below the limit of
+  five. What the service knew of a process was lost when it was started again.
+  And the question before a reload went by the time of the file, which other
+  rights or a clock put forward change.
+- The reviewer's branch noted the start of each process on the flash. Here
+  it is in memory that a restart of the system empties, since the number and
+  the start of a process can come again. The five seconds are gone for every
+  daemon the service has seen: it watches the clock itself. And what procd
+  compares a file with is remembered, not concluded from times.
+- The fourth finding was older: a quote in a comment misled the search for
+  passwords without quotes. That search was written anew. 24,000 files made
+  at random, a fifth of them with a value that lacks its quotes, showed no
+  password and no changed text. Neither did 15,000 that had one quote, colon,
+  comma or brace taken out or replaced somewhere. Of 7500 with one or two
+  such errors, 5 showed a password; with `0.17.3` 1472 did.
+- The random walk got what it had lacked: a slow start, small steps of the
+  clock, a crash, comments, other rights, and procd's own memory. With that,
+  each of six walks found the faults of the first version of the fixes, and
+  24 with the present one found none. Of 67 mutations in the code of
+  this round 65 are caught. The others change no result: one makes the
+  same search slower, and one a time limit nothing depends on.
+- The first reviewer looked once more, and again did not let it pass: four
+  findings, three of them in the fixes for the four before. A clock that was
+  set back on an idle pair kept every later change from another program "not
+  applied", since the sum of the steps was never taken away. What procd has
+  was taken from the note on a reload also when somebody else had Kea started
+  soon after it. A secret in a member that was commented out could show, and a
+  value behind the comment was hidden instead. The fourth one was older: a
+  node that went back put a change in place that was only saved, and its
+  reload applied it.
+- The reviewer's branch notes until when the sum counts, and takes what Kea
+  runs with from a backup with the same hash or from Kea's own answer. Some
+  steps of a few seconds still let a change through there that was only
+  saved, and Kea's answer has no passwords, so that a node with one waits.
+  Here the service keeps when the clock was set and orders both times by
+  that, and it keeps a copy of the file.
+- That the order is right was checked against histories with known times:
+  15,000 are in the tests, and another 700,000 were made with other numbers.
+  They showed two mistakes at the limits of a second that no other test had:
+  Kea says "0 seconds ago" also of a time less than a second in the future,
+  and two times cut to whole seconds differ by less than one, not by one and a
+  half. What nobody can know is left out there: a clock that was set while Kea
+  was starting, before the service first looked, and two steps within the two
+  seconds between two looks.
+- Going back had one more fault, found with the test for the first: a change
+  of the node itself that had lost against a later one of the partner passed
+  for a new one when its file was put back, and went to both routers. It is in
+  `0.17.3` as well.
+- The random walk now also makes sure that what was applied does not stay "not
+  applied", has scripts that start Kea or have it read a file some time after
+  a step of the clock, and puts files back with the time of that moment. It
+  found one more: a file that Kea read just as long after its start by the
+  clock as the one before, since the clock was set back in between, stayed
+  "not applied". The other alarms were faults of the simulated Kea. It never
+  gave an age below zero, which the real one does after the clock was set
+  back, and a slow start made a process older that was already running. After
+  that, 95 walks of 1200 steps, with more than 30,000 looks at a node with a
+  change that waits, showed nothing.
+- With more virtual machines on the computer than it had time for, the tests
+  on two machines failed at their first step, and none of it was a fault of
+  the code. `vmstat` shows it as time taken by others.
+- The third look of the first reviewer did not let it pass either, with four
+  findings. In a member that was commented out, another comment in front of
+  the value hid it from the search, and the value showed. A file with a time
+  the clock had never shown since the service looked, as after `scp -p`, was
+  "not applied" for good, even after Kea was started again. When Kea did not
+  tell its hash at one look, that look counted as if it had, and the reading
+  before it was lost; and after a step of the clock, a configuration given to
+  Kea without a file passed for the reading of the file. And a node without a
+  copy of what Kea ran with tried a version of the partner although nobody
+  could tell whether its own change was applied.
+- What is in comments is now searched as a text of its own, with the comments
+  in it passed over. Of 1000 files made at random with such members, 999
+  showed a password before, and of 6000 none does now. The time of a file is
+  that of its last change of any kind only, since that is always by the clock
+  of the system, and one the clock never showed has a rule of its own: 6000
+  histories with such a time were added to the tests.
+- The random walk was given what it had lacked for these findings: times from
+  other systems, a hash that is not told, a lost copy, a configuration given
+  without a file, a restart of the system. It found one more way in which a
+  change that was only saved was applied on the partner, which `0.17.3` has
+  too. Kea counts `config-set` as a reading (measured with 3.0.4), so a change
+  that waited passed for read. The service now asks Kea once for each reading
+  what it runs with, and compares that with what the change brought. After
+  that, 316 walks of 1200 steps with 96,000 looks at a node with a change
+  that waits showed none that was applied without a user. One showed a change
+  that Kea was told to read by hand and that stays "not applied" until Save &
+  Apply: the clock had been set back by more than a minute while the node
+  waited for its partner, and it does not note the readings of Kea then.
+- That comparison had two faults of its own, found before the next audit. The
+  answer of a Kea with about 1200 reservations or more was longer than the
+  application read. And one of 1120 checks on machines failed once: a script
+  had taken a default out of the file and reloaded Kea within the same
+  second, Kea was a second slower than usual, and the default was still in
+  what it ran with. The suite makes Kea slow for that case now.
+- That comparison has to know how Kea writes things. 251 changes of one member
+  each were read by a real Kea, and with 15 of them nothing was found again:
+  Kea has new names for the classes of a subnet, and writes in hex what tells
+  a client. These are known now, and a test on OpenWrt does the same with more
+  than 30 changes for each server, so that a later version of Kea cannot go
+  unnoticed.
+- Of 53 mutations of the new lines 52 are caught, ten of them only by tests
+  that were written for that. The one left is a safeguard that changes no
+  result.
+- The fourth look of the first reviewer had three findings, and did not let
+  it pass. A secret in a comment showed when its value was two comments
+  further on, or the one of before stood in quotes below it. A configuration
+  given to Kea without a file passed for the reading of a change when the
+  same value was in another subnet, or a part of the change was in it. And a
+  file from a system whose clock was ahead gave its version a time to come:
+  of two edits made apart after that the earlier one could count.
+- Each was taken as one of a kind. Of texts that were commented out in any
+  way, with remarks anywhere, one of 19 showed a secret with the code of that
+  audit, and one of 220 with signs, names and values in any order. With the
+  new rules none of 146,000 such texts does. The first of these rules put the
+  mask in front of a slash and so ended the comment it was in, which only the
+  second kind of text found. A later one hid the name of a second secret along
+  with the first, and the text could have been written back with the stars in
+  it. Every new condition of the masking has a text in the tests that fails
+  without it, but for two that only save time, and those for which none could
+  be found were taken out.
+- What a change brought is compared by the place it is in, and what a real
+  Kea makes of each of 273 kinds of change is judged right, read and not
+  read, but for a few that leave Kea as it was. With 10,000 reservations that takes two seconds on the
+  computer it was written on, where the first version took twelve.
+- A dozen mutations of that comparison were not caught at first. While tests
+  for them were written, random configurations showed one more fault: a default
+  that was written into a subnet passed for read, since Kea says of every
+  subnet what it has from the server. What Kea itself says of the server and
+  the network tells that now.
+- The time of a version is never one to come, and one that is made on top of
+  such a version has its own time behind it.
+- Found on the way, and in `0.17.3` as well: the JSON reader of ucode does
+  not take `**/` for the end of a comment. All up to the end of the next one
+  was missing without an error, in the pages and in the file the other
+  router got.
+- The random walk got edits on both nodes without the other one, subnets with
+  the same values, and a rule for the time of a version. It found one more
+  case in which an applied change stayed "not applied": Kea was started in
+  the second its file was written, so only the note of the reload proved it,
+  and a version of the partner that came in the same moment had the next
+  reload take the place of that note. Each look begins with that proof now.
+
 ## 2026-12-25: Release `v0.17.3`
 
 - Merged, released and installed on the owner's word, the same way. The mark

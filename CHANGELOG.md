@@ -9,6 +9,65 @@ Released versions are tagged `vX.Y.Z` and have their package on the
 [Releases page](https://github.com/woffko/luci-app-kea/releases). All
 versions are alpha.
 
+## 0.17.4-r1 (2026-12-28)
+
+A third round of the independent reviews, on 0.17.3.
+
+### Fixed
+
+- In a pair, a change saved within about a second after another one was
+  applied could be applied along with it on both routers, although nobody
+  had asked for that. On a router where Kea takes several seconds to start,
+  that time was longer. There Kea itself may still start with the later
+  change, but it is told as not applied, and does not get to the partner.
+- A change that was saved and not applied could be applied along with
+  another one from the other router: when both had saved a change of the same
+  file, when Kea did not answer at that moment, or when its service was off
+  on the other router. It could also count as applied after the clock of the
+  router was set back, be it by a few seconds, or when another program gave
+  Kea a configuration of its own over the control socket meanwhile, also one
+  with the same value in another subnet or with a part of the change in it.
+- A change that was applied could stay "not applied", also after a restart of
+  Kea, when its file had the time of another system, as after `scp -p`, when
+  the clock of the router had been set several times, or when a change from
+  the other router came in at the same moment.
+- Of two changes made while the routers did not reach each other the earlier
+  one could count, when the file or a clock had been ahead before.
+- A comment that ends with two stars, `/** like this **/`, made all up to the
+  end of the next comment invisible to the pages and to the pair, although
+  Kea read it. In a pair, the other router got its file without it.
+- A node that goes back, because its server does not come up with a change of
+  the partner, went back to a change that was saved there and not applied, and
+  applied it. It now goes back to what Kea ran with. The change that was only
+  saved is in a backup, and the pages name it.
+- A node that went back could also bring an older change of its own to both
+  routers, over the later one of the partner.
+- A DHCPv6, DDNS or control agent service that was enabled or disabled on
+  the Services page, and not started or stopped yet, was already started or
+  stopped on the other router. It now waits for Save & Apply, and the pages
+  say so. A change from the other router no longer applies it along.
+- Save & Apply did not ask, although the partner could not stand in, when
+  only a comment of the file had changed. Kea starts again for that too. It
+  no longer asks when the file was written again with the same content, or
+  got other rights, or when the clock was set back.
+- Users with read access only could see a secret in a configuration file
+  when its quotes were missing and its name was written with escapes, or
+  stood below a comment, or when a quote was missing elsewhere in the file.
+  A comment with quotes in it, between a name and its value, could also make
+  them see a valid file wrongly, or one of its passwords. The same goes for a
+  password in a line that is commented out, whatever comments and signs are
+  around it. What is in quotes in a comment next to a secret or below it, or
+  behind the word "password", is hidden as well, since it is often the
+  password of before. A long file with a value without quotes, or with a very
+  long line, took very long to be shown.
+- A node whose address is in none of the peer URLs, as when the servers meet
+  over a tunnel, could take its own earlier message for one of its partner.
+  It then kept a configuration with which its server did not find the
+  partner.
+- What the pages advise to a node that does not know its name did not help
+  after a router was replaced. They now name what does: an address of the
+  node in the peer URL of its server.
+
 ## 0.17.3-r1 (2026-12-25)
 
 ### Fixed
