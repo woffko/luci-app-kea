@@ -34,9 +34,9 @@ landed.
   ones were new in this version, before its release: `\u0000` in front of a password switched off the
   search for secrets, a daemon that was switched off on a node of a pair could
   not be applied, and Revert on one node undid what the partner had changed
-  meanwhile. 5500 random files and 45 chosen ones, judged by the real Kea 3.0.4,
-  show no secret in a file that names one, and no valid file is withheld from a
-  reader but one with lists more than 30 deep.
+  meanwhile. In 5700 random files and 45 chosen ones, judged by the real Kea
+  3.0.4, a reader sees no value that the file calls a secret, and gets each
+  valid file but one with lists more than 30 deep.
 
 ## 2026-12-28: Release `v0.17.4`
 
