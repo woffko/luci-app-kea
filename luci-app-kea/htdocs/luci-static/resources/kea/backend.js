@@ -815,7 +815,9 @@ return baseclass.extend({
 	 * the user is asked on a node whose partner cannot answer the clients
 	 * meanwhile. Resolves to the reply of the backend, or to { later: true }
 	 * when the user says no. "started" in it has the daemons that were switched
-	 * on since the last time, which are to run from now on.
+	 * on since the last time, which are to run from now on. A reload that leaves a
+	 * daemon with a change alone is followed by a restart, and "left" has those that
+	 * still wait because the user said no to that.
 	 */
 	reloadKea: function(restart, warnings) {
 		var self = this;
@@ -823,6 +825,20 @@ return baseclass.extend({
 		var title = restart ? _("Restart Kea") : _("Reload Kea");
 		var anyway = restart ? _("Restart anyway") : _("Reload anyway");
 		var started = [];
+		/* On a pair it is up to the user when the partner cannot stand in. */
+		var act = function(action, title, anyway) {
+			return callInitAction(action, false).catch(unanswered).then(function(result) {
+				if (!result || !result.reason)
+					return result;
+
+				return dialogs.ask(title, [
+					E("p", {}, [ RELOAD_REASONS[result.reason] || RELOAD_REASONS["partner-away"] ]),
+					E("p", {}, _("Clients may get no answer until Kea has read its files and is ready again, usually for less than half a minute. Addresses in use stay valid."))
+				], anyway).then(function(yes) {
+					return yes ? callInitAction(action, true).catch(unanswered) : { later: true };
+				});
+			});
+		};
 
 		return this.getWaiting().then(function(found) {
 			var stops = Object.assign({}, warnings);
@@ -857,23 +873,24 @@ return baseclass.extend({
 			if (confirmed.answer)
 				return confirmed.answer;
 
-			return callInitAction(action, false).catch(unanswered).then(function(result) {
-				if (!result || !result.reason)
+			return act(action, title, anyway).then(function(result) {
+				if (restart || !result || !result.result || !(result.left || []).length)
 					return result;
 
-				return dialogs.ask(title, [
-					E("p", {}, [ RELOAD_REASONS[result.reason] || RELOAD_REASONS["partner-away"] ]),
-					E("p", {}, _("Clients may get no answer until Kea has read its files and is ready again, usually for less than half a minute. Addresses in use stay valid."))
-				], anyway).then(function(yes) {
-					return yes ? callInitAction(action, true).catch(unanswered) : { later: true };
+				/* For these a reload was nothing: their file is the one they were started with. */
+				return act("restart", _("Restart Kea"), _("Restart anyway")).then(function(again) {
+					if (!again || !again.later)
+						return again;
+
+					notify(_("%s goes on with the configuration it had: a reload does not reach a daemon whose file is the one it was started with. Restart Kea on the Services page.")
+						.format(result.left.map(function(name) {
+							return self.daemonName(name);
+						}).join(", ")), "danger");
+
+					return result;
 				});
 			});
 		}).then(function(answer) {
-			Object.keys((answer && answer.not_read) || {}).forEach(function(name) {
-				notify(_("%s may go on with the configuration it had, because it did not read its file: %s. Restart Kea on the Services page.")
-					.format(self.daemonName(name), answer.not_read[name]), "danger");
-			});
-
 			return changes.refresh().then(function() {
 				return answer ? Object.assign({ started: started }, answer) : answer;
 			});
@@ -1066,7 +1083,7 @@ return baseclass.extend({
 
 				/* What there is to say of those was said. */
 				names = names.filter(function(name) {
-					return !(name in (result.not_read || {}));
+					return (result.left || []).indexOf(name) < 0;
 				});
 
 				return wait(RELOAD_SETTLE_MS).then(function() {
@@ -1104,10 +1121,10 @@ return baseclass.extend({
 					});
 
 					if (!failed.length) {
-						if (names.length || (!off.length && !result.not_read))
+						if (names.length || (!off.length && !(result.left || []).length))
 							notify(label(names) + ": " + _("configuration saved and applied.") + clusterNote(result));
 
-						return !result.not_read;
+						return !(result.left || []).length;
 					}
 
 					notify(label(failed) + ": " + _("the service is not running after the reload. Check the system log."), "danger");

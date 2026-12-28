@@ -385,7 +385,7 @@ function same_again(ctx, name) {
 }
 
 // Kea was started or told to read its files. A daemon whose file is the one it had is
-// left alone by that, and its note stays good, as do those in "kept": { NAME: ... }.
+// left alone by that, and its note stays good, as do those of the names in "kept".
 export function applied(ctx, kept) {
 	for (let name in config.CONFIG_ORDER)
 		if (!(name in kept) && (read_note(ctx, name)?.unsure || !same_again(ctx, name)))
@@ -394,92 +394,58 @@ export function applied(ctx, kept) {
 	drop_note(ctx, SWITCHES);
 };
 
-// The daemons that may have got a configuration since their start, over the socket or by a
-// signal, which is not known to be the one of the file: { NAME: { started, ran } }. "ran"
-// is the text that names the socket, and null when nobody answers there.
-function strayed(ctx) {
+// How long procd gives a daemon to end before it ends it, and some time for the next one
+const ENDS = 6;
+
+// The daemons with a change that waits: { NAME: the start of its process }
+function with_changes(ctx) {
 	let found = {};
 
 	for (let name in config.CONFIG_ORDER) {
-		let daemon = node.daemon(ctx, name);
+		let daemon = read_note(ctx, name) ? node.daemon(ctx, name) : null;
 
-		if (!daemon.running)
-			continue;
-
-		let file = fs.readfile(config.path(ctx, name)) ?? '';
-		let told = asked_of(ctx, name, file);
-
-		if (told ? !told.first && !has_all(ctx, name, file, told.by) : noted(ctx, name, file)?.other)
-			found[name] = { started: daemon.started, ran: told ? told.by ?? file : null };
+		if (daemon?.running && former(ctx, name, fs.readfile(config.path(ctx, name)) ?? ''))
+			found[name] = daemon.started;
 	}
 
 	return found;
 }
 
-// Whether a daemon is another process than before, or none, within "seconds"
-function replaced(ctx, name, started, seconds) {
-	for (let i = 0; i <= seconds * 10; i++) {
-		let daemon = node.daemon(ctx, name);
-
-		if (!daemon.running || daemon.started != started)
-			return true;
-
-		sleep(100);
-	}
-
-	return false;
-}
-
-// Have a daemon read its file that goes on after a reload. null, or why it did not.
-function told_to_read(ctx, name, other) {
-	// Without an answer there is the signal. It ends a process that has not read its
-	// first file yet.
-	if (other.ran == null)
-		return service.uptime() - other.started < (ctx.starts ?? STARTS) ? 'it was started a moment ago' :
-			system(`kill -HUP ${+node.daemon(ctx, name).pid} 2>/dev/null`) ? 'the process is gone' : null;
-
-	let at = time();
-	let told = runtime.control(ctx, name, { command: 'config-reload' }, other.ran);
-
-	if (told?.result != null)
-		return told.result === 0 ? null : told.text ?? 'it was refused';
-
-	// It takes long, or it was about to end just then.
-	for (let i = 0; i < 4; i++) {
-		if (replaced(ctx, name, other.started, 1))
-			return null;
-
-		let now = asked_of(ctx, name, fs.readfile(config.path(ctx, name)));
-
-		if (now && !now.first && now.at >= at)
-			return null;
-	}
-
-	return told?.error ?? 'no answer';
-}
-
-// Start, stop, restart or reload Kea, see service.init_action(). At a reload procd starts
-// those daemons again whose file is not the one it started them with, and leaves the others
-// alone (measured). One of these may have got another configuration since, and is told to
-// read its file. When it does not, "not_read" in the reply says why: { NAME: reason }.
+// Start, stop, restart or reload Kea, see service.init_action(). At a start and at a
+// reload procd starts those daemons again whose file is not the one it started them
+// with, and leaves the others alone (measured). One of these may have got another
+// configuration since, over its socket or by a signal, and its change is not applied
+// then. "left" in the reply has their names: a restart is for them, too. Nothing is sent
+// to a single process here. It may end just then, and on a pair the user has to be asked.
 export function init_action(ctx, action) {
-	let others = action == 'reload' ? strayed(ctx) : {};
+	let waited = action in [ 'start', 'reload' ] ? with_changes(ctx) : {};
 	let reply = service.init_action(ctx, action);
 
 	if (!reply.result || !(action in [ 'start', 'reload', 'restart' ]))
 		return reply;
 
-	for (let name, other in others) {
-		let why = replaced(ctx, name, other.started, 1) ? null : told_to_read(ctx, name, other);
+	let left = [];
+	let goes_on = name => {
+		let daemon = node.daemon(ctx, name);
 
-		if (why != null)
-			(reply.not_read ??= {})[name] = why;
+		return daemon.running && daemon.started == waited[name];
+	};
+
+	// For most of them it is over at the first look.
+	for (let i = 0; i <= (ctx.ends ?? ENDS) * 10; i++) {
+		if (i)
+			sleep(100);
+
+		left = filter(keys(waited), goes_on);
+
+		if (!length(left))
+			break;
 	}
 
-	// The change of one that did not goes on waiting.
-	applied(ctx, reply.not_read);
+	// The change of one that was left alone goes on waiting.
+	applied(ctx, left);
 
-	return reply;
+	return length(left) ? { ...reply, left } : reply;
 };
 
 // The package is removed: the notes hold the secrets of the files.

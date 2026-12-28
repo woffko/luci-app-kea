@@ -39,15 +39,14 @@ const ctx = config.context({
 	}
 });
 
-// What was sent to a daemon to have it read its file, and what becomes of that
+// The daemons that were told to read their file
 let sent = [];
-let reads = {};
 
 ctx.control = (name, command, ran) => {
 	if (command?.command == 'config-reload') {
 		push(sent, name);
 
-		return reads[name] ? reads[name]() : { error: 'no-reply' };
+		return { error: 'no-reply' };
 	}
 
 	let told = (command?.command ?? command) == 'config-get' ? runs[name] : says[name];
@@ -210,119 +209,101 @@ test('after a reload by the application nothing waits', () => {
 const other = { result: false, error: 'the changes that wait are others by now', changed: true };
 
 // procd leaves a daemon alone whose file is the one it was started with, whatever Kea has.
-test('at a reload a daemon reads its file also when procd leaves it alone', () => {
+test('a change is told that is not applied by a reload, because procd left the daemon alone', () => {
 	let init = root + '/etc/init.d/kea';
+	let again = false, ends = 0;
+	let services = ctx.service_list;
 	let given = n => {
 		says.dhcp4 = { uptime: 100, reload: 5 };
 		runs.dhcp4 = json(text(n));
-	};
-	let takes = () => {
-		runs.dhcp4 = json(fs.readfile(file));
-		says.dhcp4 = { uptime: 200, reload: 0 };
-
-		return { result: 0 };
 	};
 
 	let before = fs.readfile(file);
 
 	config.mkdir_p(root + '/etc/init.d', 0o755);
-	fs.writefile(init, '#!/bin/sh\nexit 0\n');
+	fs.writefile(init, '#!/bin/sh\n: > "$0.ran"\nexit 0\n');
 	fs.chmod(init, 0o755);
 	changes.forget(ctx);
 	fs.writefile(file, text(1000));
 	start('dhcp4');
 
-	// Nothing to do for one that has what it was started with, or read its file since.
-	sent = [];
-	reads = { dhcp4: takes };
-	equal([ changes.init_action(ctx, 'reload').result, sent ], [ true, [] ]);
-	given(1000);
-	equal([ changes.init_action(ctx, 'reload').result, sent ], [ true, [] ]);
-
-	// Somebody gave it another one, and the page saves that of the start.
-	fs.writefile(file, text(2000));
-	given(2000);
-	save(1000);
-	equal(waits(), [ 'dhcp4:file' ]);
-	equal([ changes.init_action(ctx, 'reload'), sent, waits() ], [ { result: true }, [ 'dhcp4' ], [] ]);
-
-	// The same without a note, and when nobody can tell what it has
-	given(3000);
-	sent = [];
-	equal([ changes.init_action(ctx, 'reload'), sent ], [ { result: true }, [ 'dhcp4' ] ]);
-	given(3000);
-	save(1001);
-	save(1000);
-	equal([ waits(), unsure() ], [ [ 'dhcp4:file' ], true ]);
-	sent = [];
-	equal([ changes.init_action(ctx, 'reload'), sent, waits() ], [ { result: true }, [ 'dhcp4' ], [] ]);
-
-	// It does not take the file: that is told, and it goes on waiting.
-	given(3000);
-	save(1001);
-	save(1000);
-	reads.dhcp4 = () => ({ result: 1, text: 'cannot open the lease file' });
-	equal(changes.init_action(ctx, 'reload'), { result: true, not_read: { dhcp4: 'cannot open the lease file' } });
-	equal([ waits(), unsure() ], [ [ 'dhcp4:file' ], true ]);
-
-	// procd starts it again: nothing is sent to the new one.
-	sent = [];
-	fs.writefile(init, '#!/bin/sh\n: > "$0.ran"\nexit 0\n');
-
-	let services = ctx.service_list, pid = daemons.dhcp4;
-
+	// As procd does, with "again" after some looks
 	ctx.service_list = () => {
-		if (fs.access(init + '.ran')) {
+		if (again && fs.access(init + '.ran') && ends-- <= 0) {
 			fs.unlink(init + '.ran');
 			start('dhcp4');
 		}
 
 		return services();
 	};
-	equal([ changes.init_action(ctx, 'reload'), sent, waits(), daemons.dhcp4 != pid ], [ { result: true }, [], [], true ]);
-	ctx.service_list = services;
 
-	// It takes longer to load than the application waits for the answer.
+	// Without a change nobody waits for a process to end.
+	ctx.ends = 100;
+	equal(changes.init_action(ctx, 'reload'), { result: true });
+	given(3000);
+	equal(changes.init_action(ctx, 'reload'), { result: true });
+	ctx.ends = 0.2;
+
+	// Somebody gave it another one, and the page saves that of the start.
+	fs.writefile(file, text(2000));
+	given(2000);
+	save(1000);
+	equal(waits(), [ 'dhcp4:file' ]);
+	equal([ changes.init_action(ctx, 'reload'), waits() ], [ { result: true, left: [ 'dhcp4' ] }, [ 'dhcp4:file' ] ]);
+	equal([ changes.init_action(ctx, 'start'), waits() ], [ { result: true, left: [ 'dhcp4' ] }, [ 'dhcp4:file' ] ]);
+
+	// Nobody can tell what it has.
 	given(3000);
 	save(1001);
 	save(1000);
-	reads.dhcp4 = () => {
-		takes();
+	equal([ waits(), unsure() ], [ [ 'dhcp4:file' ], true ]);
+	equal([ changes.init_action(ctx, 'reload'), waits(), unsure() ], [ { result: true, left: [ 'dhcp4' ] }, [ 'dhcp4:file' ], true ]);
 
-		return { error: 'no-reply' };
-	};
-	sent = [];
-	equal([ changes.init_action(ctx, 'reload'), sent, waits() ], [ { result: true }, [ 'dhcp4' ], [] ]);
+	// Nor when it does not answer.
+	let told = says;
 
-	// It does not answer at all: there is the signal, but none for one that is starting.
-	// The process of this test ends by it.
-	given(3000);
-	save(1001);
-	save(1000);
-	equal(unsure(), true);
 	says = {};
-	sent = [];
-	pid = daemons.dhcp4;
-	equal([ changes.init_action(ctx, 'reload'), sent, waits(), unsure() ],
-		[ { result: true, not_read: { dhcp4: 'it was started a moment ago' } }, [], [ 'dhcp4:file' ], true ]);
-	equal(system(`kill -0 ${pid} 2>/dev/null`), 0);
-	ctx.starts = 0;
-	equal([ changes.init_action(ctx, 'reload'), sent, waits() ], [ { result: true }, [], [] ]);
-	sleep(100);
-	ok(match(fs.readfile(`/proc/${pid}/stat`) ?? ' Z ', / Z /), 'it got the signal');
-	delete ctx.starts;
+	equal([ changes.init_action(ctx, 'reload').left, waits(), unsure() ], [ [ 'dhcp4' ], [ 'dhcp4:file' ], true ]);
+	says = told;
 
-	// Started again, whatever it had
-	start('dhcp4');
+	// A restart is for all of them.
+	equal([ changes.init_action(ctx, 'restart'), waits() ], [ { result: true }, [] ]);
+
+	// One that procd starts again has its file, also when the former one takes its time to end.
+	ctx.ends = 100;
+
+	for (let looks in [ 0, 7 ]) {
+		again = false;
+		given(3000);
+		save(1001);
+		save(1000);
+		equal(waits(), [ 'dhcp4:file' ]);
+		fs.unlink(init + '.ran');
+		again = true;
+		ends = looks;
+		equal([ changes.init_action(ctx, 'reload'), waits() ], [ { result: true }, [] ], `${looks}`);
+	}
+
+	// So has one that was switched off and has ended.
+	again = false;
 	given(3000);
 	save(1001);
 	save(1000);
-	equal(unsure(), true);
-	equal([ changes.init_action(ctx, 'restart').result, sent, waits() ], [ true, [], [] ]);
+	fs.writefile(init, `#!/bin/sh\nkill ${daemons.dhcp4}\nexit 0\n`);
+	ctx.service_list = () => daemons.dhcp4 && system(`kill -0 ${daemons.dhcp4} 2>/dev/null`) == 0 ? services() : { kea: { instances: {} } };
+	equal([ changes.init_action(ctx, 'reload'), waits() ], [ { result: true }, [] ]);
+
+	// Nobody sends anything to one of them.
+	equal(sent, []);
+	ctx.service_list = services;
+	delete ctx.ends;
+	stop('dhcp4');
 	fs.unlink(init);
-	reads = {};
-	changes.forget(ctx);
+	fs.unlink(init + '.ran');
+	says = {};
+	runs = {};
 	fs.writefile(file, before);
+	changes.forget(ctx);
 });
 
 test('a change is taken back, with a backup of what was saved', () => {

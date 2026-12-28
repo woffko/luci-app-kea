@@ -834,16 +834,39 @@ test("a file that is too large to be sent is not sent, and the user is told so",
 	}
 });
 
-test("a daemon that did not read its file is told, and is not one that has it", async () => {
-	for (const [ not_read, done ] of [ [ { dhcp4: "no-reply" }, false ], [ { dhcp6: "no-reply" }, false ], [ undefined, true ] ]) {
-		const page = harness({ getServices: { dhcp4: ON, dhcp6: ON }, getWaitingRaw: [ FILE ], setInitAction: { result: true, not_read } });
+test("Kea is started again for a daemon that a reload leaves alone", async () => {
+	/* What the router says to the reload and to the restart, and the user when asked */
+	for (const [ reload, restart, yes, sent, done ] of [
+		[ {}, null, true, [ "reload false" ], true ],
+		[ { left: [ "dhcp4" ] }, {}, true, [ "reload false", "restart false" ], true ],
+		[ { left: [ "dhcp6" ] }, {}, true, [ "reload false", "restart false" ], true ],
+		[ { left: [ "dhcp4" ] }, { reason: "partner-away" }, true, [ "reload false", "restart false", "restart true" ], true ],
+		[ { left: [ "dhcp4" ] }, { reason: "partner-away" }, false, [ "reload false", "restart false" ], false ],
+		[ { left: [ "dhcp6" ] }, { reason: "partner-away" }, false, [ "reload false", "restart false" ], false ],
+		[ { left: [ "dhcp4" ] }, TIMEOUT, true, [ "reload false", "restart false" ], false ]
+	]) {
+		const calls = [];
+		const page = harness({ ask: () => yes, getServices: { dhcp4: ON, dhcp6: ON }, getWaitingRaw: [ FILE ], setInitAction: (action, anyway) => {
+			calls.push(`${action} ${anyway}`);
+
+			if (action === "restart" && restart === TIMEOUT)
+				return TIMEOUT();
+
+			const said = action === "reload" ? reload : restart;
+
+			return said.reason && !anyway ? { result: false, ...said } : { result: true, ...(said.reason ? {} : said) };
+		} });
 
 		assert.equal(await page.backend.applyConfigs([ "dhcp4" ], {}), done);
+		assert.deepEqual(calls, sent);
 
 		const said = page.told.map((one) => one.text).join(" | ");
+		const left = !done && restart !== TIMEOUT && reload.left[0];
 
-		assert.equal(/may go on with the configuration it had, because it did not read its file: no-reply/.test(said), !done);
-		assert.equal(/^kea-dhcp4: configuration saved and applied|\| kea-dhcp4: configuration saved and applied/.test(said), !(not_read || {}).dhcp4);
+		assert.equal(/goes on with the configuration it had: a reload does not reach/.test(said), !!left);
+		assert.equal(said.includes(`kea-${left} goes on`), !!left);
+		assert.equal(/kea-dhcp4: configuration saved and applied/.test(said), restart !== TIMEOUT && left !== "dhcp4");
+		assert.equal(/no answer/.test(said), restart === TIMEOUT);
 	}
 });
 
