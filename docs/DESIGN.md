@@ -362,7 +362,8 @@ beside that, "Unsaved Changes: Kea", with the same three buttons:
   nobody knows. It stays as well when the file has the text of before again,
   since Kea does not have it then.
 - Kea is asked through the socket of the configuration it runs with, which is
-  not the one in the file when the change was about the socket. Kea does not
+  not the one in the file when the change was about the socket. Without an
+  answer there it is asked at the one in the file. Kea does not
   open its socket again after a `config-reload` or a `config-set` that names
   the same one (measured with 3.0.4).
 - A daemon that is switched on or off waits likewise, when procd has it
@@ -381,7 +382,13 @@ beside that, "Unsaved Changes: Kea", with the same three buttons:
   the time of the change it takes back, so that whatever the partner changed
   since goes on counting. The backend leaves a note for the service of the pair
   in `/var/run/luci-app-kea/taken-back`. When the partner made the same change
-  and runs with it, that is not undone: the node takes it from there again.
+  and applied it, that is not undone: the node takes it from there again. The
+  partner says so itself (`made`). That it runs the version is no sign, as it
+  may never have had another one. When its daemon died of the change, it gets
+  the former file.
+- What this leaves open: when a change of both nodes was changed once more here,
+  only saved, and is then taken back, both changes go. The partner loses the
+  one it had applied. It is in a backup there, which the pages name.
 - When the file had been changed before, by hand or before an update, and
   nobody had applied that, the text of before is not the one Kea runs with.
   The dialog says so then, and offers no Revert. It does as well whenever
@@ -390,14 +397,17 @@ beside that, "Unsaved Changes: Kea", with the same three buttons:
   - Kea has read no configuration since its start, and the application had it
     started with that very file, or the file is older than the process, by a
     whole second at least: the time of a file is in whole seconds.
-  - Or Kea got a configuration since, and what it says of it has every value
-    of the file, and no subnet, client or option beyond it. Kea writes some
-    values in a way of its own, so this proves something only when it fits.
+  - Or Kea got a configuration since, the file is not younger than that, and
+    what Kea says of it has every value of the file, and no subnet, client or
+    option beyond it. The time is needed as well: a value that somebody took
+    out of the file looks like a default of Kea. Kea writes some values in a
+    way of its own, so this proves something only when it fits.
 
   "Since its start" goes by what Kea says. A slow router may need seconds until
   Kea reads its file, which looks like a second reading. Then the time of the
-  control socket tells: Kea opens it at the end of the first one. A process
-  that is younger than half a minute and does not answer yet may read the new
+  control socket tells: Kea opens it near the end of the first one, and only
+  the leases are loaded after that (measured with 3.0.4). When these take
+  seconds, the second way is left. A process that is younger than half a minute and does not answer yet may read the new
   file still, so nothing is proven.
 
   The kernel counts the start of a process from the start of the system. When
@@ -409,9 +419,14 @@ beside that, "Unsaved Changes: Kea", with the same three buttons:
   What this leaves open: a configuration that somebody sends with `config-set`
   within some two seconds of the start, before the application looked once,
   passes for the file.
-- What waits and cannot be told is applied by starting every daemon again, when
-  the file has the text of before. procd leaves a daemon alone at a reload
-  whose file is the one it was started with (measured).
+- procd leaves a daemon alone at a reload whose file is the one it was started
+  with (measured), whatever Kea got since. So the backend looks before each
+  **Save & Apply** and **Reload** which daemons may have another configuration
+  than their file, and sends `config-reload` to those that are the same process
+  afterwards. One that does not answer gets `SIGHUP`, but not within half a
+  minute after its start: before Kea has read its first file the signal ends it.
+  When a daemon did not read its file, the page says so, and the change goes on
+  waiting.
 - While a daemon is stopped nothing waits, since its next start reads the file.
   The message after a save says that it has to be started, and so does
   **Save & Apply**.
@@ -427,6 +442,16 @@ large file. The page says so then, instead of nothing: the file may have been
 written all the same. A question without an answer is no answer either: a page
 does not say of a service that it is stopped, nor ask Kea to read its files,
 when it was not told what runs and what waits.
+
+The same goes for a file that did not arrive: the page says so, and shows no
+form. An empty one would replace the whole file at the next **Save**.
+
+`uhttpd` takes at most 64 KB in one call (measured: 65,200 bytes pass, 65,600 do
+not), and closes the connection otherwise. A file of more than some 47 KB, or
+about 400 reservations, cannot be saved from the pages for that reason. The page
+measures it before, and says that nothing was saved and that the file has to be
+changed on the router. Sending a file in pieces is on the
+[roadmap](ROADMAP.md).
 
 A file somebody changed by hand, or a script, is not told: nobody has what was
 in it before. In a pair the nodes do tell it, from what Kea itself says, see
@@ -1121,14 +1146,15 @@ and `0.13.0` showed what that split did not cover; since `0.14.0`:
 - Kea puts an included file in the place of its directive sign by sign, so one
   with `], "password": [` in it makes a password of what stands behind the
   directive, and Kea takes that (measured with 3.0.4). So the text is read as
-  Kea reads it, with the contents of every file it includes, ten files deep as
-  Kea goes. A reader sees nothing of a text when a secret begins in one file
+  Kea reads it, with the contents of every file it includes, eleven files deep
+  as Kea goes. A reader sees nothing of a text when a secret begins in one file
   and ends in another one, when a file includes itself, or when there are more
   than 1000 files or one of more than 8 MB.
 - In a string everything from the user's colon to the `@` is the password of a
   URL: quotes, blanks, line breaks and another `@`. With a slash in it, it is
   one as well unless only digits stand in front of the slash, which make a
-  port. Outside of a string a URL ends at a blank or a quote.
+  port. Of a text with a blank and an `@` behind the slash nobody can tell, and
+  it is masked. Outside of a string a URL ends at a blank or a quote.
 - What stands in a comment is anything, such as the password of before, with
   or without quotes, on the line behind it or five lines below. Until
   `0.17.4` rules told which word of a comment is a secret. Three releases
@@ -1145,7 +1171,11 @@ and `0.13.0` showed what that split did not cover; since `0.14.0`:
   the JSON reader of ucode ends there.
 - The same goes for what Kea says when it refuses a file: it may quote a
   secret of the file, or of another one that the file includes. The secrets of
-  all files directly in `/etc/kea` are known and replaced. When a file
+  all files directly in `/etc/kea` are known and replaced, and so is the part
+  of one that Kea quotes: of `ALGORITHM:NAME:KEY` in a TSIG key what stands
+  between the colons, and of the password in a URL what stands before a slash.
+  The same goes for the first word of a `secret-file`, which `kea-dhcp-ddns`
+  quotes when it is no key. When a file
   includes one from elsewhere, or one of them is not in order, a reader gets
   the place of the error only.
 - A search with a regular expression ends at a NUL byte, and Kea takes
@@ -1165,6 +1195,9 @@ and `0.13.0` showed what that split did not cover; since `0.14.0`:
   hidden comment is not saved, so what a reader saw and passed on cannot
   replace the real file. A node of a pair that goes back to its former file
   does not ask that: the file was there before.
+- The `secret-file` of a TSIG key has to be directly in `/etc/kea`, unless the
+  file on the router names it already. `kea-dhcp-ddns` reads it as root and
+  quotes its first word when that is no key, so any file could be asked for.
 - Kea checks a file as root, and its errors quote what it read. An include
   directive would let a writer have Kea read any file of the router, and
   the run_script hook looks at the path it is given before it checks the

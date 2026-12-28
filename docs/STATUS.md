@@ -831,6 +831,12 @@ Kea, on OpenWrt.
 
 ## Known defects and limits
 
+### All pages that save a file
+
+- `uhttpd` takes at most 64 KB in one call, so a file of more than about 47 KB,
+  or some 400 reservations, cannot be saved from the pages. The page says so
+  before it sends anything.
+
 ### Structured editors
 
 - Shared networks cannot be created, renamed or removed, and a subnet

@@ -79,12 +79,35 @@ landed.
   and `.` line by line. A list of passwords with `null` in a line of its own was
   shown to a reader there. The code does not depend on it any more, and the
   tests in CI run on both versions.
-- A random simulation of two nodes, 700 runs with ten steps each, found two more
+- A random simulation of two nodes, 600 runs with ten steps each, found two more
   ways to leave a change "not applied" for ever, and one in which the service
   had Kea read a change that nobody had applied. All three came from a slow Kea
-  or from Apply pressed twice, and all are older than this version. With a slow
-  Kea the service did the last one 20 times in 500 runs with `0.17.4`, and
-  twice since.
+  or from Apply pressed twice, and `0.17.4` has them. In the 400 runs with a
+  slow Kea the service did the last one 28 times with `0.17.4`, and twice since;
+  a change stayed "not applied" for ever 61 times, and not once since.
+
+- The fixes got a review of their own by five agents, and others tried to refute
+  what they found: 22 faults, 9 of them new in this version, and 9 gaps in the
+  tests. The worst of the new ones:
+  - A change that was taken back on a node of a pair came into force after all
+    when the partner had refused it or lacked the daemon. That such a partner
+    had nothing against it looked like that it had applied it. A node says of
+    itself now that it made and applied a change.
+  - After one more reload the next change was told as one of which nobody knows
+    what Kea ran with before, and could not be taken back.
+  - A file from which somebody had deleted a line by hand counted as the one
+    that Kea has.
+- The older ones are in `0.17.4` as well. The worst: a page that did not get the
+  file showed an empty form, and a save of that replaced the configuration. And
+  Kea could stay with another configuration while the page said "applied",
+  because procd leaves a daemon alone whose file is the one it was started with.
+  The backend looks for that now.
+- 374 faults were put into the code on purpose. 40 of them that matter went by
+  without a test noticing, and do not any more.
+- An extended simulation, with switches, a missing daemon, crashes and lost
+  commands, found two more after that: a change that was taken back came into
+  force in one more way, and a node could forget over a restart of its service
+  that Kea has its file.
 
 ## 2026-12-28: Release `v0.17.4`
 

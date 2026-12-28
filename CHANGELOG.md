@@ -38,6 +38,19 @@ versions are alpha.
   and then put back could stay "not applied", and did not get to the partner.
   After a second click on Apply the later change could even be applied on both
   nodes, though nobody had asked for that.
+- When the router did not send the configuration in time, the DHCPv4 and DHCPv6
+  pages showed the form of an empty file, and **Save** replaced the whole
+  configuration by what stood in it. The page says now that the file did not
+  arrive, and shows no form.
+- **Save & Apply** said that the configuration was applied, and Kea went on with
+  another one, when somebody had given it that by hand and the file was then
+  the one it had been started with. Kea is told to read it now, and the page
+  says so when it does not.
+- A file of more than about 47 KB, or some 400 reservations, cannot be saved from
+  the pages, because the web server takes 64 KB at once. The page said nothing
+  about it, and says now what the reason is.
+- In a pair, a change of the control agent or the DDNS daemon stayed "not
+  applied" when Apply was pressed twice at once.
 - When the router took more than 20 seconds to save or to reload, the page said
   nothing at all, and when it did not tell in time what runs, the page said that
   the service was stopped. It says now that no answer came, and that the router
@@ -49,7 +62,11 @@ versions are alpha.
   of a file that Kea includes from another directory, when Kea refused it, the
   end of a password with an `@` in a URL, a password with a quote or a slash in
   a URL, a value behind a name with `\u0000` in it, and one with an include
-  directive between the name and the value.
+  directive between the name and the value. The same goes for the key in the
+  `secret-file` of `kea-dhcp-ddns` when it is not valid.
+- A user who may change the configuration could have the first word of any file
+  of the router shown, by naming it as `secret-file`. Only a file in `/etc/kea`
+  can be named from the pages now, or one that the configuration names already.
 - The value of every member with "password" or "secret" anywhere in its name is
   masked for such a user, unless the name ends in `-file`. It was only for names
   that end in one of the two words.
