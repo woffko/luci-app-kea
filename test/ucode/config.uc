@@ -1498,5 +1498,229 @@ test('a large file with many secrets is masked in a moment', () => {
 	ok(whole < 8, `${whole} seconds`);
 });
 
+// A file for the directive that is given back, and what a reader sees of a text
+function piece_of(name, text) {
+	fs.writefile(`${ctx.conf_dir}/${name}`, text);
+
+	return `<?include "${ctx.conf_dir}/${name}"?>`;
+}
+
+function shown_of(text) {
+	fs.writefile(file, text);
+
+	return config.read_masked(ctx, 'dhcp4');
+}
+
+test('a file for each subnet, more than ten side by side, is no reason to show nothing', () => {
+	let d = piece_of('subnet.json', '{ "subnet": "192.0.2.0/24" }');
+	let reply = shown_of(`{ "Dhcp4": { "subnet4": [ ${join(', ', map(split('123456789012', ''), () => d))} ], "x-password": "Real99" } }`);
+
+	equal([ reply.withheld, reply.masked, index(reply.content, 'Real99') ], [ false, 1, -1 ]);
+});
+
+test('the name of a secret stands in a file that another one includes', () => {
+	let inner = piece_of('inner.json', '"password"');
+	let outer = piece_of('outer.json', `"x-values": 1, ${inner}`);
+	let reply = shown_of(`{ "Dhcp4": { "user-context": { ${outer}: "Real99" } } }`);
+
+	equal([ reply.withheld, index(reply.content, 'Real99') ], [ false, -1 ]);
+	ok(index(reply.content, `${outer}: "${M}"`) > 0, reply.content);
+	ok(config.forbidden(ctx, 'dhcp4', reply.content) != null, 'nor is the mask written as the password');
+});
+
+test('a number with a sign in front is in order', () => {
+	for (let number in [ '+0.5', '+.5', '+5', '+1e+3' ])
+		for (let text in [ `{ "a": ${number}, "password": "Real99" }`, `{ "a": [ ${number}, ${number} ], "password": "Real99" }` ])
+			equal(config.mask_secrets(text), { content: replace(text, 'Real99', M), masked: 1, withheld: false }, text);
+});
+
+test('of a secret that is a URL nothing is shown, whatever else is masked', () => {
+	let url = 'https://k:v@h/T0/Real99';
+	let members = { password: '"x-password": "one"', url: '"url": "http://u:p@h/"', comment: '"c": 0 /* old */', secret: `"db-secret": "${url}"` };
+	let kinds = keys(members);
+	let look;
+
+	look = (list, left) => {
+		if (left) {
+			for (let kind in kinds)
+				look([ ...list, members[kind] ], left - 1);
+
+			return;
+		}
+
+		let text = `{ ${join(', ', list)} }`;
+
+		equal(index(config.mask_secrets(text).content, 'Real99'), -1, text);
+	};
+
+	for (let size in [ 1, 2, 3, 4 ])
+		look([], size);
+});
+
+test('a comma stands in front of a comment at the end of a large file', () => {
+	let many = join(',\n', map(split(sprintf('%400s', ''), ''), () => '{ "ip-address": "192.0.2.1" }'));
+
+	for (let tail in [ ', /* the last */', ', // the last', ',\n# the last\n', ', /* the\n last */', ' /* the last */,' ]) {
+		let d = piece_of('many.json', many + tail);
+		let reply = shown_of(`{ "Dhcp4": { "a": [ ${d} { "b": 1 } ], "password": "Real99" } }`);
+
+		equal([ tail, reply.withheld, reply.masked ], [ tail, false, 1 ]);
+	}
+});
+
+test('a secret is masked in what Kea says in each way it is read', () => {
+	// The value stands in a file of its own.
+	let d = piece_of('pin.json', '12345678');
+
+	equal(config.mask_known(ctx, 'bad value 12345678 here', `{ "password": ${d} }`), `bad value ${M} here`);
+	fs.unlink(ctx.conf_dir + '/pin.json');
+
+	// "\\u00e9" is no escape, "\u00e9" and "\u0085" are one byte to Kea
+	for (let row in [ [ 'Real\\\\u00e9\\u00e9', 'Real\\u00e9\xe9' ], [ 'Real\\u0085', 'Real\x85' ], [ 'Real\\u00E9', 'Real\xe9' ],
+		// Only its first line is left, and the blank at the end of that is gone.
+		[ 'Pass77 \\nabc', 'Pass77' ], [ 'Pass77\\t\\nabc', 'Pass77' ] ])
+		equal(config.mask_known(ctx, `got ${row[1]}`, `{ "password": "${row[0]}" }`), `got ${M}`, row[0]);
+});
+
+test('no, yes and nothing are no secrets', () => {
+	for (let value in [ 'null', 'true', 'false' ]) {
+		let text = `{ "a-password": ${value}, "b": [ ${value} ], "password": "Real99" }`;
+
+		equal(config.mask_secrets(text), { content: replace(text, 'Real99', M), masked: 1, withheld: false });
+	}
+});
+
+test('a directive that cannot be read is one, also with a good one in the next line', () => {
+	let good = piece_of('good.json', '"b": 1,');
+
+	for (let broken in [ `<?include '${ctx.conf_dir}/x'?>`, '<?include "a" "b"?>' ]) {
+		let text = `{ "Dhcp4": { ${broken}\n${good} "password": "Real99" } }`;
+
+		ok(config.forbidden(ctx, 'dhcp4', text) != null, text);
+		equal(config.mask_secrets(text).withheld, true, text);
+	}
+});
+
+test('a NUL byte in a name hides no secret', () => {
+	let text = '{ "a\0x": "1", "a\0password": "Real99" }';
+
+	equal(index(config.mask_secrets(text).content, 'Real99'), -1);
+});
+
+test('a hidden comment is found at the end of a line of any system', () => {
+	for (let text in [ '{ "a": 1 } // [hidden]\r\n', '{ "a": 1 } /* [hidden] \r\n\r\n*/\r\n', '{ "a": 1 } # [hidden] \r\n' ])
+		ok(config.forbidden(ctx, 'dhcp4', text) != null, text);
+});
+
+test('the key in a file of its own is masked in what Kea says of it', () => {
+	let key_file = ctx.conf_dir + '/tsig.key';
+	let ddns = config.path(ctx, 'dhcp_ddns');
+	let said = quoted => config.mask_known(ctx, `Incomplete input for base64: ${quoted}.`);
+
+	config.mkdir_p(ctx.conf_dir, 0o755);
+	fs.writefile(ddns, `{ "DhcpDdns": { "tsig-keys": [ { "name": "k", "algorithm": "HMAC-SHA256", "secret-file": "${key_file}" } ] } }`);
+
+	for (let row in [ [ 'UmVhbFNlY3JldA', 'UmVhbFNlY3JldA' ], [ '  UmVhbFNlY3JldA a comment\n', 'UmVhbFNlY3JldA' ],
+	                  [ 'hmac-sha256:kea-key:UmVhbFNlY3JldA', 'UmVhbFNlY3JldA' ], [ 'x:Real-Bits:rest-of-it', 'Real-Bits' ],
+	                  [ 'x:y:Real:And:More', 'Real:And:More' ] ]) {
+		fs.writefile(key_file, row[0]);
+		equal([ row[0], said(row[1]) ], [ row[0], said(M) ]);
+	}
+
+	// Only what Kea quotes: another word of the file, or of the key, may be the name of a daemon.
+	fs.writefile(key_file, 'UmVhbFNlY3JldA= key for kea-dhcp-ddns');
+	equal(config.mask_known(ctx, 'kea-dhcp-ddns: started'), 'kea-dhcp-ddns: started');
+	fs.unlink(key_file);
+	equal(said('nothing'), 'Incomplete input for base64: nothing.');
+
+	// The same key in the configuration
+	fs.writefile(ddns, '{ "DhcpDdns": { "tsig-keys": [ { "secret": "hmac-sha512:ns1:UmVhbFNlY3JldA==" }, { "secret": "kea:Real:Pass" } ] } }');
+	equal([ said('UmVhbFNlY3JldA=='), said('Real'), said('kea') ], [ said(M), said(M), said('kea') ]);
+	fs.unlink(ddns);
+});
+
+test('only a file of the configuration directory may be named for a key', () => {
+	let ddns = config.path(ctx, 'dhcp_ddns');
+	let text = named => `{ "DhcpDdns": { "tsig-keys": [ { "name": "k", "secret-file": "${named}" } ] } }`;
+	let refused = named => config.forbidden(ctx, 'dhcp_ddns', text(named)) != null;
+
+	equal(map([ ctx.conf_dir + '/tsig.key', '/etc/shadow', ctx.conf_dir + '/../shadow', ctx.conf_dir + '/sub/key', 'shadow', '' ], refused),
+		[ false, true, true, true, true, true ]);
+	equal(config.forbidden(ctx, 'dhcp_ddns', replace(text('/etc/shadow'), 'secret-file', 'secret\\u002dfile')) != null, true);
+	fs.symlink('/etc/shadow', ctx.conf_dir + '/link.key');
+	equal(refused(ctx.conf_dir + '/link.key'), true);
+	fs.unlink(ctx.conf_dir + '/link.key');
+
+	// By way of another file
+	fs.writefile(ctx.conf_dir + '/keys.json', '"secret-file": "/etc/shadow"');
+	equal(config.forbidden(ctx, 'dhcp_ddns', `{ "DhcpDdns": { "tsig-keys": [ { <?include "${ctx.conf_dir}/keys.json"?> } ] } }`) != null, true);
+	fs.unlink(ctx.conf_dir + '/keys.json');
+
+	// Who set up the router chose that place, and goes on using the pages.
+	fs.writefile(ddns, text('/etc/keys/ddns.key'));
+	equal([ refused('/etc/keys/ddns.key'), refused('/etc/keys/other.key') ], [ false, true ]);
+	fs.unlink(ddns);
+});
+
+test('a part of a secret that Kea quotes is masked as well', () => {
+	for (let row in [ [ '"http://admin:Xy7secret/Tail99@192.0.2.1:8000/"', 'invalid port number Xy7secret in it' ],
+	                  [ '"http://admin:aZ/9 q@192.0.2.1:8000/"', 'bad aZ/9 q' ], [ '"http://admin: /q9x@192.0.2.1:8000/"', 'bad /q9x' ],
+	                  [ '"http://admin:a\\tb/c9@192.0.2.1:8000/"', 'bad a\tb/c9' ] ]) {
+		let text = `{ "url": ${row[0]} }`;
+
+		equal([ row[0], index(config.mask_known(ctx, row[1], text), M) >= 0 ], [ row[0], true ]);
+		equal([ row[0], config.mask_secrets(text).masked ], [ row[0], 1 ]);
+	}
+
+	equal(config.mask_known(ctx, 'line 2: Hunter99', '{ "password": "Real\\nHunter99\\u0000tail" }'), 'line 2: Hunter99');
+	equal(config.mask_known(ctx, 'got Real\nHunter99', '{ "password": "Real\\nHunter99\\u0000tail" }'), `got ${M}`);
+
+	for (let value in [ '[ 123456789012345678901 ]', '{ "yy": "xx", "zz": 123456789012345678901 }', '[ "x", 1, 123456789012345678901 ]' ])
+		equal([ value, config.mask_known(ctx, 'out of range: 123456789012345678901', `{ "password": ${value} }`) ], [ value, `out of range: ${M}` ]);
+});
+
+test('files are included as deep as Kea goes', () => {
+	let chain = deep => {
+		for (let i = 1; i <= deep; i++)
+			fs.writefile(`${ctx.conf_dir}/d${i}.json`, i < deep ? `<?include "${ctx.conf_dir}/d${i + 1}.json"?>` : '"password": "Real99"');
+
+		let reply = shown_of(`{ "Dhcp4": { <?include "${ctx.conf_dir}/d1.json"?> } }`);
+
+		return [ reply.withheld, reply.masked ];
+	};
+
+	equal([ chain(11), chain(12)[0] ], [ [ false, 0 ], true ]);
+
+	for (let i = 1; i <= 12; i++)
+		fs.unlink(`${ctx.conf_dir}/d${i}.json`);
+});
+
+test('a large file without a secret is not gone through sign by sign', () => {
+	let entries = map(split(sprintf('%1999s', ''), ''), (x, i) => sprintf('{ "ip-address": "192.0.2.1", "hw-address": "02:00:00:00:%02x:%02x" }', i / 256, i % 256));
+	// The best of three, since a machine has other things to do as well
+	let ms = text => {
+		let best = null;
+
+		for (let i = 0; i < 3; i++) {
+			let start = clock(true), reply = shown_of(`{ "Dhcp4": { "reservations": [ ${piece_of('many.json', text)} ] } }`), end = clock(true);
+			let took = (end[0] - start[0]) * 1000 + (end[1] - start[1]) / 1000000;
+
+			equal([ reply.withheld, reply.masked ], [ false, 0 ]);
+			best = best == null ? took : min(best, took);
+		}
+
+		return best;
+	};
+	let slow = ms(join(',\n', entries) + '\n/* "password": it is told of here */');
+
+	for (let text in [ '# many\n' + join(',\n', entries), join(',\n', entries) + ' // the last', join(',\n', entries) + '\n// the last\n', join(', ', entries), sprintf('%9000s', '') ]) {
+		let took = ms(text);
+
+		ok(took < slow / 2, `${took} ms, and ${slow} ms sign by sign`);
+	}
+
+	fs.unlink(ctx.conf_dir + '/many.json');
+});
+
 rm_rf(root);
 done();

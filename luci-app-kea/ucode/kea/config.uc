@@ -554,7 +554,8 @@ function url_passwords(value) {
 
 		let behind = substr(text, at + length(user));
 		let size = max(length(match(behind, /^([^\/]+)@/)?.[1] ?? ''),
-			length(match(behind, /^(([^0-9 \t\r]|[0-9]+[^0-9\/ \t\r])[^ \t\r]*)@/)?.[1] ?? ''));
+			length(match(behind, /^(([^0-9 \t\r]|[0-9]+[^0-9\/ \t\r])[^ \t\r]*)@/)?.[1] ?? '')) ||
+			length(match(behind, /^(([^0-9]|[0-9]+[^0-9\/]).*)@/)?.[1] ?? '');
 
 		if (size) {
 			push(found, { at: at + length(user), size });
@@ -664,8 +665,8 @@ function read_tokens(content, tokens) {
 	return list;
 }
 
-// Kea goes ten files deep. The others are limits of this application.
-const MAX_DEPTH = 10, MAX_FILES = 1000, MAX_INCLUDED = 8 * 1024 * 1024;
+// Kea goes eleven files deep. The others are limits of this application.
+const MAX_DEPTH = 11, MAX_FILES = 1000, MAX_INCLUDED = 8 * 1024 * 1024;
 
 // A file from this size on is not split into its tokens when it need not be: that
 // takes a second for half a megabyte, and a list of reservations may be as long.
@@ -677,22 +678,40 @@ function outline(text) {
 	if (length(text) < LARGE || tells_of_secrets(text) !== false || index(text, '**/') >= 0)
 		return null;
 
-	let plain = trim(text);
-	let end = substr(plain, rindex(plain, '\n') + 1);
+	let plain = text;
 
-	// A comma may stand in front of a comment.
-	if (index(end, '/') >= 0 || index(end, '#') >= 0)
-		return null;
+	// The JSON reader knows no "#". Kea has no string that goes over the end of a line.
+	if (index(text, '#') >= 0) {
+		if (index(text, '/*') >= 0)
+			return null;
 
-	for (let way in [ [ plain, '0' ], [ `{${plain}}`, '"name": 0' ], [ `[${plain}]`, '0' ] ]) {
+		plain = join('\n', filter(split(text, '\n'), line => substr(ltrim(line), 0, 1) != '#'));
+	}
+
+	let reads = whole => {
 		try {
-			json(way[0]);
-			return way[1] + (substr(plain, -1) == ',' ? ',' : '');
+			json(whole);
+			return true;
 		}
 		catch (e) {
-			continue;
+			return false;
 		}
-	}
+	};
+
+	if (reads(plain))
+		return '0';
+
+	// Something behind it goes only behind a comma, or when there is nothing in it.
+	let members = reads(`{${plain}\n"name": 0}`), items = reads(`[${plain}\n0]`);
+
+	if (members || items)
+		return members && items ? '' : (members ? '"name": 0,' : '0,');
+
+	if (reads(`{${plain}\n}`))
+		return '"name": 0';
+
+	if (reads(`[${plain}\n]`))
+		return '0';
 
 	return null;
 }
@@ -707,7 +726,7 @@ function joined(list, within) {
 
 	let out = [];
 
-	within ??= { depth: 0, files: 0 };
+	within ??= { depth: 0, files: 0, read: {} };
 
 	for (let token in list) {
 		let stat = token.file != null ? fs.stat(token.file) : null;
@@ -722,15 +741,20 @@ function joined(list, within) {
 			continue;
 		}
 
-		let text = fs.readfile(token.file) ?? '';
+		let inside = within.read[token.file];
 
-		text = outline(text) ?? text;
-		within.depth++;
+		if (!inside) {
+			let text = fs.readfile(token.file) ?? '';
 
-		for (let inner in joined(read_tokens(text, jsonc.tokens(text)), within)) {
-			inner.text ??= text;
-			push(out, inner);
+			text = outline(text) ?? text;
+			inside = within.read[token.file] = read_tokens(text, jsonc.tokens(text));
+
+			for (let inner in inside)
+				inner.text = text;
 		}
+
+		within.depth++;
+		push(out, ...joined(inside, within));
 
 		within.depth--;
 	}
@@ -914,6 +938,17 @@ function secret_urls(content, tokens) {
 	return found;
 }
 
+// The files that a configuration names for the key of a TSIG key
+function secret_files(content, list) {
+	let found = [];
+
+	for (let i = 0; i + 2 < length(list); i++)
+		if (list[i].string && list[i + 1].char == 58 && list[i + 2].string && decoded(written(content, list[i])) == 'secret-file')
+			push(found, decoded(written(content, list[i + 2])));
+
+	return found;
+}
+
 // A text and, when it tells of secrets, its tokens, those that Kea reads, the secret
 // values and URLs among them, and whether it is in order. A large file takes a second or
 // more.
@@ -929,7 +964,7 @@ function taken_apart(text) {
 	let urls = secret_urls(text, tokens);
 	let ordered = in_order(text, list) && !length(filter(secrets, place => place.torn));
 
-	if (tells == null && ordered && !length(secrets) && !length(urls)) {
+	if (tells == null && ordered && !length(secrets) && !length(urls) && !length(secret_files(text, list))) {
 		let comments = map(filter(tokens, token => token.comment), token => unescaped(written(text, token)));
 
 		if (!length(filter(comments, comment => mask_urls(comment) != comment)))
@@ -1069,9 +1104,47 @@ function readings(literal) {
 // A secret and what is left of it in a message: that ends at a NUL byte, and only its
 // first line is kept, see error_lines().
 function with_head(secret) {
-	let head = split(split(secret, '\0')[0], '\n')[0];
+	let start = split(secret, '\0')[0];
+	let head = split(start, '\n')[0];
 
-	return [ secret, head, trim(head) ];
+	return [ secret, start, head, trim(head) ];
+}
+
+// The numbers among these tokens that Kea may find too long, and quotes
+function long_numbers(content, tokens) {
+	let words = [], last = null;
+
+	for (let token in tokens) {
+		if (!token.string && !(token.char in [ 44, 58, 91, 93, 123, 125 ])) {
+			let adjoins = last && last.token.start + 1 == token.start && last.token.text == token.text;
+
+			last = { token, word: (adjoins ? last.word : '') + written(content, token) };
+
+			if (adjoins)
+				words[length(words) - 1] = last.word;
+			else
+				push(words, last.word);
+		}
+		else {
+			last = null;
+		}
+	}
+
+	return filter(words, word => length(word) >= 8);
+}
+
+// What kea-dhcp-ddns quotes of a key: "ALGORITHM:NAME:KEY" is split at its colons, and
+// what stands between the first two is taken for the number of bits of a digest.
+function key_parts(key) {
+	let parts = split(key, ':');
+
+	return [ key, parts[1] ?? '', join(':', slice(parts, 2)) ];
+}
+
+function first_word(file) {
+	let text = fs.stat(file)?.type == 'file' ? fs.readfile(file, 4096) : null;
+
+	return match_start(ltrim(text ?? ''), /^[^ \t\r\n]+/)?.[0] ?? '';
 }
 
 // The secrets of a configuration text, as written between their quotes and as
@@ -1091,18 +1164,28 @@ function secret_texts(apart) {
 			push(found, substr(literal, 1, max(0, length(literal) - 2)));
 
 			for (let value in readings(literal))
-				push(found, ...with_head(value));
+				for (let part in key_parts(value))
+					push(found, ...with_head(part));
 		}
 
 		if (!length(strings))
 			push(found, place.start != null ? substr(content, place.start, place.end - place.start) :
 				join('', map(tokens, token => written(content, token))));
+
+		if (length(tokens) > 1)
+			push(found, ...long_numbers(content, tokens));
 	}
 
 	for (let url in apart.urls)
 		for (let value in readings(written(content, url)))
 			for (let place in url_passwords(value))
-				push(found, ...with_head(substr(value, place.at, place.size)));
+				// The hook of high availability takes what stands in front of a slash for a port.
+				for (let part in uniq([ substr(value, place.at, place.size), split(substr(value, place.at, place.size), '/')[0] ]))
+					push(found, ...with_head(part));
+
+	// Kea quotes the first word of such a file when it is no key.
+	for (let file in secret_files(content, apart.list))
+		push(found, ...key_parts(first_word(file)));
 
 	if (!apart.ordered)
 		for (let secret in guessed_secrets(without_nul(content)))
@@ -1321,6 +1404,9 @@ export function read_masked(ctx, name) {
 // - The run_script hook looks at the file it is given before it checks the
 //   directory, so its error says whether a path exists. Only a script in
 //   ctx.scripts_dir is passed on.
+// - kea-dhcp-ddns quotes the first word of the "secret-file" of a key when that is no
+//   key. Only a file directly in the configuration directory may be named, or one that
+//   the file on the router names already.
 // - A secret that a reader got masked must not be written back as MASK.
 //
 // Kea's lexer takes "<?" for the start of a directive and allows blanks and
@@ -1366,6 +1452,27 @@ export function forbidden(ctx, name, content) {
 		if (type(script) != 'string' || index(script, ctx.scripts_dir + '/') != 0 ||
 		    match(one_line(script), /(^|\/)\.\.?(\/|$)/) || index(substr(script, length(ctx.scripts_dir) + 1), '/') >= 0)
 			return sprintf('the script of the run_script hook: Kea runs scripts from %s only', ctx.scripts_dir);
+	}
+
+	// What the file names already is no news to who writes it.
+	if (index(unescape(content), 'secret-file') >= 0 || index(content, '<?') >= 0) {
+		let known = null;
+
+		for (let key_file in secret_files(content, taken_apart(content).list ?? [])) {
+			let kind = fs.lstat(key_file)?.type;
+
+			if (fs.dirname(key_file) == ctx.conf_dir && (kind == null || kind == 'file'))
+				continue;
+
+			if (!known) {
+				let now = fs.readfile(path(ctx, name)) ?? '';
+
+				known = secret_files(now, taken_apart(now).list ?? []);
+			}
+
+			if (!(key_file in known))
+				return sprintf('the secret-file %s: only a file directly in %s can be named there', key_file, ctx.conf_dir);
+		}
 	}
 
 	if (holds_mask(content))
@@ -1720,22 +1827,31 @@ function save_unlocked(ctx, name, content, base, prepare, own) {
 	};
 }
 
+// What a page has instead of the revision of a file that was not there
+const NO_FILE = 'none';
+
 // Validate new content, back up the current file and replace it. The file
 // is never replaced by content the Kea binary rejects.
 //
 // "base" is the revision of the file the content was made from, as read()
 // gave it. When the file is another one by now, nothing is saved: on a node
 // of a pair an edit of the partner may have come in while a page was open,
-// and the content would undo it. Without a base that is not looked at.
+// and the content would undo it. NO_FILE says that there was no file. Without a
+// base that is not looked at.
 //
 // "own" is for a text that was in this file before and goes back into it:
 // what forbidden() looks for came from here then, and is no way in.
 export function save(ctx, name, content, base, prepare, own) {
 	return locked(ctx, () => {
-		if (type(base) == 'string' && base != '' && CONFIGS[name] && revision(path(ctx, name)) != base)
+		if (type(base) == 'string' && base != '' && CONFIGS[name] && (revision(path(ctx, name)) ?? NO_FILE) != base)
 			return { result: false, error: 'the file was changed meanwhile', changed: true };
 
-		return save_unlocked(ctx, name, content, base != '' || prepare ? base : null, prepare, own);
+		if (base == NO_FILE)
+			base = '';
+		else if (base == '' && !prepare)
+			base = null;
+
+		return save_unlocked(ctx, name, content, base, prepare, own);
 	});
 };
 

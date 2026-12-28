@@ -438,12 +438,12 @@ if (sockets) {
 	config.mkdir_p(sctx.run_dir, 0o750);
 	config.mkdir_p(sctx.conf_dir, 0o755);
 
-	function serve(mode) {
+	function serve(mode, at) {
 		system(sprintf('%s %s %s %s >/dev/null 2>&1 &', config.shellquote(interpreter),
-			config.shellquote(server), config.shellquote(path), mode));
+			config.shellquote(server), config.shellquote(at ?? path), mode));
 
 		// Wait for the socket to be there.
-		for (let i = 0; i < 50 && !fs.stat(path); i++)
+		for (let i = 0; i < 100 && !fs.stat(at ?? path); i++)
 			sockets.poll(100);
 	}
 
@@ -476,6 +476,19 @@ if (sockets) {
 
 		equal(reply, { error: 'no-reply' });
 		ok(waited < 3000, sprintf('gave up after %d ms', waited));
+	});
+
+	test('a daemon is asked at the socket of what it runs with, when that is known', () => {
+		let named = name => `{ "Dhcp4": { "control-socket": { "socket-type": "unix", "socket-name": "${name}" } } }`;
+		let kept = fs.readfile(config.path(sctx, 'dhcp4'));
+
+		// The file was saved with another socket, and not applied.
+		fs.writefile(config.path(sctx, 'dhcp4'), named('new-socket'));
+		serve('reply', sctx.run_dir + '/old-socket');
+		equal(runtime.control(sctx, 'dhcp4', 'status-get'), { error: 'connect-failed' });
+		equal(runtime.control(sctx, 'dhcp4', 'status-get', named('old-socket')).result, 0);
+		equal(runtime.control(sctx, 'dhcp4', 'status-get', '{ "Dhcp4": { } }'), { error: 'no-control-socket' });
+		fs.writefile(config.path(sctx, 'dhcp4'), kept);
 	});
 
 	test('no socket to connect to, and none configured', () => {
