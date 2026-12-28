@@ -396,16 +396,14 @@ test_unapplied() {
 # The note at the top of the pages, and what its dialog does
 test_waiting() {
 	former="$(on one lifetime)"
-	first="$(on one 'pidof kea-dhcp4')"
-	second="$(on two 'pidof kea-dhcp4')"
+	processes="$(on one 'pidof kea-dhcp4') $(on two 'pidof kea-dhcp4')"
 	on one 'page_save 3691'
 	check "a change that is saved on a page waits there" on one '[ "$(waits)" = "dhcp4 " ]'
 	check "and the pair says so on both nodes" says two 'ha-10-77-0-1:not-applied'
 	on one take_back
 	check "taken back, it leaves the pair as it was" same "$former" 60
 	check "with nothing waiting" on one '[ -z "$(waits)" ]'
-	check "and no Kea started again" eval \
-		'[ "$(on one "pidof kea-dhcp4")" = "$first" ] && [ "$(on two "pidof kea-dhcp4")" = "$second" ]'
+	check "and no Kea started again" [ "$processes" = "$(on one 'pidof kea-dhcp4') $(on two 'pidof kea-dhcp4')" ]
 
 	on one 'page_save 3692; page_save 3693; apply'
 	check "one that is applied gets to the partner" same 3693 60

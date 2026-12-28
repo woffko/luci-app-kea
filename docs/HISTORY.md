@@ -31,10 +31,10 @@ landed.
   clocks that are wrong far more often than real ones.
 - Four agents reviewed the changes, one part each, and four others tried to
   refute what they found. 25 of 26 findings held, and are fixed. The worst
-  ones were new in this version, before its release: `\u0000` in front of a password switched off the
-  search for secrets, a daemon that was switched off on a node of a pair could
-  not be applied, and Revert on one node undid what the partner had changed
-  meanwhile. In 5700 random files and 45 chosen ones, judged by the real Kea
+  ones were new in this version, before its release: `\u0000` in front of a
+  password switched off the search for secrets, a daemon that was switched off
+  on a node of a pair could not be applied, and Revert on one node undid what
+  the partner had changed meanwhile. In 5700 random files and 45 chosen ones, judged by the real Kea
   3.0.4, a reader sees no value that the file calls a secret, and gets each
   valid file but one with lists more than 30 deep.
 
