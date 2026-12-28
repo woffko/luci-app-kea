@@ -816,6 +816,20 @@ function runs_elsewhere(state, me, name, version) {
 	return false;
 }
 
+// Whether somebody made the change of a version on another node as well, and had
+// Kea read it there. That node says so itself, see settle(). That it runs the
+// version is no sign: it does as well when it never had another configuration, and
+// one without the daemon says that nothing is in the way. When its daemon died of it,
+// it had better get the one of before.
+function made_elsewhere(state, me, name, version) {
+	return length(filter(keys(state.nodes), node => {
+		let said = state.nodes[node].items[name];
+
+		return node != me && said?.version == version && said.made == true &&
+			!(said.state in [ 'written', 'waits', 'refused', 'blocked', 'absent', 'failed' ]);
+	})) > 0;
+}
+
 // Whether a version is a change that another node has saved and not applied.
 function saved_only(state, me, name, version) {
 	return length(filter(keys(state.nodes), node => {
@@ -1076,6 +1090,11 @@ export function runs_another(ran, file, runs) {
 	return length(brought) ? length(missing) * 2 >= length(brought) : length(taken) > 0 && length(left) == length(taken);
 };
 
+// What Kea leaves out of its answer when it is this, or an empty text (measured with
+// 3.0.4). It tells of any other value.
+const LEFT_OUT = { 'dhcp-socket-type': 'raw', 'outbound-interface': 'same-as-inbound', 'service-sockets-require-all': 'false',
+	'only-in-additional-list': 'false', 'only-if-required': 'false' };
+
 // Whether what Kea runs with ("runs", its own answer) is all of a file: no value of it
 // is missing, and no subnet, client or the like is there beyond it. A file with a value that
 // Kea writes in a way not known here is none, so a no proves nothing.
@@ -1089,6 +1108,9 @@ export function runs_file(file, runs) {
 		places[part.place] = true;
 
 		if ((had[member] ?? 0) >= times || part.name == 'enable-queue')
+			continue;
+
+		if (!told[part.of] && (part.value == '' || LEFT_OUT[part.name] == part.value))
 			continue;
 
 		// The log file is told with its directory, also where the file has only its name.
@@ -1235,11 +1257,20 @@ function has_started_with(env, memory, name, here) {
 	if (last?.sig == here.sig)
 		return true;
 
-	// The process that was seen with another file has it still.
+	// The process that was seen with another file has it still, unless this is the one
+	// that procd started it with.
 	if (last?.pid != null && last.pid == env.daemon(name).pid)
-		return (here.text != null && last.text == here.text) || contents(last.sig) == contents(here.sig);
+		return (here.text != null && last.text == here.text) || contents(last.sig) == contents(here.sig) ||
+			(last.started == env.daemon(name).started && last.bytes != null && last.bytes == contents(here.sig));
 
-	return started_with(env, memory, name, here);
+	if (started_with(env, memory, name, here))
+		return true;
+
+	// One that procd left alone at the last request had these contents before it.
+	let asked = env.asked(name);
+
+	return last?.pid != null && contents(asked?.sig) != '' &&
+		!started_since(env.daemon(name).started, asked) && spared(env, memory, name);
 }
 
 // Keep a copy of the file a daemon was seen to run with. Returns whether there
@@ -1697,9 +1728,10 @@ function refuse(memory, name, item, code, detail) {
 }
 
 // The note on an edit of this node that does not count, or null. "edit" is
-// the version the node had, or its edit.
+// the version the node had, or its edit. Who changed or took back a change of the
+// partner after it does not know that it was made here as well.
 function replaced(env, memory, me, name, item, edit, backup) {
-	if (!edit || edit.author != me || pair.follows(item, edit.version))
+	if (!edit || (edit.author == me ? pair.follows(item, edit.version) : edit.made != true))
 		return null;
 
 	let at = max(env.now(), item.time, pair.seen(memory.state, me) + 1, (memory.lost[0]?.at ?? 0) + 1);
@@ -2094,6 +2126,10 @@ function publish(env, memory, me, name, here, known, at) {
 // in force on it. The version it belongs to may be one of the partner, where
 // somebody made the same change.
 function takes_back(env, memory, name, known, here) {
+	// The note is good for ten minutes, and the node may have to wait for longer.
+	if (known?.taken != null && known.taken == (here.sig || here.text))
+		return true;
+
 	let back = known ? env.taken_back(name) : null;
 	let said = memory.words[name];
 
@@ -2153,8 +2189,17 @@ function settle(env, memory, me, name, own, words) {
 		return { version: item?.version, state: 'blocked', code: 'busy' };
 
 	if (item && here.exists && !here.code && here.text == item_text(name, item)) {
+		let before = memory.known[name];
+		// Whether the change was made here, be it that another node made it as well and
+		// was first. It is that of both as soon as the other one runs with it. Who changed
+		// it after that, and put it back, had it too.
+		let made = before != null && !runs_elsewhere(memory.state, me, name, item.version) &&
+			(before.version == item.version ? before.made == true :
+				before.text != here.text || (before.made == true && !pair.follows(item, before.version)));
+
 		memory.known[name] = remember(item, here.text, length(pair.peer_names(name, here.parsed)) > 0);
 		memory.known[name].sig = here.sig;
+		memory.known[name].made = made;
 		delete memory.uncertain[name];
 		delete memory.refused[name];
 
@@ -2179,6 +2224,9 @@ function settle(env, memory, me, name, own, words) {
 
 		let back = takes_back(env, memory, name, known, here);
 
+		if (back)
+			known.taken = here.sig || here.text;
+
 		// What is taken back is of the time of that change: whatever was changed on the
 		// partner since goes on counting as the later one. The time of the version is
 		// another one when it was made from one of a time to come.
@@ -2186,10 +2234,10 @@ function settle(env, memory, me, name, own, words) {
 
 		edit = pair.successor(known, me, at, env.random(), here.content ?? '');
 
-		// The partner has made the same change and runs with it. That is not undone
-		// from here, where it was only saved: this node takes it from there.
-		if (back && item && !against && runs_elsewhere(memory.state, me, name, known.version)) {
-			edit = { ...known, author: '' };
+		// The partner has made the same change and applied it. That is not undone from
+		// here, where it was only saved: this node takes it from there.
+		if (back && item && !against && made_elsewhere(memory.state, me, name, known.version)) {
+			edit = { ...known, author: '', made: false };
 		}
 		else if (!item || pair.later(item, edit) == edit) {
 			if (against) {
@@ -2203,6 +2251,7 @@ function settle(env, memory, me, name, own, words) {
 			}
 
 			item = publish(env, memory, me, name, here, known, at);
+			memory.known[name].made = true;
 			env.log(`${name}: an edit made on this node goes to the pair`);
 
 			return in_file(env, memory, name, item, here);
@@ -2438,6 +2487,12 @@ export function step(env, memory) {
 
 				if (known && known.version == word.version && word.state in pair.IN_FORCE)
 					word.base = name == pair.SERVICES ? known.text : known.sig;
+
+				// It may be the word of the last look.
+				delete word.made;
+
+				if (known?.made && known.version == word.version)
+					word.made = true;
 
 				words[name] = word;
 			}
