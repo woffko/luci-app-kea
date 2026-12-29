@@ -3,6 +3,7 @@
 'use strict';
 
 import * as fs from 'fs';
+import { size } from 'luci.kea.answer';
 import { match_line } from 'luci.kea.expr';
 import { parse, stringify, has_comments } from 'luci.kea.jsonc';
 import * as config from 'luci.kea.config';
@@ -108,6 +109,23 @@ function subnets_of(conf, family) {
 	let subnets = type(root) == 'object' ? root[FAMILIES[family].subnets] : null;
 
 	return filter(type(subnets) == 'array' ? subnets : [], subnet => type(subnet) == 'object');
+}
+
+// Those in the shared networks. The import does not write into them.
+function network_subnets_of(conf, family) {
+	let networks = conf?.[FAMILIES[family].root]?.['shared-networks'];
+	let found = [];
+
+	for (let network in (type(networks) == 'array' ? networks : []))
+		push(found, ...filter(type(network?.[FAMILIES[family].subnets]) == 'array' ? network[FAMILIES[family].subnets] : [],
+			subnet => type(subnet) == 'object'));
+
+	return found;
+}
+
+// Why an address of a subnet there is blocked
+function in_network(subnet) {
+	return `the subnet ${subnet.subnet} is in a shared network, where nothing is imported`;
 }
 
 function reservations_of(subnet) {
@@ -293,6 +311,12 @@ function classify4(host, env) {
 
 	if (!entry.target) {
 		let iface = interface_of(env.interfaces, ip);
+		let shared = filter(network_subnets_of(env.dhcp4, 'dhcp4'), subnet => net.ip_in_subnet(ip, subnet.subnet))[0];
+
+		if (shared) {
+			push(entry.blocked, in_network(shared));
+			return entry;
+		}
 
 		push(entry.blocked, 'the address is outside every Kea DHCPv4 subnet' + (iface ?
 			'; create the subnet for interface ' + iface.name + ' on the DHCPv4 page first' : ''));
@@ -386,8 +410,11 @@ function classify6(host, env) {
 			}
 		}
 
-		if (!entry.target)
-			push(entry.blocked, 'the address is outside every Kea DHCPv6 subnet');
+		if (!entry.target) {
+			let shared = filter(network_subnets_of(env.dhcp6, 'dhcp6'), subnet => net.ip6_in_subnet(explicit, subnet.subnet))[0];
+
+			push(entry.blocked, shared ? in_network(shared) : 'the address is outside every Kea DHCPv6 subnet');
+		}
 	}
 	else {
 		entry.target = token_subnet(host, env, entry);
@@ -585,6 +612,26 @@ export function preview(ctx, hosts, interfaces) {
 		mode: 'dry-run',
 		files: file_states(env.files),
 		entries: map(classify_all(hosts, env), to_public)
+	};
+};
+
+// The most of an answer that the entries of the import may take
+const MAX_ENTRY_BYTES = 960 * 1024;
+
+// What preview() gave, as much of it as goes into an answer. The entries that can be
+// imported go first, and those that Kea has already last: once the first ones are imported
+// there is room for others. "more" is how many are left out.
+export function shortened(reply) {
+	let ranks = { ready: 0, update: 1, review: 2, blocked: 3, present: 4 };
+	let rank = map(reply.entries, entry => ranks[entry.status]);
+	let bytes = 0;
+	let places = filter(sort(map(reply.entries, (entry, at) => at), (a, b) => rank[a] - rank[b] || a - b),
+		at => (bytes += size(reply.entries[at])) <= MAX_ENTRY_BYTES);
+
+	return {
+		...reply,
+		entries: map(sort(places, (a, b) => a - b), at => reply.entries[at]),
+		more: length(reply.entries) - length(places)
 	};
 };
 
@@ -865,7 +912,7 @@ export function mark_reserved(ctx, leases) {
 		let identifiers = {}, addresses = {};
 		let v4 = family == 'dhcp4';
 
-		for (let subnet in subnets_of(env[family], family))
+		for (let subnet in [ ...subnets_of(env[family], family), ...network_subnets_of(env[family], family) ])
 			for (let reservation in [ ...reservations_of(subnet), ...disabled_of(subnet) ]) {
 				identifiers[v4 ? lc(text(reservation['hw-address'])) : plain_duid(reservation.duid)] = true;
 
@@ -991,13 +1038,8 @@ export function move_leases(ctx, content, now) {
 	if (status.error || status.result != 0)
 		return { result: false, reason: 'kea-not-running', added: 0, skipped: [] };
 
-	let root = parse(fs.readfile(config.path(ctx, 'dhcp4')) ?? '').config?.Dhcp4;
-	let subnets = [ ...subnets_of({ Dhcp4: root }, 'dhcp4') ];
-
-	for (let network in (type(root?.['shared-networks']) == 'array' ? root['shared-networks'] : []))
-		for (let subnet in (type(network?.subnet4) == 'array' ? network.subnet4 : []))
-			if (type(subnet) == 'object')
-				push(subnets, subnet);
+	let conf = parse(fs.readfile(config.path(ctx, 'dhcp4')) ?? '').config;
+	let subnets = [ ...subnets_of(conf, 'dhcp4'), ...network_subnets_of(conf, 'dhcp4') ];
 
 	let reply = { result: true, added: 0, skipped: [] };
 

@@ -71,6 +71,8 @@ return view.extend({
 		this.unanswered = !preview;
 		this.files = (preview || {}).files || {};
 		this.entries = (preview || {}).entries || [];
+		/* How many are not in the list, because it would be too long */
+		this.more = (preview || {}).more || 0;
 		this.selected = {};
 
 		this.entries.forEach(function(entry) {
@@ -237,7 +239,8 @@ return view.extend({
 				return E("th", { "class": "th left" }, title);
 			}))),
 			E("tbody", {}, rows)
-		]));
+		]), this.more ? E("p", { "class": "alert-message info kea-import-more" },
+			[ _("%d more entries are not listed. They appear here when those above were imported.").format(this.more) ]) : "");
 	},
 
 	renderActions: function() {

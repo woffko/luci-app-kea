@@ -372,7 +372,13 @@ beside that, "Unsaved Changes: Kea", with the same three buttons:
   or not, on each page that has the button.
 - It does so as well when the daemon of the file does not run, and then tells
   that this one has to be started. With nothing left that waits, such as
-  switches set back to what Kea runs with, nothing is restarted.
+  switches set back to what Kea runs with, nothing is restarted. **Reserve IP**
+  applies its own file only, and nothing when its daemon does not run.
+- On a node of a pair that is also what only the service of the pair knows of, such
+  as a file changed by hand. The page reads the warnings of that file, and asks
+  before Kea is stopped by it.
+- A switch that was set by hand before, and is set so once more on a page, waits
+  when the daemon is not as the switch says.
 - From the click on **Save** or **Save & Apply** until all is done the page takes
   no input (`inert`). It shows the saved file then, and anything typed in
   between would be gone. Dialogs and the top of the page are not part of that.
@@ -1119,9 +1125,18 @@ sends less than that:
 - what Kea says of a file is cut at 32 KB;
 - the texts of the changes that wait may have 768 KB together;
 - the leases of each protocol are cut at 2000, and both together at 960 KB, half
-  of it for each and what one leaves for the other. Those given out last stay, in
-  the order of their addresses, with only their subnets. `count` and `active` are
-  about all of them, and the pages say when there are more.
+  of it for each and what one leaves for the other. Those in use go first, then
+  the declined and registered ones, each those given out last. They stay in the
+  order of their addresses, with only their subnets. `count` and `active` are
+  about all of them, and the pages say when there are more;
+- of the warnings about a file 50 of each effect are told, and how many more there
+  are;
+- of the entries of the import those that can be imported go first and those that
+  Kea has already last, so that there is room for others after an import.
+
+`answer.uc` works out how large the message is that `rpcd` makes of an answer, and
+looks at each of them last. One that is too large all the same is not sent, and
+the page says that no answer came.
 
 ### Where the log goes
 

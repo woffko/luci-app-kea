@@ -973,6 +973,18 @@ test('a daemon that is switched on or off waits for the next reload', () => {
 	equal(changes.revert(ctx, seen()), { result: true });
 	equal([ service.services(ctx).dhcp4.enabled, service.services(ctx).dhcp6.enabled ], [ true, true ]);
 	equal(waits(), []);
+
+	// Switched by hand, and once more on a page that was opened before: Kea does not have it.
+	service.set_service(ctx, 'dhcp4', false);
+	equal(waits(), [], 'nobody saved that on a page');
+	equal(changes.set_service(ctx, 'dhcp4', false), { result: true });
+	equal(waits(), [ 'dhcp4:off' ]);
+	equal(changes.revert(ctx, seen()), { result: true });
+	equal([ service.services(ctx).dhcp4.enabled, waits() ], [ true, [] ]);
+
+	// And what is so in fact is no change.
+	equal(changes.set_service(ctx, 'dhcp4', true), { result: true });
+	equal(waits(), []);
 });
 
 test('a switch that was applied from elsewhere does not hide the next one', () => {

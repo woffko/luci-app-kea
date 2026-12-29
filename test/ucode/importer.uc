@@ -537,6 +537,19 @@ test('a lease is looked up among the reservations of its own family, however it 
 	equal([ marked(reply.dhcp4.items), marked(reply.dhcp6.items) ],
 		[ [ true, true, false, false, false ], [ true, true, true, false, false ] ]);
 
+	// Those of a shared network are reserved as well. Nothing is written there.
+	let shared = { name: 'floor' };
+
+	shared.subnet4 = [ { id: 7, subnet: '10.7.0.0/24', reservations: [ { 'hw-address': '02:00:00:00:00:07', 'ip-address': '10.7.0.7' } ] } ];
+	shared.subnet6 = [ { id: 7, subnet: 'fd07::/64' } ];
+	fs.writefile(config.path(own, 'dhcp4'), sprintf('%J', { Dhcp4: { 'shared-networks': [ shared, 1 ] } }));
+	fs.writefile(config.path(own, 'dhcp6'), sprintf('%J', { Dhcp6: { 'shared-networks': [ shared ] } }));
+	equal(marked(importer.mark_reserved(own, { dhcp4: { items: [ { hwaddr: '', address: '10.7.0.7' }, { hwaddr: '', address: '10.7.0.8' } ] } }).dhcp4.items), [ true, false ]);
+	equal(importer.reserve(own, [], { family: 'dhcp4', identifier: '02:00:00:00:00:08', address: '10.7.0.8' }).error,
+		'the subnet 10.7.0.0/24 is in a shared network, where nothing is imported');
+	equal(importer.reserve(own, [], { family: 'dhcp6', identifier: duid, address: 'fd07::8' }).error,
+		'the subnet fd07::/64 is in a shared network, where nothing is imported');
+
 	// Thousands of both
 	let numbers = map(split(sprintf('%2000s', ''), ''), (all, i) => i);
 	let mac = n => sprintf('02:00:00:00:%02x:%02x', n / 256, n % 256);
@@ -867,6 +880,24 @@ test('without a running Kea, or without its lease commands, no lease moves', () 
 
 	equal(importer.move_leases(bare, sprintf('%d 02:00:00:00:00:aa 192.168.1.101 x *', now + 60), now).reason,
 		'the lease commands hook of Kea is not loaded');
+});
+
+test('of more entries than an answer takes those that can be imported are told first', () => {
+	let states = [ 'present', 'blocked', 'review', 'update', 'ready' ];
+	let long = sprintf('%1000s', '');
+	let entries = n => map(split(sprintf('%' + n + 's', ''), ''), (all, i) => ({ key: `${i}`, status: states[i % 5], name: long }));
+	let count = (list, status) => length(filter(list, entry => entry.status == status));
+
+	let short = importer.shortened({ mode: 'dry-run', entries: entries(500) });
+
+	equal([ short.mode, length(short.entries), short.more ], [ 'dry-run', 500, 0 ]);
+
+	let cut = importer.shortened({ entries: entries(2000) });
+
+	equal([ count(cut.entries, 'ready'), count(cut.entries, 'update'), count(cut.entries, 'present') ], [ 400, 400, 0 ]);
+	ok(count(cut.entries, 'review') > 50 && count(cut.entries, 'review') < 200 && count(cut.entries, 'blocked') == 0);
+	equal(length(cut.entries) + cut.more, 2000);
+	equal(map(slice(cut.entries, 0, 4), entry => entry.key), [ '2', '3', '4', '7' ], 'in the order of before');
 });
 
 rm_rf(root);

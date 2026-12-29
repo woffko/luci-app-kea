@@ -537,6 +537,7 @@ the `luci.kea.*` ucode modules:
 | `node.uc` | The node itself for `pairing.uc`: addresses, daemons, and `ha-cluster` as the transport |
 | `changes.uc` | What was saved or switched on the pages and is not in force yet, and how it is taken back |
 | `jsonc.uc` | JSON with `//`, `#` and `/* */` comments |
+| `answer.uc` | The size of an answer in a message of ubus, and the last look at each before it is sent |
 | `expr.uc` | Searches with a regular expression that mean the same in every version of ucode |
 | `net.uc` | IPv4 helpers |
 
@@ -1017,9 +1018,9 @@ Kea, on OpenWrt.
   50,000, then all of it, until enough Kea lines are found. Only in the
   last case is a log of tens of megabytes read whole, which takes seconds;
   the page is shown before the log arrives.
-- At most 2000 leases per protocol are sent to the browser, those given out
-  last, and fewer when both protocols have so many or their names are very
-  long. The number of leases in use counts all of them. A lease
+- At most 2000 leases per protocol are sent to the browser, those in use and
+  given out last, and fewer when both protocols have so many or their names
+  are very long. The number of leases in use counts all of them. A lease
   file above 8 MB is not read.
 
 ### Kea at boot and at run time

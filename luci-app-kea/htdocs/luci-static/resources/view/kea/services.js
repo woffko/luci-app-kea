@@ -237,10 +237,10 @@ return view.extend({
 		]).then(function(data) {
 			/* Without an answer all stays as it was: "Stopped" or "Missing" would be a guess. */
 			self.answered = !!data[1];
-			self.unanswered = !data[0] || !data[1];
+			self.unanswered = !data[0] || !data[1] || !data[2];
 			self.status = data[0] || self.status;
 			self.services = data[1] || self.services;
-			self.daemons = self.answered || !self.daemons ? data[2] || {} : self.daemons;
+			self.daemons = data[1] && data[2] || self.daemons;
 
 			/* What the router has by now is no change any more. */
 			Object.keys(data[1] ? self.pendingServices || {} : {}).forEach(function(name) {
@@ -415,13 +415,14 @@ return view.extend({
 
 		return (reads ? backend.reloadKea(action, null, switches) :
 			callInitAction(action).catch(backend.unanswered)).then(function(result) {
-			changes.refresh();
+			var listed = changes.refresh();
 
+			/* The switches may be as Kea runs all the same, when it was to be started for something else. */
 			if (result && result.later) {
-				if (switches)
-					backend.notify(_("Kea service settings saved, not applied yet. Apply them with Save & Apply, or with Unsaved Changes at the top of the page."));
-
-				return self.refresh();
+				return Promise.all([ listed, self.refresh() ]).then(function(data) {
+					if (switches)
+						backend.notify(self.toldOfSwitches(data[0]));
+				});
 			}
 
 			/* Somebody stopped Kea while the user was asked. */
@@ -633,7 +634,7 @@ return view.extend({
 	render: function(data) {
 		this.status = data[0];
 		this.answered = !!data[1];
-		this.unanswered = !data[0] || !data[1];
+		this.unanswered = !data[0] || !data[1] || !data[2];
 		this.services = data[1];
 		this.daemons = data[2] || {};
 		this.pendingServices = {};

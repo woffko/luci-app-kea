@@ -107,7 +107,7 @@ function createView(familyName) {
 			this.hasComments = parsed.hasComments;
 			/* What the file on disk has that Kea will not start with. */
 			this.warnings = response.warnings || [];
-			this.tabs = this.parseError ? [] : model.buildTabs(familyName, parsed.config, this.interfaces);
+			this.tabs = this.parseError ? [] : model.buildTabs(familyName, parsed.config, this.interfaces || []);
 			this.global = this.parseError ? null : model.buildGlobal(familyName, parsed.config);
 			this.ha = this.parseError ? null : haModel.build(familyName, parsed.config);
 
@@ -152,6 +152,9 @@ function createView(familyName) {
 				]));
 				return;
 			}
+
+			if (!this.interfaces)
+				nodes.push(notice("warning", E("p", _("The router gave no answer in time about its interfaces: one that has no subnet yet is missing here. Load the page again in a moment."))));
 
 			if (this.warnings.length)
 				nodes.push(backend.renderWarnings(this.warnings));
@@ -727,8 +730,14 @@ function createView(familyName) {
 		saveNow: function(apply) {
 			var config;
 
-			if (this.parseError)
+			/* The form is not there. What was saved before may wait all the same. */
+			if (this.parseError) {
+				if (apply)
+					return backend.applyWaiting();
+
+				backend.notify(_("There are no changes to save."));
 				return Promise.resolve();
+			}
 
 			config = this.buildConfig();
 
@@ -775,7 +784,8 @@ function createView(familyName) {
 		},
 
 		render: function(data) {
-			this.interfaces = data[1] || [];
+			/* null without an answer */
+			this.interfaces = data[1];
 			this.status = data[2] || {};
 			/* The nodes of a cluster to fill the high availability tab from, if any. */
 			this.cluster = haModel.clusterNodes(data[3]);

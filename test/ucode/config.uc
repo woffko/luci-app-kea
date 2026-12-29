@@ -396,6 +396,15 @@ test('the control socket of a daemon is found in its configuration', () => {
 	equal(config.control_socket(ctx, 'dhcp4', 'not json'), null);
 });
 
+test('of thousands of warnings of a kind the first ones are told, and how many more there are', () => {
+	let subnets = map(split(sprintf('%60s', ''), ''), (all, i) => ({ id: i + 1, subnet: `10.1.${i}.0/24`, interface: 'eth9' }));
+	let found = config.warnings(ctx, 'dhcp4', sprintf('%J', { Dhcp4: { 'interfaces-config': { interfaces: [ 'eth0' ], 'service-sockets-max-retries': 5 },
+		'lease-database': { type: 'memfile', name: '/tmp/x.csv' }, subnet4: subnets } }));
+
+	equal([ length(found), found[0].code, found[1].value, found[50].value ], [ 52, 'lease-path', '10.1.0.0/24', '10.1.49.0/24' ]);
+	equal(found[51], { code: 'more', effect: 'no-listen', value: 10 });
+});
+
 test('save, read and validate_all pass the warnings on; nothing is refused for them', () => {
 	let before = fs.readfile(file);
 	let saved = config.save(ctx, 'dhcp4', lease('/tmp/x.csv'));
@@ -1155,12 +1164,17 @@ test('a reader gets what Kea says of a file only when that has no secret', () =>
 		equal([ content, told(content) ], [ content, `${ddns}:3.5: Real99 is said here` ]);
 
 	// The daemon for DNS writes a colon between the line and the column, and a hook no place at all.
-	fs.writefile(ddns, '{ "secret": "Real99" }');
+	fs.writefile(key_file, '{}');
+	fs.writefile(ddns, `{ "secret": "Real99", "a": <?include "${inner}"?>, "b": <?include "${outer}"?>, "c": <?include "${key_file}"?> }`);
 
 	for (let row in [ [ `bits left over Real99 (${ddns}:12:32)`, 'error at 12:32 [hidden]' ], [ 'bad url Real99', 'the file has an error [hidden]' ],
 		// Inside of a string Kea tells how far it got, and an error may be in another file.
 		[ `x\n${ddns}:5.11-37 (near 23): Bad escape in "Real99\\q"`, 'error at 5.11-37 [hidden]' ],
-		[ `${inner}:12.24-31: syntax error, unexpected Real99`, 'error in an included file at 12.24-31 [hidden]' ] ])
+		[ `${outer}:12.24-31: syntax error, unexpected Real99`, 'error in an included file at 12.24-31 [hidden]' ],
+		// Kea may name the place of an entry of before behind that of the error.
+		[ `${inner}:3:1: duplicate secret entries in map (previous at ${ddns}:3:19)`, 'error in an included file at 3:1 [hidden]' ],
+		[ `${key_file}:3:1: duplicate secret entries in map (previous at ${ddns}:3:19)`, 'error in an included file at 3:1 [hidden]' ],
+		[ `${ddns}:3:19: duplicate secret entries in map (previous at ${inner}:3:1)`, 'error at 3:19 [hidden]' ] ])
 		equal(config.read_masked(config.context({ ...ctx, validator: () => ({ valid: false, output: row[0] }) }), 'dhcp_ddns').validation, row[1]);
 
 	// A file that somebody replaced while Kea looked at it
@@ -1939,10 +1953,8 @@ test('a warning shows a reader no password of a URL', () => {
 
 test('a file that masking makes too long for an answer is not shown', () => {
 	let before = fs.readfile(file);
-	let line = '#\n';
-
-	while (length(line) < 400 * 1024)
-		line += line;
+	// As few as it takes: each of them needs memory, and a test machine has little.
+	let line = join('', map(split(sprintf('%72000s', ''), ''), () => '#\n'));
 
 	for (let row in [ [ '{ "a": 1 }', true ], [ '{ "secret": "Real99" }', false ] ]) {
 		fs.writefile(file, line + row[0]);

@@ -374,7 +374,7 @@ function log_kind(output) {
 // refuse such a log file in their check and listen on no interface.
 //
 // Returns a list of { code, effect, value, ... }.
-export function warnings(ctx, name, content) {
+function all_warnings(name, content) {
 	let found = [];
 	let root = CONFIGS[name]?.dhcp ? root_of(name, content) : null;
 
@@ -449,6 +449,22 @@ export function warnings(ctx, name, content) {
 				push(found, { code: 'subnet-interface', effect: 'no-listen', value: `${pair[0]?.subnet ?? ''}`, interface: device });
 		}
 	}
+
+	return found;
+}
+
+// So many of each effect are told: there may be one for each of thousands of subnets.
+const MAX_WARNINGS = 50;
+
+// The same, with { code: "more", effect, value } for how many of an effect are left out
+export function warnings(ctx, name, content) {
+	let counts = {};
+	let found = filter(all_warnings(name, content), warning =>
+		(counts[warning.effect] = (counts[warning.effect] ?? 0) + 1) <= MAX_WARNINGS);
+
+	for (let effect, count in counts)
+		if (count > MAX_WARNINGS)
+			push(found, { code: 'more', effect, value: count - MAX_WARNINGS });
 
 	return found;
 };
@@ -1325,6 +1341,27 @@ function text_of(path) {
 	return is_file(path) ? fs.readfile(path) : null;
 }
 
+// The first place in one of these files that Kea names in a message: { at, path, place },
+// "at" being where it stands. It may name another one behind it, as that of an entry of before.
+function place_of(text, files) {
+	let found = null;
+
+	for (let path in uniq(files)) {
+		let at = 0;
+
+		for (let i, piece in split(text, path + ':')) {
+			let place = i ? match_start(substr(piece, 0, 64), /^([0-9]+[.:][0-9]+(-[0-9.]+)?)( \(near [0-9]+\))?[:)]/)?.[1] : null;
+
+			if (place && (!found || at < found.at))
+				found = { at, path, place };
+
+			at += length(piece) + length(path) + 1;
+		}
+	}
+
+	return found;
+}
+
 // What a user who may only read gets of a check of Kea. It quotes what it does not
 // take, as written, as read or in parts, and nobody can tell in which. So when the file
 // has a secret, or nobody can tell, only the place of the error is left. "content" is
@@ -1349,12 +1386,12 @@ function told_to_reader(file, content, check, apart) {
 	if (check.valid)
 		return '';
 
-	let place = match(text, /\.(conf|json):([0-9]+[.:][0-9]+(-[0-9.]+)?)( \(near [0-9]+\))?[:)]/)?.[2];
+	let found = place_of(text, [ file, ...keys(apart.texts ?? {}) ]);
 
-	if (!place)
+	if (!found)
 		return 'the file has an error ' + HIDDEN;
 
-	return `error ${index(text, `${file}:${place}`) < 0 ? 'in an included file ' : ''}at ${place} ${HIDDEN}`;
+	return `error ${found.path == file ? '' : 'in an included file '}at ${found.place} ${HIDDEN}`;
 }
 
 // The warnings() for a user who may only read: a path or an address may be a URL.

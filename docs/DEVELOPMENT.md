@@ -105,6 +105,7 @@ ubus method calls one function of the library in `ucode/kea/`:
 - `importer.uc`: static lease classification and import. `classify_all()`
   is pure; `preview()` and `commit()` read and write the files;
 - `jsonc.uc`, `net.uc`: comment stripping and IPv4 helpers.
+- `answer.uc`: how large an answer is as ubus writes it, and the limit for each.
 - `expr.uc`: searches with a regular expression that mean the same in every
   version of ucode.
 

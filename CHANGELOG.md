@@ -95,10 +95,14 @@ versions are alpha.
 - Without an answer in time the Overview page said "No" to everything, Services
   "Missing" and "Stopped", Leases that there are none, and the forms that packages
   are not installed. They say now that no answer came.
-- A configuration file of more than about 1 MB, or thousands of leases, ended
-  `rpcd`, and with it every login to LuCI. Such a file is not shown now, and the
-  page says why. The list of leases is cut to those given out last, and the page
-  says so.
+- A configuration file of more than about 1 MB, or thousands of leases, subnets or
+  static leases, ended `rpcd`, and with it every login to LuCI. Such a file is not
+  shown now, and the page says why. A list that is too long is cut, and the page
+  says so. Of the leases those in use and given out last stay.
+- With a few thousand leases the pages that show them held up the router for many
+  seconds. It takes about a tenth of the time now.
+- A lease in a shared network was not marked as reserved, and **Reserve IP** said
+  that its address is in no subnet.
 - The log on the Overview page was unreadable or empty when a password was very
   short or a common word, such as `kea`.
 - A Kea that somebody stopped while the page asked a question was started again
@@ -110,7 +114,10 @@ versions are alpha.
 - The raw editor said "Loading..." for ever when its first file could not be read.
   It starts with the first file that exists now, and tells the reason.
 - The Overview page said that the user may not read the log when the router gave no
-  answer.
+  answer, and the raw editor that there are no backups.
+- When the raw editor could not load a file again after a save, the next save was
+  refused as if somebody else had changed the file. Its list could also name
+  another file than the one in the editor.
 - A file with a row of eight stars in a comment could not be saved when the
   word "password" stood in quotes above it.
 - A node of a pair could refuse to go back to its own former file for the same

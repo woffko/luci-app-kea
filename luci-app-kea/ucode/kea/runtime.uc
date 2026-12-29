@@ -4,6 +4,7 @@
 
 import * as fs from 'fs';
 import * as config from 'luci.kea.config';
+import { size } from 'luci.kea.answer';
 import { match_line } from 'luci.kea.expr';
 import * as jsonc from 'luci.kea.jsonc';
 import * as net from 'luci.kea.net';
@@ -37,9 +38,8 @@ const MAX_FILE_SIZE = 8 * 1024 * 1024;
 const MAX_LEASES = 2000;
 const MAX_LEASE_BYTES = 960 * 1024;
 
-// What a lease and its subnet take in an answer beyond their text: ubus writes the length
-// of each name and value, and mark_reserved() adds one
-const LEASE_EXTRA = 96;
+// What the mark takes that mark_reserved() adds to a lease
+const RESERVED = 20;
 
 // A line of the system log written by one of the Kea daemons.
 const LOG_LINE = /kea-(dhcp4|dhcp6|dhcp-ddns|ctrl-agent|lfc)/;
@@ -399,21 +399,13 @@ function lease6(row, state) {
 	};
 }
 
-function address_order(family, a, b) {
-	if (a.subnet_id != b.subnet_id)
-		return a.subnet_id - b.subnet_id;
+// What a lease is sorted by: its subnet, then its address. As one text, since to take the
+// addresses apart in each comparison takes seconds with a few thousand of them.
+function address_key(family, lease) {
+	let address = family == 'dhcp4' ? sprintf('%010d', net.ipv4_to_int(lease.address) ?? 0) :
+		join('', map(net.ipv6_bytes(lease.address) ?? [], byte => sprintf('%02x', byte)));
 
-	if (family == 'dhcp4')
-		return (net.ipv4_to_int(a.address) ?? 0) - (net.ipv4_to_int(b.address) ?? 0);
-
-	let x = net.ipv6_bytes(a.address) ?? [];
-	let y = net.ipv6_bytes(b.address) ?? [];
-
-	for (let i = 0; i < 16; i++)
-		if (x[i] != y[i])
-			return (x[i] ?? 0) - (y[i] ?? 0);
-
-	return 0;
+	return sprintf('%010d', lease.subnet_id) + address;
 }
 
 // The leases in use at the time "at", from the texts of the lease files in
@@ -438,7 +430,9 @@ export function collect(family, texts, at) {
 		push(leases, family == 'dhcp4' ? lease4(row, state) : lease6(row, state));
 	}
 
-	return sort(leases, (a, b) => address_order(family, a, b));
+	let keyed = map(leases, lease => [ address_key(family, lease), lease ]);
+
+	return map(sort(keyed, (a, b) => a[0] < b[0] ? -1 : +(a[0] > b[0])), one => one[1]);
 };
 
 // The top-level object of the daemon's configuration, or null.
@@ -548,48 +542,56 @@ function family_leases(ctx, family) {
 	return reply;
 }
 
-// Take only the leases into a reply that have room in "limit" bytes, the ones given out
-// last first, and only their subnets. They stay in the order of their addresses.
-// Returns how many bytes they take.
-function cut(reply, limit) {
-	let given = lease => lease.expires - lease.valid_lifetime;
-	let order = sort(map(reply.items, (lease, at) => at), (a, b) => given(reply.items[b]) - given(reply.items[a]) || a - b);
-	let subnets = {}, chosen = [], bytes = 0;
+// Which leases of a reply go into an answer first: those in use, then the declined and
+// registered ones, each those given out last. [ { at, bytes } ], "at" being the place in
+// the list and "bytes" what the answer takes up to this one, with their subnets.
+function by_weight(reply) {
+	// A time is far below 2^40.
+	let weight = map(reply.items, lease => lease.expires - lease.valid_lifetime + (lease.state == 'active' ? 1099511627776 : 0));
+	let order = sort(map(reply.items, (lease, at) => at), (a, b) => weight[b] - weight[a] || a - b);
+	let bytes = 0, seen = {};
 
-	for (let at in slice(order, 0, MAX_LEASES)) {
-		let lease = reply.items[at];
-		let id = `${lease.subnet_id}`;
-		let subnet = subnets[id] ? null : reply.subnets[id];
-		let size = length(sprintf('%J', [ lease, subnet ])) + LEASE_EXTRA;
+	return map(slice(order, 0, MAX_LEASES), at => {
+		let id = `${reply.items[at].subnet_id}`;
 
-		if (bytes + size > limit)
-			break;
+		bytes += size(reply.items[at]) + RESERVED;
 
-		bytes += size;
-		push(chosen, at);
+		if (reply.subnets[id] && !seen[id]) {
+			bytes += size(reply.subnets[id], length(id));
+			seen[id] = true;
+		}
 
-		if (subnet)
-			subnets[id] = subnet;
-	}
-
-	return { bytes, subnets, items: map(sort(chosen, (a, b) => a - b), at => reply.items[at]) };
+		return { at, bytes };
+	});
 }
 
-// The leases of both protocols. When they are too many for an answer, those that were
-// given out last stay, and "truncated" says so. "count" and "active" are about all.
+// The leases of both protocols, with the subnets they are in. When they are too many for
+// an answer, the first ones by_weight() stay, in the order of their addresses, and
+// "truncated" says so. "count" and "active" are about all.
 export function leases(ctx) {
 	let reply = { time: now(ctx), dhcp4: family_leases(ctx, 'dhcp4'), dhcp6: family_leases(ctx, 'dhcp6') };
+	let order = { dhcp4: by_weight(reply.dhcp4), dhcp6: by_weight(reply.dhcp6) };
+	let all = family => length(order[family]) ? order[family][length(order[family]) - 1].bytes : 0;
 
-	// Half of it for each protocol, and what one leaves is for the other.
-	let six = cut(reply.dhcp6, MAX_LEASE_BYTES / 2);
-	let four = cut(reply.dhcp4, MAX_LEASE_BYTES - six.bytes);
+	// Half of it for each protocol, and what one leaves is for the other
+	let room = {
+		dhcp4: max(MAX_LEASE_BYTES / 2, MAX_LEASE_BYTES - all('dhcp6')),
+		dhcp6: max(MAX_LEASE_BYTES / 2, MAX_LEASE_BYTES - all('dhcp4'))
+	};
 
-	six = cut(reply.dhcp6, MAX_LEASE_BYTES - four.bytes);
+	for (let family, list in order) {
+		let part = reply[family];
+		let places = sort(map(filter(list, one => one.bytes <= room[family]), one => one.at), (a, b) => a - b);
+		let subnets = {};
 
-	for (let family, part in { dhcp4: four, dhcp6: six }) {
-		reply[family].items = part.items;
-		reply[family].subnets = part.subnets;
-		reply[family].truncated = length(part.items) < reply[family].count;
+		part.items = map(places, at => part.items[at]);
+
+		for (let lease in part.items)
+			if (part.subnets[`${lease.subnet_id}`])
+				subnets[`${lease.subnet_id}`] = part.subnets[`${lease.subnet_id}`];
+
+		part.subnets = subnets;
+		part.truncated = length(part.items) < part.count;
 	}
 
 	return reply;

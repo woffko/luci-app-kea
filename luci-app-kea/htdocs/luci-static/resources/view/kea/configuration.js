@@ -89,6 +89,7 @@ return view.extend({
 			}
 
 			self.currentName = name;
+			self.selector.value = name;
 			self.currentConfig = config;
 			self.backups = data[1];
 			self.renderEditor();
@@ -102,12 +103,12 @@ return view.extend({
 	saveNow: function(apply) {
 		var self = this;
 		var name = this.currentName;
+		var config = this.currentConfig;
+		var content = name && this.textarea.value;
 		var error;
 
-		if (!name || !this.textarea)
-			return Promise.resolve();
-
-		if (this.textarea.value === this.currentConfig.content) {
+		/* Without a file in the editor there is none that was changed. */
+		if (!name || content === config.content) {
 			/* What was saved before may still wait to be applied. */
 			if (apply)
 				return backend.applyWaiting();
@@ -117,17 +118,23 @@ return view.extend({
 		}
 
 		/* Catch a typo here, before the file goes to the router to be checked by Kea. */
-		error = syntaxError(this.textarea.value);
+		error = syntaxError(content);
 
 		if (error) {
 			ui.addNotification(null, E("p", {}, [ _("The text is not valid JSON, nothing was saved") + ": " + error ]), "danger");
 			return Promise.resolve();
 		}
 
-		return backend.write(name, this.textarea.value, apply, this.currentConfig.revision).then(function(saved) {
+		return backend.write(name, content, apply, config.revision).then(function(saved) {
 			/* Kea refused the text: it stays in the editor to be corrected. */
-			if (saved)
-				return self.loadConfig(name);
+			if (!saved)
+				return;
+
+			/* What the editor goes by when the file cannot be loaded again now. */
+			config.content = content;
+			config.revision = saved.revision;
+
+			return self.loadConfig(name);
 		});
 	},
 
@@ -150,8 +157,11 @@ return view.extend({
 
 	renderBackups: function() {
 		var self = this;
-		var backups = this.backups || [];
+		var backups = this.backups;
 		var select;
+
+		if (!backups)
+			return E("div", { "class": "cbi-section" }, [ E("h3", _("Backups")), backend.noAnswer() ]);
 
 		if (!backups.length)
 			return E("div", { "class": "cbi-section" }, [

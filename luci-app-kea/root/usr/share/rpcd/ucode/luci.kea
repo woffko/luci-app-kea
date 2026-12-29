@@ -11,6 +11,7 @@ import * as setup from 'luci.kea.setup';
 import * as node from 'luci.kea.node';
 import * as pairing from 'luci.kea.pairing';
 import * as changes from 'luci.kea.changes';
+import { limited } from 'luci.kea.answer';
 
 // rpcd plugin for luci-app-kea. The work is done by the luci.kea.* modules;
 // this file only maps ubus methods to them. Method names and reply shapes
@@ -150,7 +151,7 @@ const methods = {
 
 	importDnsmasqDryRun: {
 		call: function() {
-			return { import: importer.preview(ctx, dhcp_hosts(), service.network_interfaces(ctx)) };
+			return { import: importer.shortened(importer.preview(ctx, dhcp_hosts(), service.network_interfaces(ctx))) };
 		}
 	},
 
@@ -244,4 +245,4 @@ const methods = {
 	}
 };
 
-return { 'luci.kea': methods };
+return { 'luci.kea': limited(methods) };

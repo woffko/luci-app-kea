@@ -2,6 +2,7 @@
 
 import * as fs from 'fs';
 import { test, equal, ok, tmpdir, rm_rf, done } from './lib.uc';
+import { size } from 'luci.kea.answer';
 import * as config from 'luci.kea.config';
 import * as runtime from 'luci.kea.runtime';
 
@@ -193,6 +194,18 @@ test('leases that are too many for one answer are left out, and it says so', () 
 	fs.writefile(config.path(own, 'dhcp4'), sprintf('{ "Dhcp4": { "subnet4": %J } }', map(lines, (line, i) => ({ id: 1 + i, subnet: `10.0.${i}.0/24` }))));
 	fs.writefile(own.lease_dir + '/kea-leases4.csv', file4(slice(lines, 0, 20)));
 	equal(runtime.leases(own).dhcp4.subnets, { '99': { subnet: '10.0.98.0/24', interface: '' } });
+
+	// The first by the subnet, then by the address; and a subnet needs room as well.
+	let each = map(slice(lines, 0, 1900), (line, i) => replace(line, ',99,', `,${1900 - i},`));
+
+	fs.writefile(config.path(own, 'dhcp4'), sprintf('{ "Dhcp4": { "subnet4": %J } }', map(each, (line, i) => ({ id: 1 + i, subnet: `10.0.${i}.0/24`, interface: long }))));
+	fs.writefile(own.lease_dir + '/kea-leases4.csv', file4(slice(each, 0, 3)));
+	equal(map(runtime.leases(own).dhcp4.items, item => item.address), [ '10.0.2.1', '10.0.1.1', '10.0.0.1' ]);
+	fs.writefile(own.lease_dir + '/kea-leases4.csv', file4(map(each, line => replace(line, 'short', long))));
+
+	let wide = runtime.leases(own);
+
+	ok(wide.dhcp4.truncated && size(wide) > 900 * 1024 && size(wide) <= 962 * 1024, `${size(wide)}`);
 	fs.unlink(config.path(own, 'dhcp4'));
 	fs.writefile(own.lease_dir + '/kea-leases4.csv', file4(slice(lines, 0, 20)));
 	equal([ length(runtime.leases(own).dhcp4.items), runtime.leases(own).dhcp4.truncated ], [ 20, false ]);
@@ -200,6 +213,15 @@ test('leases that are too many for one answer are left out, and it says so', () 
 	// Declined addresses are the shortest entries.
 	fs.writefile(own.lease_dir + '/kea-leases4.csv', file4(map(lines, (line, i) => sprintf('10.%d.%d.1,,,600,1794541576,9,0,0,,1,,0', i / 250, i % 250))));
 	equal([ length(runtime.leases(own).dhcp4.items), runtime.leases(own).dhcp4.truncated, runtime.leases(own).dhcp4.active ], [ 2000, true, 0 ]);
+
+	// Those in use go first, however old they are.
+	fs.writefile(own.lease_dir + '/kea-leases4.csv', file4(map(lines, (line, i) => i % 10 ?
+		sprintf('10.%d.%d.1,,,600,1794541576,99,0,0,,1,,0', i / 250, i % 250) : replace(line, '1794541576', '1794541500'))));
+
+	let mixed = runtime.leases(own).dhcp4;
+
+	equal([ mixed.active, length(filter(mixed.items, item => item.state == 'active')), length(mixed.items) ], [ 250, 250, 2000 ]);
+	equal(mixed.items[0].address, '10.0.0.1');
 });
 
 test('without lease files there is nothing to show, and no error', () => {

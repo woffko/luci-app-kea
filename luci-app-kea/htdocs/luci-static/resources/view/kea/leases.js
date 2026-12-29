@@ -90,7 +90,7 @@ function renderFamily(family, data, now) {
 
 	if (data.truncated)
 		nodes.push(E("div", { "class": "alert-message info" },
-			E("p", {}, [ _("%d of %d leases are shown: those given out last.").format(items.length, data.count) ])));
+			E("p", {}, [ _("%d of %d leases are shown: those in use first, and the ones given out last.").format(items.length, data.count) ])));
 
 	if (items.length)
 		nodes.push(E("table", { "class": "table kea-leases-" + family }, [

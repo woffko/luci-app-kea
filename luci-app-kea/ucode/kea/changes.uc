@@ -331,7 +331,8 @@ function switched(ctx) {
 	return {};
 }
 
-// Switch a daemon on or off, see service.set_service(), and note it.
+// Switch a daemon on or off, see service.set_service(), and note it. When it is switched
+// so already, by hand, what waits is that the daemon still is as it was.
 export function set_service(ctx, name, enabled) {
 	let was = service.services(ctx)[name]?.enabled;
 	// Without what was applied from elsewhere since
@@ -339,6 +340,12 @@ export function set_service(ctx, name, enabled) {
 	let reply = service.set_service(ctx, name, enabled);
 
 	service.forget_taken_back(ctx, pair.SERVICES);
+
+	if (was == enabled) {
+		let daemon = node.daemon(ctx, name);
+
+		was = daemon.running || daemon.died;
+	}
 
 	if (reply.result && was != null && was != enabled) {
 		note[name] ??= was;

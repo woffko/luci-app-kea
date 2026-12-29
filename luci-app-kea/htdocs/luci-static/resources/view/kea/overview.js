@@ -29,7 +29,8 @@ var callStatus = rpc.declare({
 var callValidate = rpc.declare({
 	object: "luci.kea",
 	method: "validate",
-	expect: { validation: {} }
+	expect: { validation: {} },
+	reject: true
 });
 
 /* How the state of a running daemon is set off, by its level. */
@@ -189,10 +190,11 @@ return view.extend({
 		this.logNode.replaceChildren.apply(this.logNode, nodes);
 	},
 
+	/* "validation" is null without an answer. */
 	renderValidation: function(validation) {
 		var rows = [];
 
-		Object.keys(validation).forEach(function(name) {
+		Object.keys(validation || {}).forEach(function(name) {
 			var item = validation[name] || {};
 			rows.push([
 				name,
@@ -209,7 +211,7 @@ return view.extend({
 		});
 
 		this.validationNode.replaceChildren(rows.length ? objectTable(rows) :
-			E("p", _("No validation results are available.")));
+			validation ? E("p", _("No validation results are available.")) : backend.noAnswer());
 	},
 
 	/* What the running DHCP daemons say about themselves. */
@@ -272,7 +274,9 @@ return view.extend({
 		/* The dialog at the top of the page may have started or stopped a daemon. */
 		document.addEventListener("kea-applied", function() {
 			backend.getDaemonState().then(function(daemons) {
-				self.renderState(status, daemons);
+				/* Without an answer it stays as it was. */
+				if (daemons)
+					self.renderState(status, daemons);
 			});
 		});
 		this.logNode = E("div", {}, loading());
@@ -280,8 +284,8 @@ return view.extend({
 		this.leaseNode = E("div", { "class": "kea-overview-leases" });
 		this.renderLeases(data[2], data[3]);
 
-		L.resolveDefault(callValidate(), {}).then(function(validation) {
-			self.renderValidation(validation || {});
+		L.resolveDefault(callValidate(), null).then(function(validation) {
+			self.renderValidation(validation);
 		});
 
 		backend.getLog(LOG_LINES).then(function(log) {
@@ -292,7 +296,7 @@ return view.extend({
 			E("h2", _("Kea DHCP")),
 			E("p", _("Manage ISC Kea DHCP services, configuration, reservations, and dnsmasq static lease imports.")),
 			this.pairNode,
-			status ? "" : backend.noAnswer(),
+			status && data[1] ? "" : backend.noAnswer(),
 			backend.setupNote(status) || "",
 
 			this.stateNode,

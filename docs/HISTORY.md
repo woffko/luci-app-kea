@@ -157,6 +157,10 @@ landed.
 - A second look at these corrections found 17 more points, and again some of them
   came with the corrections: the forms took a file that is too large to be shown
   for an empty one, and "given out last" was no longer true of a list that is cut.
+- A third look found no way to a secret any more, but two more methods whose answer
+  could end `rpcd`. So every answer is measured now before it is sent, whatever
+  it is made of. The list of leases turned out to take seconds in every version
+  so far: the sort took each address apart again at every comparison.
 
 ## 2026-12-28: Release `v0.17.4`
 

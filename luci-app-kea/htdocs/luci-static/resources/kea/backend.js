@@ -52,7 +52,8 @@ var callRevertWaiting = rpc.declare({
 var callNetworkInterfaces = rpc.declare({
 	object: "luci.kea",
 	method: "getNetworkInterfaces",
-	expect: { interfaces: {} }
+	expect: { interfaces: {} },
+	reject: true
 });
 
 var callStatus = rpc.declare({
@@ -107,7 +108,8 @@ var callServices = rpc.declare({
 var callDaemonState = rpc.declare({
 	object: "luci.kea",
 	method: "getDaemonState",
-	expect: { daemons: {} }
+	expect: { daemons: {} },
+	reject: true
 });
 
 var callGetPairDetails = rpc.declare({
@@ -162,7 +164,8 @@ var callListBackups = rpc.declare({
 	object: "luci.kea",
 	method: "listBackups",
 	params: [ "name" ],
-	expect: { "": {} }
+	expect: { "": {} },
+	reject: true
 });
 
 var callRestoreBackup = rpc.declare({
@@ -264,6 +267,10 @@ function warningText(warning) {
 	if (warning.code === "log-path")
 		return _("The log file %s is not in %s. Kea writes log files to that directory only: use the output syslog instead.")
 			.format(warning.value, warning.directory);
+
+	/* The backend lists only so many of each effect, and this comes last. */
+	if (warning.code === "more")
+		return _("%d more of this kind are not listed.").format(warning.value);
 
 	return String(warning.value || warning.code);
 }
@@ -500,8 +507,9 @@ return baseclass.extend({
 
 	/*
 	 * Reserve the address of a lease for its client, then make a running
-	 * daemon read the file. Resolves to true when the reservation was
-	 * written.
+	 * daemon read the file. When it does not run, nothing else that waits is
+	 * applied: nobody pressed Save & Apply. Resolves to true when the reservation
+	 * was written.
 	 */
 	reserveLease: function(family, identifier, address, hostname) {
 		var self = this;
@@ -526,7 +534,7 @@ return baseclass.extend({
 			if (warnings.length)
 				self.notifyWarnings(family, warnings);
 
-			return self.applyConfig(family, warnings).then(function() {
+			return self.applyConfig(family, warnings, true).then(function() {
 				return true;
 			});
 		}).catch(function(err) {
@@ -549,9 +557,9 @@ return baseclass.extend({
 		});
 	},
 
-	/* What each running DHCP daemon says about itself: { dhcp4, dhcp6 }. */
+	/* What each running DHCP daemon says about itself: { dhcp4, dhcp6 }, or null without an answer. */
 	getDaemonState: function() {
-		return L.resolveDefault(callDaemonState(), {});
+		return L.resolveDefault(callDaemonState(), null);
 	},
 
 	/*
@@ -679,15 +687,17 @@ return baseclass.extend({
 
 	clusterNote: clusterNote,
 
+	/* The interfaces of OpenWrt, or null without an answer */
 	getInterfaces: function() {
-		return L.resolveDefault(callNetworkInterfaces(), {}).then(function(result) {
-			return result.items || [];
+		return L.resolveDefault(callNetworkInterfaces(), null).then(function(result) {
+			return result && (result.items || []);
 		});
 	},
 
+	/* The backups of a file, or null without an answer */
 	listBackups: function(name) {
-		return L.resolveDefault(callListBackups(name), {}).then(function(result) {
-			return result.items || [];
+		return L.resolveDefault(callListBackups(name), null).then(function(result) {
+			return result && (result.items || []);
 		});
 	},
 
@@ -812,8 +822,8 @@ return baseclass.extend({
 
 	/*
 	 * Save a configuration file and, with "apply", make the running daemon
-	 * read it. Resolves to true when the file was written, whether or not
-	 * it was applied.
+	 * read it. Resolves as saveConfig() does, whether or not the file was
+	 * applied.
 	 */
 	write: function(name, content, apply, revision) {
 		var self = this;
@@ -831,13 +841,9 @@ return baseclass.extend({
 			if (warnings.length)
 				self.notifyWarnings(name, warnings);
 
-			if (!apply)
-				return warnings.length ? changes.refresh().then(function() {
-					return true;
-				}) : self.tellSaved(name);
-
-			return self.applyConfig(name, warnings).then(function() {
-				return true;
+			return (apply ? self.applyConfig(name, warnings) :
+				warnings.length ? changes.refresh() : self.tellSaved(name)).then(function() {
+				return saved;
 			});
 		});
 	},
@@ -1011,6 +1017,7 @@ return baseclass.extend({
 	 */
 	applyWaiting: function(seen) {
 		var self = this;
+		var warnings = {};
 		var key = function(items) {
 			return JSON.stringify(items.map(function(item) {
 				return [ item.name, item.kind, item.revision || "" ];
@@ -1021,7 +1028,20 @@ return baseclass.extend({
 			this.getWaiting(),
 			this.askPair(),
 			callServices()
-		]).catch(function(err) {
+		]).then(function(data) {
+			/* The note has no warnings of a file that only the service of a pair knows of. */
+			return Promise.all(notApplied(data[1]).filter(function(name) {
+				return isRunning(data[2], name) && !data[0].items.some(function(item) {
+					return item.name === name && item.kind === "file";
+				});
+			}).map(function(name) {
+				return callGetConfigRaw(name).then(function(file) {
+					warnings[name] = withEffect(file.warnings, "no-start");
+				});
+			})).then(function() {
+				return data;
+			});
+		}).catch(function(err) {
 			return [ untold(err) ];
 		}).then(function(data) {
 			var named = function(kinds) {
@@ -1068,7 +1088,7 @@ return baseclass.extend({
 				});
 			}
 
-			return self.applyConfigs(names, null, switched ? named([ "on" ]) : null, true);
+			return self.applyConfigs(names, warnings, switched ? named([ "on" ]) : null, true);
 		});
 	},
 
@@ -1119,24 +1139,24 @@ return baseclass.extend({
 	 * stopped: starting DHCP service is a decision for the Services page.
 	 *
 	 * With "warnings" the daemon is expected not to come back, so the user
-	 * is asked before it is reloaded.
+	 * is asked before it is reloaded. For "alone" see applyConfigs().
 	 */
-	applyConfig: function(name, warnings) {
+	applyConfig: function(name, warnings, alone) {
 		var by = {};
 
 		by[name] = warnings || [];
 
-		return this.applyConfigs([ name ], by);
+		return this.applyConfigs([ name ], by, null, alone);
 	},
 
 	/*
 	 * The same for more than one daemon: one reload is for all of them.
 	 * "warnings" has those of each by its name. "switched" is a list when a daemon was
 	 * switched on or off as well: those of "names" that were switched on, and are to run
-	 * afterwards. "all" says that "names" is all that waits: without it a file was saved
-	 * just now, and what else waits is applied with it, also when its own daemon does not run.
+	 * afterwards. With "alone" nothing is applied when none of "names" runs. Without it a
+	 * file was saved with Save & Apply just now, and what else waits is applied then.
 	 */
-	applyConfigs: function(names, warnings, switched, all) {
+	applyConfigs: function(names, warnings, switched, alone) {
 		var self = this;
 		var label = function(list) {
 			return list.map(function(name) {
@@ -1202,10 +1222,17 @@ return baseclass.extend({
 
 			/* A reload would start a Kea that does not run, and is for nothing with none of these. */
 			if (!ran.length || (names.length && stopped.length === names.length && !switched))
-				return changes.refresh().then(function(waiting) {
+				return Promise.all([
+					changes.refresh(),
+					ran.length && !alone ? self.getPair() : null
+				]).then(function(data) {
+					var waiting = data[0] || [];
+					var known = notApplied(data[1]).filter(function(name) {
+						return stopped.indexOf(name) < 0;
+					});
 					var others;
 
-					if (!ran.length || all || !waiting || !waiting.length)
+					if (!ran.length || alone || !(waiting.length || known.length))
 						return stopped.length ? tellStopped(stopped) : self.tellNothingWaits(services);
 
 					/* One that was switched on before is among what waits, and is told with it. */
