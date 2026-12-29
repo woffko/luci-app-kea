@@ -378,6 +378,11 @@ beside that, "Unsaved Changes: Kea", with the same three buttons:
   file that was saved goes to the backups. All that was shown is taken back, or
   nothing: when something else waits by now, or Kea does not take one of the
   texts any more, nothing is done.
+- The text Kea runs with is kept after a Revert, although nothing waits then:
+  Kea was not started again, and the file is younger than its start now. Without
+  that text nothing would prove what Kea has when the next change is made, and
+  that one could not be taken back. Until Kea is started again each page asks
+  once more what it runs with, which takes some milliseconds.
 - What a user takes back on a node of a pair is no edit of that moment. It has
   the time of the change it takes back, so that whatever the partner changed
   since goes on counting. The backend leaves a note for the service of the pair
@@ -645,8 +650,12 @@ the files have to have the same path on both nodes, with each node's own
 content.
 
 **Noticing an edit.** Nobody reports one. The service `kea-pair` looks at
-the files every two seconds, by their time and size, and reads them when
-those changed. What differs from the version the node had in force is an
+the files every two seconds, by their time and size and by the time of their
+last change of any kind, and reads them when one of those changed. Whoever
+writes a file can give it the time it had before (`touch -r`, `rsync -t`), but
+nobody can set the other one. When that time is the present second, or comes
+round again after the clock was set back, there may have been two changes in it,
+and the contents tell. What differs from the version the node had in force is an
 edit, whoever made it: a page, the import, another package, an editor over
 SSH. What is compared is the meaning: white space, comments, the order of
 keys and the order of the peers do not count.
@@ -1188,7 +1197,13 @@ and `0.13.0` showed what that split did not cover; since `0.14.0`:
   URL: quotes, blanks, line breaks and another `@`. With a slash in it, it is
   one as well unless only digits stand in front of the slash, which make a
   port. Of a text with a blank and an `@` behind the slash nobody can tell, and
-  it is masked. Outside of a string a URL ends at a blank or a quote.
+  it is masked. An address of IPv6 in brackets is the host when a port and a
+  slash follow, and otherwise as good a name of a user as any. Outside of a
+  string a URL ends at a blank or a quote.
+- An included file of more than 4 KB that names no secret, such as a list of
+  reservations, is taken as one value, since its tokens alone take a second or
+  more. That does not go for one that stands where a secret does, or the name
+  of the file of a key: what is in it is the secret then.
 - What stands in a comment is anything, such as the password of before, with
   or without quotes, on the line behind it or five lines below. Until
   `0.17.4` rules told which word of a comment is a secret. Three releases
@@ -1209,7 +1224,9 @@ and `0.13.0` showed what that split did not cover; since `0.14.0`:
   of one that Kea quotes: of `ALGORITHM:NAME:KEY` in a TSIG key what stands
   between the colons, and of the password in a URL what stands before a slash,
   together with the words Kea puts in front of it. A part may be one letter or
-  a number: masked by itself it would go out of every line of the log.
+  a number: masked by itself it would go out of every line of the log. So one
+  of fewer than four signs is masked together with these words only, which are
+  taken from the source of Kea.
   The same goes for the first word of a `secret-file`, which `kea-dhcp-ddns`
   quotes when it is no key. When a file
   includes one from elsewhere, or one of them is not in order, a reader gets
@@ -1233,7 +1250,8 @@ and `0.13.0` showed what that split did not cover; since `0.14.0`:
   does not ask that: the file was there before.
 - The `secret-file` of a TSIG key has to be directly in `/etc/kea`, unless the
   file on the router names it already. `kea-dhcp-ddns` reads it as root and
-  quotes its first word when that is no key, so any file could be asked for. A
+  quotes its first word when that is no key, so any file could be asked for. The
+  file with the API password is there as well, and is refused. A
   backup may go back with another one, since it was the file of this router, and
   so may the version of the other node of a pair, where the same was looked at
   when it was saved.

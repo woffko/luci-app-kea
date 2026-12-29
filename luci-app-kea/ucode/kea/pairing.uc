@@ -552,7 +552,8 @@ function started_since(started, asked) {
 // tell alone: a file may be given the time it had, or be written twice in a second.
 // Nobody can set the time of its last change of any kind. When that is another one, or
 // may be that of two changes, the contents are looked at. That is once or twice for a
-// change of a file.
+// change of a file, and once more when the clock was set back and comes to that second
+// again.
 function is_still(env, name, last) {
 	let file = config.path(env.ctx, name);
 
@@ -561,15 +562,16 @@ function is_still(env, name, last) {
 
 	// Before the contents, or a change in between would count as one that was seen.
 	let changed = env.changed(name), now = env.now();
+	let over = now > changed + 1 || now < changed - 1;
 
-	if (last.over && last.changed == changed)
+	if (over && last.over && last.changed == changed)
 		return true;
 
 	if (config.revision(file) != last.sig)
 		return false;
 
 	last.changed = changed;
-	last.over = now > changed + 1 || now < changed - 1;
+	last.over = over;
 
 	return true;
 }

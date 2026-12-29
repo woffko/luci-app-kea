@@ -70,10 +70,13 @@ versions are alpha.
   end of a password with an `@` in a URL, a password with a quote or a slash in
   a URL, a value behind a name with `\u0000` in it, and one with an include
   directive between the name and the value. The same goes for the key in the
-  `secret-file` of `kea-dhcp-ddns` when it is not valid.
+  `secret-file` of `kea-dhcp-ddns` when it is not valid, for a secret that is
+  all there is in an included file of more than 4 KB when Kea refused it, and for
+  the comments of a file when only one that it includes has a password in a URL.
 - A user who may change the configuration could have the first word of any file
   of the router shown, by naming it as `secret-file`. Only a file in `/etc/kea`
-  can be named from the pages now, or one that the configuration names already.
+  can be named from the pages now, or one that the configuration names already,
+  and the one with Kea's API password cannot.
 - The value of every member with "password" or "secret" anywhere in its name is
   masked for such a user, unless the name ends in `-file`. It was only for names
   that end in one of the two words.

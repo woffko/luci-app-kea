@@ -1334,6 +1334,9 @@ test('a password in a URL is found whatever it is made of', () => {
 		[ 'http://user://Real99@h/', `http://user:${M}@h/` ],
 		[ 'http://[2001:db8::1]:8000/x@y', 'http://[2001:db8::1]:8000/x@y' ],
 		[ 'http://[fe80::1%eth0]:8000/x@y', 'http://[fe80::1%eth0]:8000/x@y' ],
+		[ 'see http://user:Real@99/x@h/', `see http://user:${M}@h/` ],
+		[ 'see http://user:Real@99/x@h/ or http://user:1a/Real99@h/', `see http://user:${M}@h/ or http://user:${M}@h/` ],
+		[ 'see\thttp://user:aB3/Real99@h/x\tuser@example.org', `see\thttp://user:${M}@h/x\tuser@example.org` ],
 		[ 'http://h/a:b@c', 'http://h/a:b@c' ],
 		[ 'http://h/ b:c@d', 'http://h/ b:c@d' ]
 	])
@@ -1835,11 +1838,11 @@ test('a large included file that is a secret itself is looked at', () => {
 	for (let inner in [ '{ "password": "Inner99" }', '{ "url": "http://admin:Inner99@192.0.2.1/" }' ]) {
 		for (let space in [ pad, '' ]) {
 			fs.writefile(big, `${space}${inner}\n`);
-			fs.writefile(ddns, `// was Before99\n{ "DhcpDdns": { "user-context": <?include "${big}"?> } }\n`);
+			fs.writefile(ddns, `{ "DhcpDdns": { "user-context": <?include "${big}"?> } } // was Before99\n`);
 
 			let seen = config.read_masked(own, 'dhcp_ddns');
 
-			equal([ seen.withheld, index(seen.content, 'Before99'), index(seen.content, '// [hidden]\n{') ], [ false, -1, 0 ], inner);
+			equal([ seen.withheld, seen.content ], [ false, `{ "DhcpDdns": { "user-context": <?include "${big}"?> } } // [hidden]\n` ], inner);
 			equal(config.mask_known(own, 'bad: Inner99'), `bad: ${M}`);
 		}
 	}
@@ -1854,7 +1857,8 @@ test('a large included file is in order only when it is to Kea', () => {
 
 	for (let row in [
 		[ '"a b"', false ], [ `"it's"`, false ], [ '"a\\"b\\\\"', false ], [ `"x" // it's "one`, false ], [ '# "\n"x"', false ], [ '"x",\r\n"y"', null ],
-		[ '"a//b"', false ], [ '"a\nb"', true ], [ "'a b'", true ], [ `'"a"'`, true ], [ '"a\tb"', false ], [ '"a\rb"', true ], [ '"a\0b"', true ], [ '"x', true ]
+		[ '"a//b"', false ], [ '"a\nb"', true ], [ "'a b'", true ], [ `'"a"'`, true ], [ '"a\tb"', false ], [ '"a\rb"', true ], [ '"a\0b"', true ], [ '"x', true ],
+		[ '1\0, 2', true ], [ '/* // */ "a\nb" /* " */', true ], [ '"a\\"//b\nc" // "', true ], [ '"a//b\nc"', true ], [ '/* " */ "x" /* \' */', false ]
 	]) {
 		fs.writefile(big, `${pad}${row[0]}\n`);
 
@@ -1937,7 +1941,7 @@ test('the file with the API password is no file for a key', () => {
 
 	for (let i = 0; i < 2; i++) {
 		for (let way in [ '/kea-api-password', '//kea-api-password', '/./kea-api-password', '/x/../kea-api-password',
-			'/kea-api-password\\u0000', '/kea-api-password\\u0000x', '/kea-api\\u002dpassword', '/kea-api-password/', '/..', '/' ])
+			'/tsig.key\\u0000', '/tsig.key\\n', '/kea-api-password\\u0000', '/kea-api-password\\u0000x', '/kea-api\\u002dpassword', '/kea-api-password/', '/..', '/' ])
 			equal(refused(ctx.conf_dir + way), true, way);
 
 		equal([ refused(ctx.conf_dir + '/tsig.key'), refused(ctx.conf_dir + '/kea-api-password.key') ], [ false, false ]);

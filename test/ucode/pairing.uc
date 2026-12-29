@@ -7085,6 +7085,37 @@ test('a file that has the time and the size of before is another one all the sam
 			look(one, 3);
 			rounds(one, two, 1);
 			equal([ one.memory.words.dhcp4?.state, lease_of(two), one.memory.files.dhcp4.at >= at ], [ reads ? 'runs' : 'written', reads ? 3700 : 3600, true ], what);
+
+			// It is not read at every look. This change could not be made: it has no time of its own.
+			let seen = one.memory.files.dhcp4.at;
+
+			write(one, kea_file(one, 3800), at);
+			look(one, 1);
+			equal(one.memory.files.dhcp4.at > seen, true, what);
+			write(one, kea_file(one, reads ? 3700 : 3600), at);
+
+			// A change that no look has seen yet did not come before a process that is older.
+			now += 10;
+			look(one, 1);
+
+			let started = one.env.mono();
+
+			equal(pairing.started_after_change(one.env, one.memory, 'dhcp4', started), true, what);
+			now += 1;
+			write(one, kea_file(one, 3800), now);
+			equal(pairing.started_after_change(one.env, one.memory, 'dhcp4', started), false, what);
+			write(one, kea_file(one, reads ? 3700 : 3600), now);
+
+			// The clock was set back, and the time of the file comes once more.
+			at = now + 20;
+			one.env.changed = () => at;
+			look(one, 9);
+			equal(one.memory.files.dhcp4.over, true, what);
+			look(one, 1);
+			seen = one.memory.files.dhcp4.at;
+			write(one, kea_file(one, 3900), at);
+			look(one, 1);
+			equal([ one.memory.files.dhcp4.at, one.memory.files.dhcp4.at == seen ], [ seen, true ], what);
 		}
 });
 
