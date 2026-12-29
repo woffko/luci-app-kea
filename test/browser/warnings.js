@@ -252,6 +252,15 @@ main(async (page) => {
 
 		const restart = page.locator("#view .cbi-section", { hasText: "Init Service" }).locator("button", { hasText: /^Restart$/ });
 
+		/* The file is still the one that Kea does not start with, and nobody was told of it here. */
+		await restart.click();
+		await page.locator(".modal", { hasText: "kea-dhcp4 is running, and it is expected to stop" }).waitFor();
+		await page.locator(".modal button", { hasText: /^Cancel$/ }).click();
+		await page.locator(".modal").waitFor({ state: "hidden" });
+		assert.deepEqual(said, []);
+
+		await writeRawConfig(page, "dhcp4", FIXTURE);
+		await openPage(page, "services", "Kea Services");
 		await restart.click();
 		await alone.waitFor();
 		await alone.locator("button", { hasText: /^Cancel$/ }).click();

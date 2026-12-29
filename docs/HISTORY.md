@@ -160,6 +160,17 @@ landed.
   could end `rpcd`. So every answer is measured now before it is sent, whatever
   it is made of. The list of leases turned out to take seconds in every version
   so far: the sort took each address apart again at every comparison.
+- One more look at the pages found that a reload could end a running daemon whose
+  file somebody had broken by hand, and that the DHCPv4 page, which had asked
+  before, did not ask any more. The question comes before every reload now, for
+  every daemon that runs. Its first draft undid a **Stop** that came while the files
+  were checked.
+- The last part of the pair suite failed once, when the application was taken off a
+  node: the partner did not say so, and the shared file was still there. The
+  nodes hold a session every 30 seconds, and one had come in the half second
+  between the deletion of the file and the end of the `owsync` that had it in its
+  list. `0.17.4` has that as well. The removal waits for that end now. The test
+  has the session take place at just that moment, and fails with the former code.
 
 ## 2026-12-28: Release `v0.17.4`
 

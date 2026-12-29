@@ -130,6 +130,9 @@ versions are alpha.
   it was saved.
 - Of two changes made while the routers did not reach each other, the earlier
   one could count when a clock had been ahead twice before.
+- Taking the application off a router of a pair could go unnoticed on the other
+  one, and leave the shared file with the configuration behind, when the two
+  passed files to each other at that very moment.
 - Showing or saving a file with thousands of reservations and a secret takes as
   long as with 0.17.3 again, about half of the time 0.17.4 needed. The Overview
   page needs a fifth of it.

@@ -837,7 +837,20 @@ test_return() {
 test_leave() {
 	check "nobody else can read the copies of what Kea runs with" on two \
 		'[ -s /var/run/luci-app-kea/running-dhcp4 ] && ! ls -l /var/run/luci-app-kea/running-* | grep -qv "^-rw-------"'
+	# ha-cluster takes a moment to end the owsync that has the file in its list. Here it is
+	# four seconds, and the nodes hold a session meanwhile, as they do every 30 seconds.
+	on two 'cp -p /etc/init.d/ha-cluster /root/ha-cluster.init
+		cat > /tmp/late.awk <<"END"
+{ print }
+/^reload_service\(\)/ {
+	print "[ -n \"$LATE\" ] || { ( sleep 1"
+	print "owsync connect $(sed -n s/^peer=//p /var/run/ha-cluster/owsync.conf) -c /var/run/ha-cluster/owsync.conf"
+	print "sleep 3; LATE=1 /etc/init.d/ha-cluster reload ) </dev/null >/dev/null 2>&1 & return 0; }"
+}
+END
+		awk -f /tmp/late.awk /root/ha-cluster.init > /etc/init.d/ha-cluster; grep -q LATE=1 /etc/init.d/ha-cluster'
 	on two 'page_save 3680; [ -s /var/run/luci-app-kea/waiting/dhcp4.was ] && apk del luci-app-kea >/dev/null 2>&1'
+	on two 'sleep 5; cp -p /root/ha-cluster.init /etc/init.d/ha-cluster'
 	check "the partner of a node without the application says so" says one 'ha-10-77-0-2:left'
 	check "Kea goes on there" on two 'pidof kea-dhcp4 >/dev/null'
 	check "and nothing of the pair is left there" on two \

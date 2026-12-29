@@ -563,7 +563,8 @@ to stop the daemon when it starts: a lease file whose directory is not
 `/var/lib/kea`, and a log file whose directory is not `/var/log/kea`. Kea
 compares the text before the last slash of the name, so a subdirectory and
 a doubled slash are refused too; a name without a slash is fine. The lease
-file is not looked at when `persist` is false. Only the DHCP daemons are
+file is not looked at when `persist` is false, and with `"persist": true` written
+out `-T` refuses it already (measured with 3.0.4). Only the DHCP daemons are
 affected: `kea-dhcp-ddns` and `kea-ctrl-agent` refuse such a log file in
 their test.
 
@@ -1055,9 +1056,14 @@ a node of a pair with those versions.
 **Taking the application off a node** (`apk del`) leaves the partner with a
 last word that says so (tried for ten seconds), takes the shared file out of
 every `sync_group` of `/etc/config/ha-cluster` and deletes the pair's two
-files, and what the service keeps in `/var/run`. A group that was made for the file (`managed_by`, or just the name
-`kea` of `0.17.0`) goes with it, one of somebody else stays: left in a
-group, the file would come back from the partner, with the secrets in it.
+files, and what the service keeps in `/var/run`. A group that was made for the
+file (`managed_by`, or just the name `kea` of `0.17.0`) goes with it, one of
+somebody else stays: left in a group, the file would come back from the
+partner, with the secrets in it. The files are deleted when the `owsync` that
+had the shared one in its list has ended, which takes `procd` a moment after
+the reload of `ha-cluster` (at most ten seconds are waited). Until `0.17.4` they
+were deleted at once. A session in that moment passed the deletion on, the
+partner lost the last word before it had read it, and sent its own copy back.
 Kea and its files stay. A service that was only stopped says nothing: the
 partner notices with the next change, which does not arrive.
 

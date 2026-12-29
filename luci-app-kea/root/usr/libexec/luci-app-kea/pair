@@ -52,8 +52,15 @@ function prepare() {
 function leave() {
 	pairing.leave(node.env(ctx), pairing.load_memory(ctx));
 
-	if (node.delist(ctx) && node.cluster_runs(ctx))
+	let transport = node.transport_pid(ctx);
+
+	// owsync tells the partner of a file that is gone, too, and with it the last word would
+	// be gone there, maybe before anybody has read it. And while the file is in the list
+	// it comes back. So the one that has it in its list is to end first.
+	if (node.delist(ctx) && node.cluster_runs(ctx)) {
 		system(CLUSTER + ' reload </dev/null >/dev/null 2>&1');
+		node.transport_ended(ctx, transport);
+	}
 
 	// They hold the secrets of the configuration.
 	pairing.forget_running(ctx);

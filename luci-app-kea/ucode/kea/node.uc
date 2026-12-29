@@ -328,6 +328,26 @@ export function cluster_runs(ctx) {
 	return has_running(instances_of(ctx, 'ha-cluster'));
 };
 
+// The number of the process that passes the files between the nodes, or null
+export function transport_pid(ctx) {
+	let state = instances_of(ctx, 'ha-cluster').owsync;
+
+	return state?.running == true ? state.pid : null;
+};
+
+// Wait until that process has ended, some ten seconds at most: procd kills one that
+// takes five. Returns whether it has.
+export function transport_ended(ctx, pid) {
+	for (let i = 0; i < 100; i++) {
+		if (pid == null || index(fs.readfile(`${ctx.root}/proc/${pid}/cmdline`) ?? '', 'owsync') < 0)
+			return true;
+
+		sleep(100);
+	}
+
+	return false;
+};
+
 // When a process was started, in seconds since the start of the system. The
 // kernel counts that in hundredths; it is the 20th word after the name, which
 // is in brackets and may have blanks.
