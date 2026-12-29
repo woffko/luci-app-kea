@@ -500,6 +500,28 @@ main(async (page) => {
 		}
 
 		ok("before a reload or a restart stops another daemon the user is asked, too");
+
+		/* Somebody broke a file by hand, and no note tells of that one. */
+		state.replies = {
+			getWaiting: { waiting: [ { name: "dhcp_ddns", kind: "on" } ] }, getWaitingRaw: { waiting: [ { name: "dhcp_ddns", kind: "on" } ] },
+			getPairDetails: { problems: [] },
+			getConfigRaw: {
+				result: true, name: "dhcp4", path: "/etc/kea/kea-dhcp4.conf", content: "{ \"Dhcp4\": {", revision: "1",
+				valid: false, validation: "kea-dhcp4.conf:1.12: syntax error, unexpected end of file", warnings: []
+			}
+		};
+		state.blocked = [];
+		await openPage(page, "dhcp4", "Kea DHCPv4");
+		await page.locator("#view .alert-message", { hasText: "unexpected end of file" }).first().waitFor();
+		await footerButton(page, "Save & Apply").click();
+		await waitForModal(page);
+		assert.match(await page.locator(".modal").textContent(),
+			/kea-dhcp4 is running, and its configuration file does not pass the check of Kea.*unexpected end of file/s);
+		await screenshot(page, "warnings-refused");
+		await page.locator(".modal button", { hasText: /^Cancel$/ }).click();
+		await page.locator(".modal").waitFor({ state: "hidden" });
+		assert.deepEqual(state.blocked, []);
+		ok("and before it stops one whose file somebody broke by hand");
 		state.replies = {};
 		state.actions = {};
 		state.running = false;

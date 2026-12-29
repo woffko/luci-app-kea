@@ -1386,7 +1386,9 @@ function told_to_reader(file, content, check, apart) {
 	if (check.valid)
 		return '';
 
-	let found = place_of(text, [ file, ...keys(apart.texts ?? {}) ]);
+	// Of what it takes with a warning, such as one comma too many, Kea names the place as well.
+	let errors = filter(split(text, '\n'), line => !match(line, /^[0-9-]+ [0-9:.]+ +WARN /));
+	let found = place_of(join('\n', errors), [ file, ...keys(apart.texts ?? {}) ]);
 
 	if (!found)
 		return 'the file has an error ' + HIDDEN;

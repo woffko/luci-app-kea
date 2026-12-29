@@ -288,6 +288,31 @@ function withEffect(warnings, effect) {
 	});
 }
 
+/*
+ * Why a daemon may stop when it reads its file, to be asked before: paragraphs, or null
+ * when nothing speaks for it. "file" is what the backend said of the file: with "error"
+ * nobody knows. When its text is not valid, "validation" is what Kea says of it.
+ */
+function whyStops(label, file) {
+	var start = withEffect(file.warnings, "no-start");
+
+	if (file.valid === false)
+		return E("div", {}, [
+			E("p", {}, _("%s is running, and its configuration file does not pass the check of Kea. It is expected to stop when it reads it:").format(label)),
+			E("pre", { "style": "white-space: pre-wrap; max-height: 18rem; overflow: auto" }, [ String(file.validation || "") ])
+		]);
+
+	if (start.length)
+		return E("div", {}, [
+			E("p", {}, _("The file is saved. %s is running, and it is expected to stop when it reads this configuration:").format(label)),
+			warningList(start)
+		]);
+
+	return !file.error ? null :
+		E("p", {}, _("%s is running, and its configuration file could not be checked (%s). If Kea does not accept it, the daemon stops when it reads it.")
+			.format(label, file.error));
+}
+
 /* The states of high availability in which a server does not do its part. */
 var HA_TROUBLE = { "terminated": true, "partner-down": true, "communication-recovery": true };
 
@@ -883,10 +908,10 @@ return baseclass.extend({
 	 * Have Kea read its files: "action" is "reload", "restart", which starts every
 	 * daemon again, or "start", which is a reload for those that run. This is for all
 	 * daemons at once, so the user is asked first when one of them that runs is
-	 * expected to stop with what is in its file by now:
-	 * "warnings" has what the backend said of files just saved, by name. And
-	 * the user is asked on a node whose partner cannot answer the clients
-	 * meanwhile. Resolves to the reply of the backend, or to { later: true }
+	 * expected to stop with what is in its file by now, whoever changed that:
+	 * see checkFiles(). "warnings" has what the backend said of files just saved, by
+	 * name, and these are not checked once more. And the user is asked on a node whose
+	 * partner cannot answer the clients meanwhile. Resolves to the reply of the backend, or to { later: true }
 	 * when the user says no. "started" in it has the daemons that were switched
 	 * on since the last time, which are to run from now on. A reload that leaves a
 	 * daemon with a change alone is followed by a restart, and "left" has those that
@@ -931,31 +956,46 @@ return baseclass.extend({
 		};
 
 		return this.getWaiting().then(function(found) {
-			var stops = Object.assign({}, warnings);
-			var names;
+			var files = {};
 
 			/* Nobody could be asked about a daemon that would stop. */
 			if (found.error)
 				return found;
 
+			Object.keys(warnings || {}).forEach(function(name) {
+				files[name] = { warnings: warnings[name] };
+			});
+
 			found.items.forEach(function(item) {
 				if (item.kind === "file")
-					stops[item.name] = withEffect(item.warnings, "no-start");
+					files[item.name] = { warnings: item.warnings };
 				else if (item.kind === "on")
 					started.push(item.name);
 			});
 
-			names = Object.keys(stops).filter(function(name) {
-				return stops[name].length;
-			});
+			return self.checkFiles(Object.keys(warnings || {})).then(function(checked) {
+				Object.keys(checked).forEach(function(name) {
+					var noted = (files[name] || {}).warnings;
 
-			return !names.length ? null : ask(title, names.map(function(name) {
-				return E("div", {}, [
-					E("p", {}, _("The file is saved. %s is running, and it is expected to stop when it reads this configuration:")
-						.format(self.daemonName(name))),
-					warningList(stops[name])
-				]);
-			}).concat(E("p", {}, _("Without a reload it keeps running with its previous configuration until it is restarted."))), anyway);
+					/* What the note has counts when the check gave no answer. */
+					files[name] = Object.assign({}, checked[name],
+						(checked[name].warnings || []).length ? null : { warnings: noted });
+				});
+
+				return files;
+			}, untold);
+		}).then(function(files) {
+			var reasons;
+
+			/* No answer, see above */
+			if (files.error)
+				return files;
+
+			reasons = Object.keys(files).map(function(name) {
+				return whyStops(self.daemonName(name), files[name]);
+			}).filter(Boolean);
+
+			return !reasons.length ? null : ask(title, reasons.concat(E("p", {}, _("Without a reload it keeps running with its previous configuration until it is restarted."))), anyway);
 		}).then(function(end) {
 			return end || act(action, title, anyway).then(function(result) {
 				/* A press on Start is no wish to end a Kea that runs. */
@@ -992,6 +1032,32 @@ return baseclass.extend({
 	},
 
 	/*
+	 * What Kea says of the file of every daemon that runs and is to go on, by name, but
+	 * for those of "known": see whyStops(). One after the other, as each takes a run of
+	 * Kea, and the browser waits only so long for what it asks for at once.
+	 */
+	checkFiles: function(known) {
+		return callServices().then(function(services) {
+			var files = {};
+
+			return Object.keys(services).filter(function(name) {
+				return known.indexOf(name) < 0 && isRunning(services, name) &&
+					services[name].enabled !== false && services[name].enabled !== 0;
+			}).reduce(function(before, name) {
+				return before.then(function() {
+					return callGetConfigRaw(name);
+				}).then(function(file) {
+					files[name] = file || { error: _("no answer") };
+				}, function(err) {
+					files[name] = { error: (err && err.message) || String(err) };
+				});
+			}, Promise.resolve()).then(function() {
+				return files;
+			});
+		});
+	},
+
+	/*
 	 * What is saved and not in force: { items: [ { name, kind } ], full }, see
 	 * changes.uc. Who may change the files gets their texts with it, and "full"
 	 * says so. Without an answer there is an "error" to show, as in untold().
@@ -1017,7 +1083,6 @@ return baseclass.extend({
 	 */
 	applyWaiting: function(seen) {
 		var self = this;
-		var warnings = {};
 		var key = function(items) {
 			return JSON.stringify(items.map(function(item) {
 				return [ item.name, item.kind, item.revision || "" ];
@@ -1028,20 +1093,7 @@ return baseclass.extend({
 			this.getWaiting(),
 			this.askPair(),
 			callServices()
-		]).then(function(data) {
-			/* The note has no warnings of a file that only the service of a pair knows of. */
-			return Promise.all(notApplied(data[1]).filter(function(name) {
-				return isRunning(data[2], name) && !data[0].items.some(function(item) {
-					return item.name === name && item.kind === "file";
-				});
-			}).map(function(name) {
-				return callGetConfigRaw(name).then(function(file) {
-					warnings[name] = withEffect(file.warnings, "no-start");
-				});
-			})).then(function() {
-				return data;
-			});
-		}).catch(function(err) {
+		]).catch(function(err) {
 			return [ untold(err) ];
 		}).then(function(data) {
 			var named = function(kinds) {
@@ -1088,7 +1140,7 @@ return baseclass.extend({
 				});
 			}
 
-			return self.applyConfigs(names, warnings, switched ? named([ "on" ]) : null, true);
+			return self.applyConfigs(names, null, switched ? named([ "on" ]) : null, true);
 		});
 	},
 

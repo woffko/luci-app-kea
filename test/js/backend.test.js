@@ -28,12 +28,15 @@ function textOf(node) {
 	return typeof node === "object" && "children" in node ? textOf(node.children) : String(node);
 }
 
+const GOOD = { result: true, content: "{}", revision: "1", valid: true, validation: "", warnings: [] };
+
 function harness(handlers) {
 	const told = [];
 	const asked = [];
 	const events = [];
 	const reply = (method, args) => {
-		const handler = handlers[method];
+		/* Kea accepts every file, unless a test says otherwise. */
+		const handler = method === "getConfigRaw" && !(method in handlers) ? GOOD : handlers[method];
 
 		asked.push(method);
 
@@ -190,11 +193,19 @@ test("without an answer nobody says that the service is not running", async () =
 		assert.equal(page.count("setInitAction"), 0, failing);
 	}
 
-	/* The last one fails: Kea was told already. */
+	/* The second one, before the files are looked at: nobody could be asked about them. */
 	let calls = 0;
 
+	page = harness({ getServices: () => (calls++ ? TIMEOUT() : { dhcp4: ON }), getWaitingRaw: [ FILE ] });
+	assert.equal(await page.backend.applyConfigs([ "dhcp4" ], {}), false);
+	assert.match(page.last(), /gave no answer in time.*nothing was applied/);
+	assert.equal(page.count("setInitAction"), 0);
+
+	/* The last one fails: Kea was told already. */
+	calls = 0;
+
 	page = harness({
-		getServices: () => (calls++ ? TIMEOUT() : { dhcp4: ON }),
+		getServices: () => (calls++ > 1 ? TIMEOUT() : { dhcp4: ON }),
 		getWaitingRaw: [ FILE ], setInitAction: { result: true }
 	});
 	assert.equal(await page.backend.applyConfigs([ "dhcp4" ], {}), false);
@@ -1379,7 +1390,15 @@ test("Services names a daemon that ended at once, and does not say completed the
 	}
 
 	/* Without an answer nobody knows. */
-	const page = servicesPage({ getServices: TIMEOUT, getWaitingRaw: [], setInitAction: { result: true } }, { dhcp4: ON });
+	let told = false;
+	const page = servicesPage({
+		getServices: () => (told ? TIMEOUT() : { dhcp4: ON }), getWaitingRaw: [],
+		setInitAction: () => {
+			told = true;
+
+			return { result: true };
+		}
+	}, { dhcp4: ON });
 
 	await page.view.handleInitAction("restart");
 	assert.match(text(page), /^Kea: Kea was told to read its files\. Whether it runs since is not known/);
@@ -1617,8 +1636,8 @@ test("a reload that was done is not told as nothing when the restart after it wa
 		let calls = 0;
 		const sent = [];
 		const page = harness({
-			/* The second question is the one after the yes. */
-			getServices: () => (++calls === 2 && lost ? lost() : all),
+			/* The third question is the one after the yes. */
+			getServices: () => (++calls === 3 && lost ? lost() : all),
 			getWaitingRaw: [ FILE, { name: "dhcp6", kind: "file" } ],
 			setInitAction: (action, anyway) => {
 				sent.push(`${action} ${anyway}`);
@@ -1912,12 +1931,9 @@ test("a file that only the service of a pair knows of is asked about as well", a
 	for (const [ waiting, items, answer, asked, reloads, looks, expected ] of [
 		[ [], pair("dhcp4"), { result: true, warnings: STOPS.warnings }, true, 0, 1, /^kea-dhcp4: configuration saved, not applied/ ],
 		[ [], pair("dhcp4"), { result: true, warnings: listen }, false, 1, 1, /saved and applied/ ],
-		[ [], pair("dhcp4"), { result: false, error: "too large" }, false, 1, 1, /saved and applied/ ],
-		/* Nobody could be asked about it. */
-		[ [], pair("dhcp4"), TIMEOUT, false, 0, 1, /gave no answer in time.*nothing was applied/ ],
-		/* The switches are no file, one that does not run cannot stop, and the note tells of a file itself. */
-		[ [], pair("services", "dhcp6"), {}, false, 1, 0, /saved and applied/ ],
-		[ [ FILE ], pair("dhcp4"), {}, false, 1, 0, /saved and applied/ ]
+		/* One that does not run cannot stop. */
+		[ [], pair("services", "dhcp6"), {}, false, 1, 1, /saved and applied/ ],
+		[ [ FILE ], pair("dhcp4"), {}, false, 1, 1, /saved and applied/ ]
 	]) {
 		let question = null;
 		const page = harness({
@@ -1937,6 +1953,85 @@ test("a file that only the service of a pair knows of is asked about as well", a
 
 		if (asked)
 			assert.match(question, /kea-dhcp4 is running, and it is expected to stop.*mysql/);
+	}
+});
+
+test("before Kea reads its files the user is asked about every daemon that would stop", async () => {
+	const BROKEN = { result: true, content: "{", revision: "2", valid: false, validation: "syntax error at 1.2", warnings: [] };
+	const NOSTART = { ...GOOD, warnings: STOPS.warnings };
+	const SIX = { name: "dhcp6", kind: "file", revision: "1", warnings: [] };
+	const both = { dhcp4: ON, dhcp6: ON };
+	const refused = /kea-dhcp4 is running, and its configuration file does not pass the check of Kea.*syntax error at 1\.2/;
+	const stops = /kea-dhcp4 is running, and it is expected to stop.*mysql/;
+	const unknown = (why) => new RegExp("kea-dhcp4 is running, and its configuration file could not be checked \\(" + why);
+	const ways = {
+		waiting: (page) => page.backend.applyWaiting(),
+		write: (page) => page.backend.write("dhcp6", {}, true, "1"),
+		reserve: (page) => page.backend.reserveLease("dhcp6", "00:01", "fd00::1", ""),
+		reload: (page) => page.backend.reloadKea("reload"),
+		restart: (page) => page.backend.reloadKea("restart"),
+		start: (page) => page.backend.reloadKea("start")
+	};
+	const run = async (way, services, four, yes, waiting) => {
+		const questions = [];
+		const looks = [];
+		const page = harness({
+			getServices: services, getPairDetails: {}, getWaitingRaw: waiting || [ SIX ],
+			saveConfig: { result: true, warnings: [] }, reserveLease: { result: true, warnings: [] },
+			getConfigRaw: (name) => {
+				looks.push(name);
+
+				return name !== "dhcp4" ? GOOD : typeof four === "function" ? four() : four;
+			},
+			setInitAction: { result: true },
+			ask: (title, nodes) => {
+				questions.push(textOf(nodes));
+
+				return yes;
+			}
+		});
+
+		await ways[way](page);
+
+		return { questions, looks, reloads: page.count("setInitAction"), text: text(page) };
+	};
+
+	/* Somebody broke the file of dhcp4 by hand, and dhcp6 is what is to be applied. */
+	for (const way of Object.keys(ways)) {
+		for (const [ four, expected ] of [
+			[ BROKEN, refused ], [ NOSTART, stops ], [ TIMEOUT, unknown("XHR request timed out") ],
+			[ { result: false, error: "the file is too large to be shown" }, unknown("the file is too large to be shown") ],
+			[ { result: false, missing: true, error: "config file does not exist" }, unknown("config file does not exist") ]
+		]) {
+			const no = await run(way, both, four, false);
+			const yes = await run(way, both, four, true);
+
+			assert.equal(no.questions.length, 1, way);
+			assert.match(no.questions[0], expected, way);
+			assert.equal(no.reloads, 0, way + ": nothing is reloaded after a no");
+			assert.doesNotMatch(no.text, /saved and applied/, way);
+			assert.equal(yes.reloads, 1, way);
+			/* What was checked when it was saved a moment ago is not checked again, and the others are for all. */
+			assert.deepEqual(no.looks, [ "write", "reserve" ].includes(way) ? [ "dhcp4" ] : [ "dhcp4", "dhcp6" ], way);
+		}
+
+		assert.deepEqual((await run(way, both, GOOD, false)).questions, [], way);
+	}
+
+	/* It was saved on a page and broken by hand after that: the note has no warnings then. */
+	const own = await run("waiting", both, BROKEN, false, [ { ...SIX, name: "dhcp4" } ]);
+
+	assert.match(own.questions[0], refused);
+	assert.equal(own.reloads, 0);
+
+	/* The note knows it, and the check gives no answer. */
+	assert.match((await run("waiting", both, TIMEOUT, false, [ STOPS ])).questions[0], stops);
+
+	/* One that does not run cannot stop, and one that is switched off is to stop. */
+	for (const dhcp4 of [ IDLE, { enabled: false, running: true } ]) {
+		const found = await run("reload", { dhcp4, dhcp6: ON }, BROKEN, false);
+
+		assert.deepEqual([ found.questions, found.looks, found.reloads ], [ [], [ "dhcp6" ], 1 ]);
 	}
 });
 

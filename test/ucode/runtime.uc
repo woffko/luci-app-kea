@@ -550,6 +550,10 @@ if (sockets) {
 	config.mkdir_p(sctx.conf_dir, 0o755);
 
 	function serve(mode, at) {
+		// The server of the test before closes its socket, and removes it after that.
+		for (let i = 0; i < 100 && fs.stat(at ?? path); i++)
+			sockets.poll(100);
+
 		system(sprintf('%s %s %s %s >/dev/null 2>&1 &', config.shellquote(interpreter),
 			config.shellquote(server), config.shellquote(at ?? path), mode));
 

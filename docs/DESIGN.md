@@ -373,10 +373,10 @@ beside that, "Unsaved Changes: Kea", with the same three buttons:
 - It does so as well when the daemon of the file does not run, and then tells
   that this one has to be started. With nothing left that waits, such as
   switches set back to what Kea runs with, nothing is restarted. **Reserve IP**
-  applies its own file only, and nothing when its daemon does not run.
+  applies nothing when its daemon does not run. When it does, the reload is for all
+  daemons, as any other.
 - On a node of a pair that is also what only the service of the pair knows of, such
-  as a file changed by hand. The page reads the warnings of that file, and asks
-  before Kea is stopped by it.
+  as a file changed by hand.
 - A switch that was set by hand before, and is set so once more on a page, waits
   when the daemon is not as the switch says.
 - From the click on **Save** or **Save & Apply** until all is done the page takes
@@ -485,10 +485,17 @@ Before Kea is reloaded or started again after a yes, the page asks once more
 whether it runs. It may have been stopped while the question stood there, and a
 reload would start it.
 
-A reload is for all daemons, whichever page asks for it. When the saved file of
-one of them has a setting Kea does not start with, the user is asked before,
-also when the page is about another daemon. Afterwards the page looks at every
-daemon that ran before.
+A reload is for all daemons, whichever page asks for it. procd starts each one
+again whose file has changed, whoever changed it. So before every reload, start or
+restart from the pages, the file of each daemon that runs and is to go on is
+checked. The user is asked when Kea refuses one, when it has a setting Kea does
+not start with, and when it could not be checked: without an answer in time, or
+with a file that is too large to be sent. That is so on each page and for each
+daemon, and also when the file was changed by hand, of which there is no note. A
+file that was saved a moment before was checked then, and is not checked again. A
+daemon that runs already with such a file is asked about each time. The checks take
+as long as Kea does for them. Afterwards the page looks at every daemon that ran
+before.
 
 LuCI waits 20 seconds for an answer, and a router can take longer to check a
 large file. The page says so then, instead of nothing: the file may have been

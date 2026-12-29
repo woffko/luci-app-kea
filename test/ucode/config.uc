@@ -1174,7 +1174,10 @@ test('a reader gets what Kea says of a file only when that has no secret', () =>
 		// Kea may name the place of an entry of before behind that of the error.
 		[ `${inner}:3:1: duplicate secret entries in map (previous at ${ddns}:3:19)`, 'error in an included file at 3:1 [hidden]' ],
 		[ `${key_file}:3:1: duplicate secret entries in map (previous at ${ddns}:3:19)`, 'error in an included file at 3:1 [hidden]' ],
-		[ `${ddns}:3:19: duplicate secret entries in map (previous at ${inner}:3:1)`, 'error at 3:19 [hidden]' ] ])
+		[ `${ddns}:3:19: duplicate secret entries in map (previous at ${inner}:3:1)`, 'error at 3:19 [hidden]' ],
+		// A comma too many is no error, and comes before it.
+		[ `2026-12-29 14:13:29.022 WARN  [kea-dhcp4.dhcp4/1.2] DHCP4_CONFIG_SYNTAX_WARNING configuration syntax warning: ${ddns}:2.45: Extraneous comma.\n` +
+			`Syntax check failed with: ${ddns}:5.2-8: got unexpected keyword "Real99"`, 'error at 5.2-8 [hidden]' ] ])
 		equal(config.read_masked(config.context({ ...ctx, validator: () => ({ valid: false, output: row[0] }) }), 'dhcp_ddns').validation, row[1]);
 
 	// A file that somebody replaced while Kea looked at it
