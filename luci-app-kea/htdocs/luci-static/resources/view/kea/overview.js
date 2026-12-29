@@ -111,9 +111,6 @@ return view.extend({
 
 	renderLeases: function(leases, hints) {
 		var self = this;
-		var count = function(family) {
-			return leasetable.activeLeases(leases, family).length;
-		};
 		var tables = leasetable.render(leases, hints, {
 			limit: LEASES_SHOWN,
 			refresh: function() {
@@ -135,7 +132,7 @@ return view.extend({
 
 		this.leaseNode.replaceChildren(
 			E("div", { "class": "cbi-section-descr" }, [
-				_("In use: %d DHCPv4 and %d DHCPv6 leases.").format(count("dhcp4"), count("dhcp6")),
+				_("In use: %d DHCPv4 and %d DHCPv6 leases.").format(leasetable.countActive(leases, "dhcp4"), leasetable.countActive(leases, "dhcp6")),
 				" ",
 				E("a", { "href": L.url("admin/services/kea/leases") }, _("All leases"))
 			]),
@@ -152,6 +149,11 @@ return view.extend({
 		if (log.unavailable) {
 			this.logNode.replaceChildren(E("p", {},
 				_("Log messages are unavailable. Reading the system log requires permission to view raw Kea configuration.")));
+			return;
+		}
+
+		if (log.unanswered) {
+			this.logNode.replaceChildren(backend.noAnswer());
 			return;
 		}
 

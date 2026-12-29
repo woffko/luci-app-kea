@@ -46,7 +46,7 @@ test('paths and names', () => {
 test('read reports a missing file and an unknown name', () => {
 	equal(config.read(ctx, 'nope'), { result: false, error: 'invalid config name' });
 	equal(config.read(ctx, 'dhcp4'),
-		{ result: false, error: 'config file does not exist', path: file });
+		{ result: false, error: 'config file does not exist', missing: true, path: file });
 });
 
 test('the first save creates the file without a backup', () => {
@@ -1141,6 +1141,14 @@ test('a reader gets what Kea says of a file only when that has no secret', () =>
 		`{ "secret-file": "${key_file}" }`, `{ "a": <?include "${inner}"?> }`, `{ "a": <?include "${outer}"?> }`, '{ "a": Real99, "b": "secret" }' ])
 		equal([ content, told(content) ], [ content, 'error at 3.5 [hidden]' ]);
 
+	// A quote is missing, or a tab stands in a string: the URL goes on in the next line, or began before it.
+	for (let gap in [ '\n', '\r\n', '\n\n\t' ])
+		for (let url in [ `https://admin:Real99${gap}tail@192.0.2.1/`, `https://admin:${gap}Real99@192.0.2.1/`, `https://${gap}admin:Real99@192.0.2.1/` ]) {
+			equal([ url, told(`{ "u": "${url}" }`) ], [ url, 'error at 3.5 [hidden]' ]);
+			equal([ url, config.read_masked(echo, 'dhcp_ddns').withheld ], [ url, true ]);
+			equal(index(config.mask_secrets(`{ "a": 1 /* ${url} */ }`).content, 'Real99'), -1, url);
+		}
+
 	// Without one it is told, also when a file is not in order, or only a comment or a path has the word.
 	for (let content in [ '{ "a": 1 }', '{ "a": Real99 }', '{ "a": 1 } // the password is elsewhere', '{ "password-file": "/etc/kea/pw" }', '{ "password": null }',
 		'{ "u": "http://192.0.2.1:8000/", "m": "a@example.org" }' ])
@@ -1149,7 +1157,10 @@ test('a reader gets what Kea says of a file only when that has no secret', () =>
 	// The daemon for DNS writes a colon between the line and the column, and a hook no place at all.
 	fs.writefile(ddns, '{ "secret": "Real99" }');
 
-	for (let row in [ [ `bits left over Real99 (${ddns}:12:32)`, 'error at 12:32 [hidden]' ], [ 'bad url Real99', 'the file has an error [hidden]' ] ])
+	for (let row in [ [ `bits left over Real99 (${ddns}:12:32)`, 'error at 12:32 [hidden]' ], [ 'bad url Real99', 'the file has an error [hidden]' ],
+		// Inside of a string Kea tells how far it got, and an error may be in another file.
+		[ `x\n${ddns}:5.11-37 (near 23): Bad escape in "Real99\\q"`, 'error at 5.11-37 [hidden]' ],
+		[ `${inner}:12.24-31: syntax error, unexpected Real99`, 'error in an included file at 12.24-31 [hidden]' ] ])
 		equal(config.read_masked(config.context({ ...ctx, validator: () => ({ valid: false, output: row[0] }) }), 'dhcp_ddns').validation, row[1]);
 
 	// A file that somebody replaced while Kea looked at it
@@ -1162,6 +1173,44 @@ test('a reader gets what Kea says of a file only when that has no secret', () =>
 	} });
 
 	equal(config.read_masked(races, 'dhcp_ddns').validation, 'error at 3.5 [hidden]');
+
+	// The same for one that it includes, and only Kea has read the secret
+	let spoils = config.context({ ...ctx, validator: (name, file) => {
+		fs.writefile(inner, '{ "secret": "Real99" }');
+
+		return { valid: false, output: `${inner}:3.5: Real99` };
+	} });
+
+	fs.writefile(inner, '{ "a": 1 }');
+	fs.writefile(ddns, `{ "a": <?include "${inner}"?> }`);
+	equal(config.read_masked(spoils, 'dhcp_ddns').validation, 'error in an included file at 3.5 [hidden]');
+
+	// Or it had the secret before that, and is another one or gone then
+	for (let after in [ '{ "a": 1 }', null ]) {
+		let repairs = config.context({ ...ctx, validator: (name, file) => {
+			let output = `${inner}:3.5: ${fs.readfile(inner)}`;
+
+			if (name != 'dhcp_ddns')
+				return { valid: true, output: '' };
+
+			after != null ? fs.writefile(inner, after) : fs.unlink(inner);
+
+			return { valid: false, output };
+		} });
+
+		for (let method in [ () => config.read_masked(repairs, 'dhcp_ddns').validation, () => config.validate_all(repairs).dhcp_ddns.output ]) {
+			fs.writefile(inner, '{ "secret": "Real99" }');
+			fs.writefile(ddns, `{ "a": <?include "${inner}"?> }`);
+			equal(method(), 'error in an included file at 3.5 [hidden]');
+		}
+	}
+
+	// What the application says itself has nothing of the file in it.
+	let bare = config.context({ ...ctx, sbin_dir: root + '/none', validator: null });
+
+	fs.writefile(ddns, '{ "secret": "Real99" }');
+	equal([ config.read_masked(bare, 'dhcp_ddns').validation, config.read_masked(bare, 'dhcp_ddns').check ],
+		[ `binary is not installed: ${root}/none/kea-dhcp-ddns`, null ]);
 
 	// Of a file that Kea takes there is nothing to tell but that.
 	valid = true;
@@ -1857,6 +1906,66 @@ test('a large file without a secret is not gone through sign by sign', () => {
 	}
 
 	fs.unlink(ctx.conf_dir + '/many.json');
+});
+
+test('a warning shows a reader no password of a URL', () => {
+	let url = 'http://admin:Real99@192.0.2.1';
+	let before = fs.readfile(file);
+
+	fs.mkdir(root + '/sbin');
+	fs.writefile(file, sprintf('{ "Dhcp4": { "lease-database": { "type": "memfile", "name": "/tmp/%s/a.csv" }, "loggers": [ { "name": "%s", "output-options": [ { "output": "/tmp/%s/log" } ] } ] } }', url, url, url));
+
+	let bin = config.binary(ctx, 'dhcp4'), there = fs.access(bin);
+
+	if (!there) {
+		fs.writefile(bin, '');
+		fs.chmod(bin, 0o755);
+	}
+
+	for (let found in [ config.read_masked(ctx, 'dhcp4').warnings, config.validate_all(ctx).dhcp4.warnings ]) {
+		equal(map(found, item => item.code), [ 'lease-path', 'log-path' ]);
+		equal(index(sprintf('%J', found), 'Real99'), -1);
+		equal(found[0].value, `/tmp/http://admin:${M}@192.0.2.1/a.csv`);
+	}
+
+	// Who may change the file sees it as it is.
+	equal(config.read(ctx, 'dhcp4').warnings[1].logger, url);
+
+	if (!there)
+		fs.unlink(bin);
+
+	fs.writefile(file, before);
+});
+
+test('a file that masking makes too long for an answer is not shown', () => {
+	let before = fs.readfile(file);
+	let line = '#\n';
+
+	while (length(line) < 400 * 1024)
+		line += line;
+
+	for (let row in [ [ '{ "a": 1 }', true ], [ '{ "secret": "Real99" }', false ] ]) {
+		fs.writefile(file, line + row[0]);
+		equal([ config.read(ctx, 'dhcp4').result, config.read_masked(ctx, 'dhcp4').result ], [ true, row[1] ]);
+	}
+
+	equal(config.read_masked(ctx, 'dhcp4'), { result: false, error: 'the file is too large to be shown', path: file });
+	fs.writefile(file, before);
+});
+
+test('what Kea says is cut when it is very long', () => {
+	let own = config.context({ root: root + '/long', run_dir: root + '/long/run', sbin_dir: root + '/long/sbin' });
+
+	for (let dir in [ own.conf_dir, own.sbin_dir ])
+		config.mkdir_p(dir, 0o755);
+
+	fs.writefile(config.path(own, 'ctrl_agent'), '{ "a": 1 }');
+	fs.writefile(config.binary(own, 'ctrl_agent'), '#!/bin/sh\nhead -c 100000 /dev/zero | tr "\\0" x\n');
+	fs.chmod(config.binary(own, 'ctrl_agent'), 0o755);
+
+	let reply = config.read(own, 'ctrl_agent');
+
+	equal([ reply.valid, length(reply.validation), substr(reply.validation, -6) ], [ true, 32 * 1024 + 6, '\n[...]' ]);
 });
 
 test('a large included file that is a secret itself is looked at', () => {

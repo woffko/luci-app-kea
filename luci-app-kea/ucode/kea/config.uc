@@ -225,14 +225,19 @@ function run_check(bin, flag, file) {
 	return { valid: rc == 0, output: rtrim(output, '\n') };
 }
 
-// Check a config file with the Kea binary. Returns { valid, output }.
+// The most of what a Kea binary says that is passed on. With thousands of subnets it
+// says something of each, and the answer to a page has a limit, see MAX_SHOWN.
+const MAX_OUTPUT = 32 * 1024;
+
+// Check a config file with the Kea binary. Returns { valid, output }, and "own" when
+// the output is of the application and not of Kea.
 //
 // The DHCP daemons are asked with "-T", which also loads the hook libraries
 // and lets them check their parameters; "-t" does not look at hook
 // parameters at all. The other daemons only know "-t".
 export function validate_file(ctx, name, file) {
 	if (!CONFIGS[name])
-		return { valid: false, output: 'unknown config name' };
+		return { valid: false, output: 'unknown config name', own: true };
 
 	if (ctx.validator)
 		return ctx.validator(name, file);
@@ -240,10 +245,10 @@ export function validate_file(ctx, name, file) {
 	let bin = binary(ctx, name);
 
 	if (!fs.access(bin, 'x'))
-		return { valid: false, output: 'binary is not installed: ' + bin };
+		return { valid: false, output: 'binary is not installed: ' + bin, own: true };
 
 	if (!is_file(file))
-		return { valid: false, output: 'config file does not exist: ' + file };
+		return { valid: false, output: 'config file does not exist: ' + file, own: true };
 
 	ensure_run_dir(ctx);
 
@@ -254,7 +259,7 @@ export function validate_file(ctx, name, file) {
 		check = run_check(bin, '-t', file);
 
 	if (!check)
-		return { valid: false, output: 'failed to run ' + bin };
+		return { valid: false, output: 'failed to run ' + bin, own: true };
 
 	// A hook reports its own error and Kea then only says that a hook
 	// failed to load, so the reason is not the last line. Put it first.
@@ -262,6 +267,9 @@ export function validate_file(ctx, name, file) {
 
 	if (length(errors))
 		check.output = join('\n', errors) + '\n\n' + check.output;
+
+	if (length(check.output) > MAX_OUTPUT)
+		check.output = substr(check.output, 0, MAX_OUTPUT) + '\n[...]';
 
 	return check;
 };
@@ -567,6 +575,12 @@ function with_mask(value, place) {
 	return place ? substr(value, 0, place.at) + MASK + substr(value, place.at + place.size) : value;
 }
 
+// A value with the password of the URL masked that it may be, for a path or an address
+// that is told apart from its file
+export function without_password(value) {
+	return type(value) == 'string' ? with_mask(value, url_password(value)) : value;
+};
+
 // A text that is no string of JSON with the passwords of its URLs masked. Nobody can
 // tell where a URL ends in it but by a blank or a quote.
 function mask_urls(text) {
@@ -588,6 +602,17 @@ function unescaped(content) {
 	return replace(unescape(content), /\\\//g, '/');
 }
 
+// Whether there may be a URL with a password in a text: behind a "://" stands a colon,
+// and an "@" behind that, be it lines below. A string goes on over the end of its line
+// when its quote is missing.
+function may_have_url(plain) {
+	let at = index(plain, '://');
+	let behind = at < 0 ? '' : substr(plain, at + 3);
+	let colon = index(behind, ':');
+
+	return colon >= 0 && rindex(behind, '@') > colon;
+}
+
 // Whether there may be a secret in a text at all: something in it is called one,
 // wherever that stands. null when only its tokens tell, see taken_apart(): a URL may
 // have a password, by an "@" behind it, or the name of a secret stands in another file.
@@ -597,7 +622,7 @@ function tells_of_secrets(content) {
 	if (match(plain, /password|secret/i))
 		return true;
 
-	return index(plain, '<?') >= 0 || (index(plain, '@') >= 0 && match(plain, /:\/\/[^\n]*:[^\n]*@/)) ? null : false;
+	return index(plain, '<?') >= 0 || may_have_url(plain) ? null : false;
 }
 
 // A token as it is written. One of an included file has the text of that.
@@ -745,8 +770,9 @@ function outline(text) {
 // directive, each with the "text" it is of. A piece of a file may make a password of what
 // stands behind the directive, and nothing in the text itself tells. The directive
 // of a file that is not there stays. Kea refuses the whole then. A token of an outline()
-// has the name of the file as "outline", and there is none for those in "whole".
-function joined(list, whole, within) {
+// has the name of the file as "outline", and there is none for those in "whole". "texts"
+// gets the text of each file that was read, or null for one that is not there.
+function joined(list, whole, texts, within) {
 	if (!length(filter(list, token => token.file != null)))
 		return list;
 
@@ -755,14 +781,18 @@ function joined(list, whole, within) {
 	within ??= { depth: 0, files: 0, read: {} };
 
 	for (let token in list) {
-		let stat = token.file != null ? fs.stat(token.file) : null;
+		let there = token.file != null && fs.stat(token.file)?.type == 'file';
 
-		if (stat?.type != 'file') {
+		if (!there) {
 			push(out, token);
+
+			if (token.file != null)
+				texts[token.file] ??= null;
+
 			continue;
 		}
 
-		if (within.depth >= MAX_DEPTH || ++within.files > MAX_FILES || stat.size > MAX_INCLUDED) {
+		if (within.depth >= MAX_DEPTH || ++within.files > MAX_FILES || fs.stat(token.file).size > MAX_INCLUDED) {
 			push(out, { char: 60, start: 0, text: '<' });
 			continue;
 		}
@@ -770,7 +800,7 @@ function joined(list, whole, within) {
 		let inside = within.read[token.file];
 
 		if (!inside) {
-			let text = fs.readfile(token.file) ?? '';
+			let text = texts[token.file] ??= fs.readfile(token.file) ?? '';
 			let short = whole?.[token.file] ? null : outline(text);
 
 			text = short ?? text;
@@ -783,7 +813,7 @@ function joined(list, whole, within) {
 		}
 
 		within.depth++;
-		push(out, ...joined(inside, whole, within));
+		push(out, ...joined(inside, whole, texts, within));
 
 		within.depth--;
 	}
@@ -989,10 +1019,10 @@ function secret_files(content, list) {
 // where a secret does has to be looked at, whatever it says itself, and so has one with
 // a colon behind it.
 function with_secrets(content, tokens) {
-	let whole = {};
+	let whole = {}, texts = {};
 
 	while (true) {
-		let list = joined(tokens, whole);
+		let list = joined(tokens, whole, texts);
 		let secrets = secret_values(content, list);
 		let more = secret_file_values(content, list);
 
@@ -1005,7 +1035,7 @@ function with_secrets(content, tokens) {
 		more = filter(more, token => token.outline != null);
 
 		if (!length(more))
-			return { list, secrets };
+			return { list, secrets, texts };
 
 		for (let token in more)
 			whole[token.outline] = true;
@@ -1013,8 +1043,8 @@ function with_secrets(content, tokens) {
 }
 
 // A text and, when it tells of secrets, its tokens, those that Kea reads, the secret
-// values and URLs among them, and whether it is in order. A large file takes a second or
-// more.
+// values and URLs among them, and whether it is in order. "texts" has those of the files
+// it includes, by their paths. A large file takes a second or more.
 function taken_apart(text) {
 	let tells = tells_of_secrets(text);
 
@@ -1030,11 +1060,11 @@ function taken_apart(text) {
 	if (tells == null && ordered && !length(secrets) && !length(urls) && !length(secret_files(text, list))) {
 		let comments = map(filter(tokens, token => token.comment), token => unescaped(written(text, token)));
 
-		if (!length(filter(comments, comment => match(comment, /:\/\/[^\n]*:[^\n]*@/))))
-			return { text };
+		if (!length(filter(comments, may_have_url)))
+			return { text, texts: found.texts };
 	}
 
-	return { text, tokens, list, secrets, urls, ordered };
+	return { text, texts: found.texts, tokens, list, secrets, urls, ordered };
 }
 
 // The text of a configuration file as a user may see it who must not know its
@@ -1114,7 +1144,7 @@ function holds_mask(content) {
 		return false;
 
 	let tokens = jsonc.tokens(content);
-	let list = joined(read_tokens(content, tokens));
+	let list = joined(read_tokens(content, tokens), null, {});
 
 	for (let place in secret_values(content, list))
 		if (list[place.first].string && place.start != null && decoded(written(content, list[place.first])) == MASK)
@@ -1290,29 +1320,53 @@ export function mask_known(ctx, text, content) {
 	return type(text) == 'string' && text != '' ? without_secrets(text, known_secrets(ctx, content)) : text;
 };
 
+// The text of a file, or null for what is none
+function text_of(path) {
+	return is_file(path) ? fs.readfile(path) : null;
+}
+
 // What a user who may only read gets of a check of Kea. It quotes what it does not
 // take, as written, as read or in parts, and nobody can tell in which. So when the file
 // has a secret, or nobody can tell, only the place of the error is left. "content" is
-// the text that was checked, and "apart" what taken_apart() gave for it, if that was
-// asked before.
+// the text that was checked, and "apart" what taken_apart() gave for it: before the
+// check when it includes other files.
 function told_to_reader(file, content, check, apart) {
 	let text = check.output;
 
-	if (type(text) != 'string' || text == '')
+	if (check.own || type(text) != 'string' || text == '')
 		return text;
 
 	apart ??= taken_apart(content ?? '');
 
-	if (content != null && fs.readfile(file) == content && (!apart.tokens || (apart.ordered && !length(apart.secrets) &&
-	    !length(apart.urls) && !length(secret_files(content, apart.list)))))
+	// Kea may have read another text than the one that was looked at.
+	let same = content != null && text_of(file) == content &&
+		!length(filter(keys(apart.texts ?? {}), path => text_of(path) != apart.texts[path]));
+
+	if (same && (!apart.tokens || (apart.ordered && !length(apart.secrets) && !length(apart.urls) &&
+	    !length(secret_files(content, apart.list)))))
 		return text;
 
 	if (check.valid)
 		return '';
 
-	let place = match(text, /\.(conf|json):([0-9]+[.:][0-9]+(-[0-9.]+)?)[:)]/)?.[2];
+	let place = match(text, /\.(conf|json):([0-9]+[.:][0-9]+(-[0-9.]+)?)( \(near [0-9]+\))?[:)]/)?.[2];
 
-	return (place ? 'error at ' + place : 'the file has an error') + ' ' + HIDDEN;
+	if (!place)
+		return 'the file has an error ' + HIDDEN;
+
+	return `error ${index(text, `${file}:${place}`) < 0 ? 'in an included file ' : ''}at ${place} ${HIDDEN}`;
+}
+
+// The warnings() for a user who may only read: a path or an address may be a URL.
+function warnings_to_reader(found) {
+	return map(found, warning => {
+		let told = {};
+
+		for (let name, value in warning)
+			told[name] = without_password(value);
+
+		return told;
+	});
 }
 
 // ---- checking and reading the files -----------------------------------------
@@ -1326,6 +1380,8 @@ export function validate_all(ctx) {
 		let installed = !!fs.access(bin, 'x');
 		let exists = is_file(file);
 		let content = installed && exists ? fs.readfile(file) : null;
+		// Of a file alone it can be asked later, and only when Kea says something.
+		let apart = index(content ?? '', '<?') >= 0 ? taken_apart(content) : null;
 		let check = installed && exists ? validate_file(ctx, name, file) : null;
 
 		// A method for readers
@@ -1334,8 +1390,8 @@ export function validate_all(ctx) {
 			installed,
 			exists,
 			valid: check?.valid ?? false,
-			output: check ? told_to_reader(file, content, check) : 'binary or config file is missing',
-			warnings: check?.valid ? warnings(ctx, name, fs.readfile(file)) : []
+			output: check ? told_to_reader(file, content, check, apart) : 'binary or config file is missing',
+			warnings: check?.valid ? warnings_to_reader(warnings(ctx, name, content)) : []
 		};
 	}
 
@@ -1357,22 +1413,26 @@ export function list(ctx) {
 	});
 };
 
-// The most of a file that goes into an answer: ubus takes 1 MB, and a text gets longer
-// by its escapes.
+// The most of the texts of files that goes into an answer. ubus takes 1 MB, and what Kea
+// says of the file goes with it, see MAX_OUTPUT.
 export const MAX_SHOWN = 768 * 1024;
+const TOO_LARGE = 'the file is too large to be shown';
 
-export function read(ctx, name) {
+// The reply of read(). For a user who may only read, "reader" says so: then it has
+// "check" and "apart" as well, the latter from before Kea looked at the file.
+function read_file(ctx, name, reader) {
 	if (!CONFIGS[name])
 		return { result: false, error: 'invalid config name' };
 
 	let file = path(ctx, name);
 
+	// The one refusal that a page may take for an empty configuration
 	if (!is_file(file))
-		return { result: false, error: 'config file does not exist', path: file };
+		return { result: false, error: 'config file does not exist', missing: true, path: file };
 
 	// rpcd ends when an answer is larger than ubus takes, and with it every session.
 	if (fs.stat(file).size > MAX_SHOWN)
-		return { result: false, error: 'the file is too large to be shown', path: file };
+		return { result: false, error: TOO_LARGE, path: file };
 
 	// Taken before the text: at worst it is too old, and a save is refused
 	// that would have been good.
@@ -1382,9 +1442,9 @@ export function read(ctx, name) {
 	if (content == null || !base)
 		return { result: false, error: 'failed to read the config file', path: file };
 
+	let apart = reader ? taken_apart(content) : null;
 	let check = validate_file(ctx, name, file);
-
-	return {
+	let reply = {
 		result: true,
 		name,
 		path: file,
@@ -1394,19 +1454,31 @@ export function read(ctx, name) {
 		validation: check.output,
 		warnings: check.valid ? warnings(ctx, name, content) : []
 	};
+
+	return reader ? { ...reply, check, apart } : reply;
+}
+
+export function read(ctx, name) {
+	return read_file(ctx, name, false);
 };
 
 // What read() returns to a user who may read the Kea pages but not change
 // them: the same, with the secrets masked, also in the output of Kea's
 // check.
 export function read_masked(ctx, name) {
-	let reply = read(ctx, name);
+	let reply = read_file(ctx, name, true);
 
 	if (reply.result) {
-		let apart = taken_apart(reply.content);
-		let masked = mask_secrets(reply.content, apart);
+		let masked = mask_secrets(reply.content, reply.apart);
 
-		reply.validation = told_to_reader(reply.path, reply.content, { valid: reply.valid, output: reply.validation }, apart);
+		// What stands for a short comment is longer than that.
+		if (length(masked.content) > MAX_SHOWN)
+			return { result: false, error: TOO_LARGE, path: reply.path };
+
+		reply.validation = told_to_reader(reply.path, reply.content, reply.check, reply.apart);
+		reply.warnings = warnings_to_reader(reply.warnings);
+		delete reply.check;
+		delete reply.apart;
 
 		reply.content = masked.content;
 		reply.masked = masked.masked;

@@ -140,6 +140,23 @@ landed.
   backup. A node says now whether it had another text in force before (`anew`), and
   there are two notes when two changes go. Of 36 faults put into that code the
   tests notice all but two, which change nothing that anybody could see.
+- The next audit did not pass either: nine findings, four of them once more ways to
+  a secret in the messages of Kea or in a large file. They were fixed one by one,
+  and then six agents were to find what is left, and others to refute it. All of the
+  37 points held. Most were of one kind: a part of a secret that Kea quotes and the
+  code did not expect. That was the fourth round of the same, so the guessing went,
+  as it had with the comments: a reader sees what Kea says only of a file without
+  any secret, and the place of the error otherwise. The code for it is a third
+  shorter.
+- The same round showed that an answer of more than 1 MB ends `rpcd`, and with it
+  all sessions. Every answer has a limit now. The first draft of that limit broke
+  Revert for a large change: the text to go back to was taken from the shortened
+  list. The new test on the router noticed it.
+- The pages took a missing answer for "no" in more places than the audit before
+  had named, and a question that LuCI replaced by another dialog locked the page.
+- A second look at these corrections found 17 more points, and again some of them
+  came with the corrections: the forms took a file that is too large to be shown
+  for an empty one, and "given out last" was no longer true of a list that is cut.
 
 ## 2026-12-28: Release `v0.17.4`
 

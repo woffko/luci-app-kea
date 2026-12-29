@@ -370,6 +370,9 @@ beside that, "Unsaved Changes: Kea", with the same three buttons:
   otherwise.
 - **Save & Apply** applies what waits, whether there is something new to save
   or not, on each page that has the button.
+- It does so as well when the daemon of the file does not run, and then tells
+  that this one has to be started. With nothing left that waits, such as
+  switches set back to what Kea runs with, nothing is restarted.
 - From the click on **Save** or **Save & Apply** until all is done the page takes
   no input (`inert`). It shows the saved file then, and anything typed in
   between would be gone. Dialogs and the top of the page are not part of that.
@@ -462,6 +465,19 @@ beside that, "Unsaved Changes: Kea", with the same three buttons:
   The message after a save says that it has to be started, and so does
   **Save & Apply**.
 - A user who may only read sees that something waits, and not what.
+- Two texts that are too large for one answer, see
+  [the size of an answer](#the-size-of-an-answer), are not shown, and the dialog
+  says so. They can be applied and taken back like any others.
+- The dialog applies what it shows. When something else waits by the time of the
+  click, nothing is applied, and it opens again with that.
+
+LuCI has one dialog, and tells nobody when another one takes its place or
+something hides it. A question of the pages counts as answered with no then: the
+page would stay locked for ever, and a yes to a question that nobody sees is
+none. The dialog of the changes that wait does not open over such a question.
+Before Kea is reloaded or started again after a yes, the page asks once more
+whether it runs. It may have been stopped while the question stood there, and a
+reload would start it.
 
 A reload is for all daemons, whichever page asks for it. When the saved file of
 one of them has a setting Kea does not start with, the user is asked before,
@@ -475,7 +491,13 @@ does not say of a service that it is stopped, nor ask Kea to read its files,
 when it was not told what runs and what waits.
 
 The same goes for a file that did not arrive: the page says so, and shows no
-form. An empty one would replace the whole file at the next **Save**.
+form. An empty one would replace the whole file at the next **Save**. The other
+pages say "unknown", or that no answer came, and not "No", "Missing" or "no
+leases", and what is asked for again and again stays as it was.
+
+A daemon that does not start with its file ends a moment after procd has started
+it. So Services looks two seconds after a start, a reload or a restart, and
+names the daemons that are switched on and do not run.
 
 `uhttpd` takes at most 64 KB in one call (measured: 65,200 bytes pass, 65,600 do
 not), and closes the connection otherwise. A file of more than some 47 KB, or
@@ -1086,6 +1108,21 @@ Whether a URL changed is not looked at. A call that finds nothing to change
 takes a few hundredths of a second, and the enabled daemons, which also
 decide the ports, change without any file being written.
 
+### The size of an answer
+
+ubus takes 1 MB in one message. When an answer is larger, `rpcd` ends (tried),
+and with it every session of LuCI: everybody has to log in again. So the backend
+sends less than that:
+
+- a file of more than 768 KB is not shown, and the page says why, without an empty
+  form in its place;
+- what Kea says of a file is cut at 32 KB;
+- the texts of the changes that wait may have 768 KB together;
+- the leases of each protocol are cut at 2000, and both together at 960 KB, half
+  of it for each and what one leaves for the other. Those given out last stay, in
+  the order of their addresses, with only their subnets. `count` and `active` are
+  about all of them, and the pages say when there are more.
+
 ### Where the log goes
 
 The Global settings tab has one field for the output of the loggers. It
@@ -1193,13 +1230,13 @@ and `0.13.0` showed what that split did not cover; since `0.14.0`:
   as Kea goes. A reader sees nothing of a text when a secret begins in one file
   and ends in another one, when a file includes itself, or when there are more
   than 1000 files or one of more than 8 MB.
-- In a string everything from the user's colon to the `@` is the password of a
-  URL: quotes, blanks, line breaks and another `@`. With a slash in it, it is
-  one as well unless only digits stand in front of the slash, which make a
-  port. Of a text with a blank and an `@` behind the slash nobody can tell, and
-  it is masked. An address of IPv6 in brackets is the host when a port and a
-  slash follow, and otherwise as good a name of a user as any. Outside of a
-  string a URL ends at a blank or a quote.
+- In a string everything from the colon behind the first user to the last `@` is
+  the password of a URL: quotes, blanks, line breaks, slashes, another `@` and
+  another URL. It is none when only digits stand between the colon and a slash,
+  which make a port, nor behind an address of IPv6 in brackets with a port, a
+  slash or nothing after it. So a text with a URL and an address of mail behind
+  it loses more than it has to. Nobody can tell the two apart, and a rule that
+  tried ended at the wrong `@` twice.
 - An included file of more than 4 KB that names no secret, such as a list of
   reservations, is taken as one value, since its tokens alone take a second or
   more. That does not go for one that stands where a secret does, or the name
@@ -1218,19 +1255,23 @@ and `0.13.0` showed what that split did not cover; since `0.14.0`:
   JSON is no error: an include directive, several commas in a row, a number
   like `.5`. A file with lists more than 30 deep is withheld as well, since
   the JSON reader of ucode ends there.
-- The same goes for what Kea says when it refuses a file: it may quote a
-  secret of the file, or of another one that the file includes. The secrets of
-  all files directly in `/etc/kea` are known and replaced, and so is the part
-  of one that Kea quotes: of `ALGORITHM:NAME:KEY` in a TSIG key what stands
-  between the colons, and of the password in a URL what stands before a slash,
-  together with the words Kea puts in front of it. A part may be one letter or
-  a number: masked by itself it would go out of every line of the log. So one
-  of fewer than four signs is masked together with these words only, which are
-  taken from the source of Kea.
-  The same goes for the first word of a `secret-file`, which `kea-dhcp-ddns`
-  quotes when it is no key. When a file
-  includes one from elsewhere, or one of them is not in order, a reader gets
-  the place of the error only.
+- Kea quotes a secret in what it says of a file, whole or in part: the piece of a
+  TSIG key between two colons, what stands in front of a slash in a URL, the
+  first word of the file of a key, or the rest of a line with a quote missing.
+  Up to `0.17.4`, and in the drafts of `0.17.5`, the code knew the secrets and
+  took their parts out of the message. Each review found one more part. So
+  nothing is guessed any more: a reader gets the text of Kea only for a file
+  that is in order with all it includes and has no secret, no password in a URL
+  and no file with a key, or that never mentions a password or a secret at all.
+  Of any other file there is the place of the error (`error at 27.5 [hidden]`),
+  with "in an included file" when it is not in the file itself, and nothing for
+  one that Kea takes. The file and those it includes also have to be the same
+  after the check as they were before it. What the application says itself, such
+  as that Kea is not installed, is told as it is.
+- The log is for users who may read the raw files as well. Its secrets are masked
+  so that they do not get into a picture of the page, and not to keep them from
+  anybody. What has fewer than four signs stays, or it would go out of every
+  line.
 - A search with a regular expression ends at a NUL byte, and Kea takes
   `\u0000` in a string. So another control character takes its place in these
   searches. It was a blank at first, and a blank ends a URL.
@@ -1270,11 +1311,13 @@ and `0.13.0` showed what that split did not cover; since `0.14.0`:
   with an include, which is not JSON, the run_script hook is looked for
   with escapes decoded, and the path of a library is trimmed as Kea trims
   it.
-- Kea's check and its log quote a string they cannot read as it is
-  written, a password too ("Bad escape in ..."). What `getConfig`,
-  `validate` and `getLog` return has every secret of the files in
-  `/etc/kea` that can be included replaced by the mask.
-  `validate`, a read-level method, checks only the files on disk.
+- `validate`, a read-level method, checks only the files on disk.
+- What is left open: a user who may change the files can learn whether a file
+  exists anywhere on the router, but not what is in it. Kea opens the paths of
+  several settings as root when it checks a text, such as `password-file` or
+  the certificates of a control socket, and says of one that is not there
+  something else than of one that is no good. Such a user runs Kea with a
+  configuration of their own anyway, and names its files.
 - A writer may change the Kea files and run Kea; it may not stop the DNS
   of the router. dnsmasq and odhcpd are therefore no longer stopped or
   disabled from here. Their DHCP is switched off per interface in

@@ -7147,6 +7147,21 @@ test('a file that has the time and the size of before is another one all the sam
 			now -= 8;
 			look(one, 5);
 			equal(one.memory.files.dhcp4.at, seen, what);
+
+			// A look at a file that cannot be read tells nothing, and the next one tries again.
+			write(one, kea_file(one, 3700), at);
+			now += 60;
+			at = now;
+			one.env.changed = () => at;
+			fs.chmod(one.file, 0);
+			look(one, 5);
+			fs.chmod(one.file, 0o644);
+			now += 10;
+			look(one, 1);
+			equal(one.memory.files.dhcp4.at > now - 100, true, what);
+			seen = one.memory.files.dhcp4.at;
+			look(one, 1);
+			equal(one.memory.files.dhcp4.at > seen, true, what);
 		}
 });
 

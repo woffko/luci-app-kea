@@ -153,27 +153,60 @@ test('leases that are too many for one answer are left out, and it says so', () 
 
 	let some = runtime.leases(own).dhcp4;
 
-	equal([ some.count, length(some.items) < 2500, some.truncated ], [ 2500, true, true ]);
+	// One protocol alone has 2000. Those given out last stay, in the order of the addresses.
+	equal([ some.count, some.active, length(some.items), some.truncated ], [ 2500, 2500, 2000, true ]);
+	fs.writefile(own.lease_dir + '/kea-leases4.csv', file4(map(lines, (line, i) => i == 1007 ? replace(line, '1794541576', '1794541590') : i % 5 ? line : replace(line, '1794541576', '1794541570'))));
+	some = runtime.leases(own).dhcp4;
+	equal([ length(some.items), slice(map(some.items, item => item.address), 0, 6), length(filter(some.items, item => item.expires == 1794541570)) ],
+		[ 2000, [ '10.0.1.1', '10.0.2.1', '10.0.3.1', '10.0.4.1', '10.0.6.1', '10.0.7.1' ], 0 ]);
+	ok(index(map(some.items, item => item.address), '10.4.7.1') > 500);
 	fs.writefile(own.lease_dir + '/kea-leases4.csv', file4(map(lines, line => replace(replace(line, 'short', long), 'name', long))));
 
 	let few = runtime.leases(own);
 
 	equal([ few.dhcp4.count, few.dhcp4.truncated ], [ 2500, true ]);
-	// Both protocols have to go into the 1 MB of ubus.
-	ok(length(sprintf('%J', few.dhcp4)) < 480 * 1024 && length(few.dhcp4.items) > 500, `${length(few.dhcp4.items)}`);
+	ok(length(few.dhcp4.items) > 1500, `${length(few.dhcp4.items)}`);
+
+	// Both protocols have to go into the 1 MB of ubus. The one that needs less leaves the
+	// rest to the other.
+	let six = n => file6(map(slice(lines, 0, n), (line, i) => sprintf('2001:db8::%x,%s,600,1794541576,7,600,0,1,128,0,0,%s,,0,,1,,0', i + 1, DUID, long)));
+
+	for (let row in [ [ 2500, 700, 1200 ], [ 100, 1900, 2001 ] ]) {
+		fs.writefile(own.lease_dir + '/kea-leases6.csv', six(row[0]));
+
+		let both = runtime.leases(own), sent = length(both.dhcp4.items);
+
+		ok(length(sprintf('%J', both)) < 960 * 1024 && sent > row[1] && sent < row[2], `${row[0]}: ${sent}, ${length(both.dhcp6.items)}`);
+		equal([ both.dhcp6.count, both.dhcp6.truncated, both.dhcp6.active ], [ row[0], row[0] > 100, row[0] ]);
+	}
+
+	fs.writefile(own.lease_dir + '/kea-leases6.csv', six(2500));
+	fs.writefile(own.lease_dir + '/kea-leases4.csv', file4(slice(lines, 0, 20)));
+
+	let other = runtime.leases(own);
+
+	ok(length(other.dhcp4.items) == 20 && length(other.dhcp6.items) > 1500, `${length(other.dhcp6.items)}`);
+	fs.unlink(own.lease_dir + '/kea-leases6.csv');
+
+	// Of thousands of subnets only those of the leases that are shown
+	config.mkdir_p(own.conf_dir, 0o755);
+	fs.writefile(config.path(own, 'dhcp4'), sprintf('{ "Dhcp4": { "subnet4": %J } }', map(lines, (line, i) => ({ id: 1 + i, subnet: `10.0.${i}.0/24` }))));
+	fs.writefile(own.lease_dir + '/kea-leases4.csv', file4(slice(lines, 0, 20)));
+	equal(runtime.leases(own).dhcp4.subnets, { '99': { subnet: '10.0.98.0/24', interface: '' } });
+	fs.unlink(config.path(own, 'dhcp4'));
 	fs.writefile(own.lease_dir + '/kea-leases4.csv', file4(slice(lines, 0, 20)));
 	equal([ length(runtime.leases(own).dhcp4.items), runtime.leases(own).dhcp4.truncated ], [ 20, false ]);
 
 	// Declined addresses are the shortest entries.
 	fs.writefile(own.lease_dir + '/kea-leases4.csv', file4(map(lines, (line, i) => sprintf('10.%d.%d.1,,,600,1794541576,9,0,0,,1,,0', i / 250, i % 250))));
-	equal([ length(runtime.leases(own).dhcp4.items), runtime.leases(own).dhcp4.truncated ], [ 2000, true ]);
+	equal([ length(runtime.leases(own).dhcp4.items), runtime.leases(own).dhcp4.truncated, runtime.leases(own).dhcp4.active ], [ 2000, true, 0 ]);
 });
 
 test('without lease files there is nothing to show, and no error', () => {
 	let reply = runtime.leases(ctx);
 
 	equal(reply.time, NOW);
-	equal(reply.dhcp4, { file: root + '/var/lib/kea/kea-leases4.csv', exists: false, count: 0, truncated: false, items: [], subnets: {} });
+	equal(reply.dhcp4, { file: root + '/var/lib/kea/kea-leases4.csv', exists: false, count: 0, active: 0, truncated: false, items: [], subnets: {} });
 	equal(reply.dhcp6.file, root + '/var/lib/kea/kea-leases6.csv');
 });
 
@@ -234,6 +267,12 @@ test('the lease database settings of the configuration are followed', () => {
 
 	fs.writefile(config.path(ctx, 'dhcp4'), '{ "Dhcp4": { "lease-database": { "type": "mysql" } } }');
 	equal(runtime.leases(ctx).dhcp4.note, 'no-memfile');
+
+	// The name of another database is no file, and that of a file may look like a URL.
+	fs.writefile(config.path(ctx, 'dhcp4'), '{ "Dhcp4": { "lease-database": { "type": "postgresql", "name": "postgresql://kea:Real99@192.0.2.1/kea" } } }');
+	equal(runtime.leases(ctx).dhcp4.file, null);
+	fs.writefile(config.path(ctx, 'dhcp4'), '{ "Dhcp4": { "lease-database": { "name": "/tmp/ftp://kea:Real99@h/a.csv" } } }');
+	equal(runtime.leases(ctx).dhcp4.file, root + '/tmp/ftp://kea:********@h/a.csv');
 
 	// A file that cannot be parsed falls back to the default name.
 	fs.writefile(config.path(ctx, 'dhcp4'), '{ broken');

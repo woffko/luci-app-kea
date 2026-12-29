@@ -94,11 +94,14 @@ function createView(familyName) {
 		setConfig: function(response) {
 			var parsed = model.parseConfig(response.content || "{}");
 
-			/* Nobody knows what is in the file. */
-			this.unanswered = response.unanswered === true;
+			/*
+			 * No answer came, or the router does not send the file, such as one that is
+			 * too large. The form of an empty file is for one that does not exist.
+			 */
+			this.notSent = response.result === false && !response.missing;
 			this.revision = response.revision;
 			/* A file with a secret and an error is not shown to who may only read. */
-			this.parseError = this.unanswered ? response.error :
+			this.parseError = this.notSent ? response.error || _("Failed to load Kea config.") :
 				response.withheld ? response.validation || _("hidden") : parsed.error;
 			this.config = parsed.config;
 			this.hasComments = parsed.hasComments;
@@ -137,7 +140,7 @@ function createView(familyName) {
 			var nodes = [];
 			var samples;
 
-			if (this.unanswered) {
+			if (this.notSent) {
 				this.noticesNode.replaceChildren(notice("warning", E("p", {}, [ this.parseError ])));
 				return;
 			}

@@ -527,8 +527,9 @@ export function to_public(entry) {
 	return result;
 };
 
-// Read and parse one Kea configuration file for the import.
-function load(ctx, name) {
+// Read and parse one Kea configuration file for the import. Whether it has comments takes
+// most of the time of it, and is only told when "comments" asks for it.
+function load(ctx, name, comments) {
 	let file = config.path(ctx, name);
 	let state = { path: file, exists: config.is_file(file), parsed: false, has_comments: false, error: null };
 
@@ -544,14 +545,14 @@ function load(ctx, name) {
 	}
 
 	state.parsed = true;
-	state.has_comments = has_comments(content);
+	state.has_comments = comments ? has_comments(content) : false;
 	state.config = parsed.config;
 
 	return state;
 }
 
-function environment(ctx, interfaces) {
-	let files = { dhcp4: load(ctx, 'dhcp4'), dhcp6: load(ctx, 'dhcp6') };
+function environment(ctx, interfaces, comments) {
+	let files = { dhcp4: load(ctx, 'dhcp4', comments), dhcp6: load(ctx, 'dhcp6', comments) };
 
 	return {
 		files,
@@ -578,7 +579,7 @@ function file_states(files) {
 
 // What the import would do, without writing anything.
 export function preview(ctx, hosts, interfaces) {
-	let env = environment(ctx, interfaces);
+	let env = environment(ctx, interfaces, true);
 
 	return {
 		mode: 'dry-run',

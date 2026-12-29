@@ -316,6 +316,8 @@ return view.extend({
 			});
 
 			return Promise.all([ changes.refresh(), self.refresh() ]).then(function(data) {
+				self.waiting = data[0];
+
 				if (!silent)
 					ui.addNotification(null, E("p", {}, [ self.toldOfSwitches(data[0]) ]), "info");
 
@@ -375,7 +377,28 @@ return view.extend({
 				return;
 			}
 
-			return self.handleInitAction("restart", true);
+			return self.nothingWaits().then(function(nothing) {
+				if (!nothing)
+					return self.handleInitAction("restart", true);
+
+				ui.addNotification(null, E("p", {}, [ self.toldOfSwitches([]) ]), "info");
+			});
+		});
+	},
+
+	/*
+	 * Whether the switches were set back to what Kea runs with, and nothing else
+	 * waits: a restart would be for nothing. Without an answer nobody knows.
+	 */
+	nothingWaits: function() {
+		if (!this.waiting || this.waiting.length || backend.idleServices(this.services))
+			return Promise.resolve(false);
+
+		/* On a node of a pair the service may know of a change nobody made on a page. */
+		return backend.askPair().then(function(state) {
+			return !backend.notApplied(state).length;
+		}, function() {
+			return false;
 		});
 	},
 

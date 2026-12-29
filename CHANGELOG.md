@@ -62,6 +62,11 @@ versions are alpha.
   nothing at all, and when it did not tell in time what runs, the page said that
   the service was stopped. It says now that no answer came, and that the router
   may have done it all the same.
+- A user who may only read could see a part of a password or a key in what Kea says
+  of a file with an error, such as the piece behind a colon. Such a user gets only
+  the place of the error now when the file has a password or a secret. A password
+  in a URL was also shown when a line broke inside of it, and in the name of a
+  lease database.
 - A user who may only read could see a former password in a comment when a
   colon followed it, as in `// was "...": changed in May`. Such a user sees no
   comment at all now in a file that has a password or a secret, and nothing of
@@ -87,6 +92,25 @@ versions are alpha.
 - The page said that an address was not reserved, or that a file could not be
   saved, when it only got no answer in time, and told a user without the
   permission for something that the router gave no answer.
+- Without an answer in time the Overview page said "No" to everything, Services
+  "Missing" and "Stopped", Leases that there are none, and the forms that packages
+  are not installed. They say now that no answer came.
+- A configuration file of more than about 1 MB, or thousands of leases, ended
+  `rpcd`, and with it every login to LuCI. Such a file is not shown now, and the
+  page says why. The list of leases is cut to those given out last, and the page
+  says so.
+- The log on the Overview page was unreadable or empty when a password was very
+  short or a common word, such as `kea`.
+- A Kea that somebody stopped while the page asked a question was started again
+  by the answer yes.
+- Services said "completed" after a start, a reload or a restart although a daemon
+  had ended right after it because of its configuration. It names that daemon now.
+- Switches on the Services page that were set back to what Kea runs with restarted
+  it all the same.
+- The raw editor said "Loading..." for ever when its first file could not be read.
+  It starts with the first file that exists now, and tells the reason.
+- The Overview page said that the user may not read the log when the router gave no
+  answer.
 - A file with a row of eight stars in a comment could not be saved when the
   word "password" stood in quotes above it.
 - A node of a pair could refuse to go back to its own former file for the same

@@ -569,7 +569,13 @@ function is_still(env, name, last) {
 		return last.same;
 	}
 
-	last.same = config.revision(file) == last.sig;
+	let sig = config.revision(file);
+
+	// It could not be read, as when the memory is used up. The next look tells.
+	if (!sig)
+		return false;
+
+	last.same = sig == last.sig;
 	last.changed = changed;
 	last.looked = now;
 

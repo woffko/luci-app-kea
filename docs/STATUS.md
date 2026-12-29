@@ -1017,7 +1017,9 @@ Kea, on OpenWrt.
   50,000, then all of it, until enough Kea lines are found. Only in the
   last case is a log of tens of megabytes read whole, which takes seconds;
   the page is shown before the log arrives.
-- At most 2000 leases per protocol are sent to the browser, and a lease
+- At most 2000 leases per protocol are sent to the browser, those given out
+  last, and fewer when both protocols have so many or their names are very
+  long. The number of leases in use counts all of them. A lease
   file above 8 MB is not read.
 
 ### Kea at boot and at run time

@@ -75,11 +75,15 @@ return view.extend({
 				return;
 
 			if (!config || !config.result) {
-				backend.notifyFailure(config, _("Failed to load Kea config."));
+				/* There is no file of before to go on showing: the reason stands in its place. */
+				if (!self.currentName) {
+					self.editorNode.replaceChildren(E("div", { "class": "alert-message warning kea-not-shown" },
+						[ (config && config.error) || _("Failed to load Kea config.") ]));
+					return;
+				}
 
-				/* What is shown is the file of before still. */
-				if (self.currentName)
-					self.selector.value = self.currentName;
+				backend.notifyFailure(config, _("Failed to load Kea config."));
+				self.selector.value = self.currentName;
 
 				return;
 			}
@@ -243,6 +247,10 @@ return view.extend({
 	render: function(configs) {
 		var self = this;
 		var items = (configs || {}).items || [];
+		/* Not every daemon needs to be installed. */
+		var first = items.filter(function(item) {
+			return item.exists;
+		})[0] || items[0];
 		var selector = this.selector = E("select", {
 			"class": "cbi-input-select",
 			"change": function(ev) {
@@ -256,8 +264,10 @@ return view.extend({
 			E("div", { "class": "spinning" }, _("Loading...")) :
 			configs ? E("div", { "class": "cbi-section" }, _("No Kea config files were found.")) : backend.noAnswer());
 
-		if (items.length)
-			this.loadConfig(items[0].name);
+		if (first) {
+			selector.value = first.name;
+			this.loadConfig(first.name);
+		}
 
 		this.pairNode = E("div", {});
 		pairbox.mount(this.pairNode);

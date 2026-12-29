@@ -31,11 +31,15 @@ const LEASE_TYPES = { '0': 'address', '1': 'temporary', '2': 'prefix' };
 // A lease file larger than this is not read: it would block rpcd.
 const MAX_FILE_SIZE = 8 * 1024 * 1024;
 
-// At most this many leases are returned per protocol, and at most so many bytes of them:
+// At most this many leases are returned per protocol, and at most so many bytes of both:
 // rpcd ends when an answer is larger than the 1 MB that ubus takes, and with it every
 // session.
 const MAX_LEASES = 2000;
-const MAX_LEASE_BYTES = 400 * 1024;
+const MAX_LEASE_BYTES = 960 * 1024;
+
+// What a lease and its subnet take in an answer beyond their text: ubus writes the length
+// of each name and value, and mark_reserved() adds one
+const LEASE_EXTRA = 96;
 
 // A line of the system log written by one of the Kea daemons.
 const LOG_LINE = /kea-(dhcp4|dhcp6|dhcp-ddns|ctrl-agent|lfc)/;
@@ -508,9 +512,12 @@ function family_leases(ctx, family) {
 	let file = index(name, '/') == 0 ? ctx.root + name : ctx.lease_dir + '/' + name;
 	// "note" is set when there is nothing to read: "no-memfile",
 	// "no-persist" or "too-large".
-	let reply = { file, exists: false, count: 0, truncated: false, items: [], subnets: subnet_index(family, root) };
+	let reply = { file: config.without_password(file), exists: false, count: 0, active: 0, truncated: false, items: [],
+		subnets: subnet_index(family, root) };
 
+	// What another database has for a name is no file, and may be an address with a password.
 	if (dbtype != 'memfile') {
+		reply.file = null;
 		reply.note = 'no-memfile';
 		return reply;
 	}
@@ -534,31 +541,56 @@ function family_leases(ctx, family) {
 		push(texts, fs.readfile(path) ?? '');
 	}
 
-	let leases = collect(family, texts, now(ctx));
-
-	let bytes = length(sprintf('%J', reply.subnets));
-
-	reply.count = length(leases);
-
-	for (let lease in leases) {
-		// And what mark_reserved() adds
-		bytes += length(sprintf('%J', lease)) + 24;
-
-		if (length(reply.items) >= MAX_LEASES || bytes > MAX_LEASE_BYTES)
-			break;
-
-		push(reply.items, lease);
-	}
-
-	reply.truncated = reply.count > length(reply.items);
+	reply.items = collect(family, texts, now(ctx));
+	reply.count = length(reply.items);
+	reply.active = length(filter(reply.items, lease => lease.state == 'active'));
 
 	return reply;
 }
 
+// Take only the leases into a reply that have room in "limit" bytes, the ones given out
+// last first, and only their subnets. They stay in the order of their addresses.
+// Returns how many bytes they take.
+function cut(reply, limit) {
+	let given = lease => lease.expires - lease.valid_lifetime;
+	let order = sort(map(reply.items, (lease, at) => at), (a, b) => given(reply.items[b]) - given(reply.items[a]) || a - b);
+	let subnets = {}, chosen = [], bytes = 0;
+
+	for (let at in slice(order, 0, MAX_LEASES)) {
+		let lease = reply.items[at];
+		let id = `${lease.subnet_id}`;
+		let subnet = subnets[id] ? null : reply.subnets[id];
+		let size = length(sprintf('%J', [ lease, subnet ])) + LEASE_EXTRA;
+
+		if (bytes + size > limit)
+			break;
+
+		bytes += size;
+		push(chosen, at);
+
+		if (subnet)
+			subnets[id] = subnet;
+	}
+
+	return { bytes, subnets, items: map(sort(chosen, (a, b) => a - b), at => reply.items[at]) };
+}
+
+// The leases of both protocols. When they are too many for an answer, those that were
+// given out last stay, and "truncated" says so. "count" and "active" are about all.
 export function leases(ctx) {
-	return {
-		time: now(ctx),
-		dhcp4: family_leases(ctx, 'dhcp4'),
-		dhcp6: family_leases(ctx, 'dhcp6')
-	};
+	let reply = { time: now(ctx), dhcp4: family_leases(ctx, 'dhcp4'), dhcp6: family_leases(ctx, 'dhcp6') };
+
+	// Half of it for each protocol, and what one leaves is for the other.
+	let six = cut(reply.dhcp6, MAX_LEASE_BYTES / 2);
+	let four = cut(reply.dhcp4, MAX_LEASE_BYTES - six.bytes);
+
+	six = cut(reply.dhcp6, MAX_LEASE_BYTES - four.bytes);
+
+	for (let family, part in { dhcp4: four, dhcp6: six }) {
+		reply[family].items = part.items;
+		reply[family].subnets = part.subnets;
+		reply[family].truncated = length(part.items) < reply[family].count;
+	}
+
+	return reply;
 };
