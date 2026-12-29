@@ -193,20 +193,27 @@ test("without an answer nobody says that the service is not running", async () =
 		assert.equal(page.count("setInitAction"), 0, failing);
 	}
 
-	/* The second one, before the files are looked at: nobody could be asked about them. */
+	/* The next ones, before the files are looked at and after it: nobody could be asked about them. */
 	let calls = 0;
 
-	page = harness({ getServices: () => (calls++ ? TIMEOUT() : { dhcp4: ON }), getWaitingRaw: [ FILE ] });
-	assert.equal(await page.backend.applyConfigs([ "dhcp4" ], {}), false);
-	assert.match(page.last(), /gave no answer in time.*nothing was applied/);
-	assert.equal(page.count("setInitAction"), 0);
+	for (const good of [ 1, 2 ]) {
+		calls = 0;
+		page = harness({ getServices: () => (calls++ < good ? { dhcp4: ON } : TIMEOUT()), getWaitingRaw: [ FILE ] });
+		assert.equal(await page.backend.applyConfigs([ "dhcp4" ], {}), false);
+		assert.match(page.last(), /gave no answer in time.*nothing was applied/);
+		assert.equal(page.count("setInitAction"), 0);
+	}
 
 	/* The last one fails: Kea was told already. */
-	calls = 0;
+	let told = false;
 
 	page = harness({
-		getServices: () => (calls++ > 1 ? TIMEOUT() : { dhcp4: ON }),
-		getWaitingRaw: [ FILE ], setInitAction: { result: true }
+		getServices: () => (told ? TIMEOUT() : { dhcp4: ON }), getWaitingRaw: [ FILE ],
+		setInitAction: () => {
+			told = true;
+
+			return { result: true };
+		}
 	});
 	assert.equal(await page.backend.applyConfigs([ "dhcp4" ], {}), false);
 	assert.match(page.last(), /Kea was told to read its files.*not known/);
@@ -1636,8 +1643,8 @@ test("a reload that was done is not told as nothing when the restart after it wa
 		let calls = 0;
 		const sent = [];
 		const page = harness({
-			/* The third question is the one after the yes. */
-			getServices: () => (++calls === 3 && lost ? lost() : all),
+			/* The fourth question is the one after the yes. */
+			getServices: () => (++calls === 4 && lost ? lost() : all),
 			getWaitingRaw: [ FILE, { name: "dhcp6", kind: "file" } ],
 			setInitAction: (action, anyway) => {
 				sent.push(`${action} ${anyway}`);
@@ -2033,6 +2040,38 @@ test("before Kea reads its files the user is asked about every daemon that would
 
 		assert.deepEqual([ found.questions, found.looks, found.reloads ], [ [], [ "dhcp6" ], 1 ]);
 	}
+});
+
+test("a Kea that is stopped while its files are checked is not started again", async () => {
+	const ran = { dhcp4: ON, dhcp6: ON }, gone = { dhcp4: IDLE, dhcp6: IDLE };
+
+	for (const [ action, press, expected ] of [
+		[ "start", null, /^The service is not running; start it from the Services page\.$/ ],
+		[ "restart", null, /^The service is not running; start it from the Services page\.$/ ],
+		[ "reload", null, /^The service is not running; start it from the Services page\.$/ ],
+		[ "write", (page) => page.backend.write("dhcp6", {}, true, "1"), /^kea-dhcp6: configuration saved\. The service is not running; start it/ ]
+	]) {
+		let services = ran;
+		const page = servicesPage({
+			getServices: () => services, getWaitingRaw: [], saveConfig: { result: true, warnings: [] }, setInitAction: { result: true },
+			getConfigRaw: () => {
+				/* On this page or in another tab */
+				services = gone;
+
+				return GOOD;
+			}
+		}, ran);
+
+		await (press ? press(page) : page.view.handleInitAction(action));
+		assert.equal(page.count("setInitAction"), 0, action);
+		assert.match(text(page), expected, action);
+	}
+
+	/* Of a Kea that did not run nothing is checked, and Start starts it. */
+	const page = servicesPage({ getServices: gone, getWaitingRaw: [], setInitAction: { result: true } }, gone);
+
+	await page.view.handleInitAction("start");
+	assert.deepEqual([ page.count("setInitAction"), page.count("getConfigRaw") ], [ 1, 0 ]);
 });
 
 test("after a no to a restart Services says of the switches what is so", async () => {

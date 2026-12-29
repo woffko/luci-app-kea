@@ -493,9 +493,17 @@ not start with, and when it could not be checked: without an answer in time, or
 with a file that is too large to be sent. That is so on each page and for each
 daemon, and also when the file was changed by hand, of which there is no note. A
 file that was saved a moment before was checked then, and is not checked again. A
-daemon that runs already with such a file is asked about each time. The checks take
-as long as Kea does for them. Afterwards the page looks at every daemon that ran
-before.
+daemon that runs already with such a file is asked about each time, and one that is
+switched off is not: it is to stop. The checks take as long as Kea does for them.
+When Kea is stopped meanwhile, on this page or elsewhere, it is not started again.
+Afterwards the page looks at every daemon that ran before.
+
+Kea takes texts that the JSON reader of ucode does not: with an include directive,
+with several commas in a row, or with a number such as `.5`. In these the settings Kea
+does not start with are found by its own rules, also in the files that are included
+(see [Who may see and do what](#who-may-see-and-do-what) for how a text is read so).
+That takes a second for half a megabyte, so it is done only for a text that Kea has
+accepted, and not for the list of what waits, which every page asks for.
 
 LuCI waits 20 seconds for an answer, and a router can take longer to check a
 large file. The page says so then, instead of nothing: the file may have been

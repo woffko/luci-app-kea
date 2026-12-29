@@ -393,7 +393,7 @@ export function waiting(ctx, texts) {
 			return { name: item.name, kind: item.kind };
 
 		let size = length(item.was) + length(item.now);
-		let warnings = config.warnings(ctx, item.name, item.now);
+		let warnings = config.warnings(ctx, item.name, item.now, true);
 
 		if (size > left) {
 			delete item.was;

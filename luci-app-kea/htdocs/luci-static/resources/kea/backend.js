@@ -919,7 +919,8 @@ return baseclass.extend({
 	 *
 	 * A reload is for a Kea that runs, and so is a restart with "running": procd
 	 * would start one that somebody stopped while the question stood there. It
-	 * resolves to { stopped: true } then, and nothing was done.
+	 * resolves to { stopped: true } then, and nothing was done, as for each of them when
+	 * Kea is stopped while its files are checked.
 	 */
 	reloadKea: function(action, warnings, running) {
 		var self = this;
@@ -974,6 +975,9 @@ return baseclass.extend({
 			});
 
 			return self.checkFiles(Object.keys(warnings || {})).then(function(checked) {
+				if (!checked)
+					return { result: false, stopped: true };
+
 				Object.keys(checked).forEach(function(name) {
 					var noted = (files[name] || {}).warnings;
 
@@ -987,8 +991,8 @@ return baseclass.extend({
 		}).then(function(files) {
 			var reasons;
 
-			/* No answer, see above */
-			if (files.error)
+			/* No answer, see above, or Kea was stopped meanwhile. */
+			if (files.error || files.stopped)
 				return files;
 
 			reasons = Object.keys(files).map(function(name) {
@@ -1034,16 +1038,18 @@ return baseclass.extend({
 	/*
 	 * What Kea says of the file of every daemon that runs and is to go on, by name, but
 	 * for those of "known": see whyStops(). One after the other, as each takes a run of
-	 * Kea, and the browser waits only so long for what it asks for at once.
+	 * Kea, and the browser waits only so long for what it asks for at once. Resolves to
+	 * null when Kea was stopped in that time: nobody wants it started again then.
 	 */
 	checkFiles: function(known) {
 		return callServices().then(function(services) {
 			var files = {};
-
-			return Object.keys(services).filter(function(name) {
+			var names = Object.keys(services).filter(function(name) {
 				return known.indexOf(name) < 0 && isRunning(services, name) &&
 					services[name].enabled !== false && services[name].enabled !== 0;
-			}).reduce(function(before, name) {
+			});
+
+			return names.reduce(function(before, name) {
 				return before.then(function() {
 					return callGetConfigRaw(name);
 				}).then(function(file) {
@@ -1052,7 +1058,9 @@ return baseclass.extend({
 					files[name] = { error: (err && err.message) || String(err) };
 				});
 			}, Promise.resolve()).then(function() {
-				return files;
+				return !names.length ? files : callServices().then(function(after) {
+					return anyRunning(after) ? files : null;
+				});
 			});
 		});
 	},

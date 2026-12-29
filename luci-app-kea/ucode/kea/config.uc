@@ -338,137 +338,6 @@ function log_kind(output) {
 	return output in [ 'stdout', 'stderr' ] ? 'console' : 'file';
 }
 
-// Settings that the check of the Kea binary accepts, also with "-T", and
-// that keep the daemon from serving. Measured with Kea 3.0.4.
-//
-// With the effect "no-start", the daemon exits when it starts:
-//
-// - "lease-path": a lease file whose directory is not LEASE_DIR. Kea
-//   compares the text before the last slash, so "/var/lib/kea//x" and a
-//   subdirectory are refused as well. A name without a slash is placed in
-//   LEASE_DIR. The name is not looked at when the leases are not written
-//   ("persist").
-// - "log-path": a log file whose directory is not LOG_DIR, by the same
-//   comparison. The entry also names its logger.
-//
-// With the effect "no-listen", the daemon may run without listening:
-//
-// - "socket-retries": interfaces to listen on, and no retries for opening
-//   the sockets. Kea opens its sockets once, when it starts. At boot it is
-//   started while an interface may not be ready, then opens nothing, and
-//   stays that way.
-// - "subnet-interface": a subnet bound to an interface (the "interface" of
-//   the subnet or of its shared network) that interfaces-config does not
-//   list. Kea takes it and answers nobody there. The entry names the
-//   interface.
-//
-// With the effect "no-pair", the servers of a high availability pair
-// cannot reach each other:
-//
-// - "ha-url-port": the URL of a peer without a port, or with port 0. The
-//   hook takes it; a server then listens on a port chosen at random and
-//   connects to port 0 of its partner. Both end up in the state
-//   partner-down, each serving as if alone. The entry names the peer.
-//
-// Only the DHCP daemons are affected: kea-dhcp-ddns and kea-ctrl-agent
-// refuse such a log file in their check and listen on no interface.
-//
-// Returns a list of { code, effect, value, ... }.
-function all_warnings(name, content) {
-	let found = [];
-	let root = CONFIGS[name]?.dhcp ? root_of(name, content) : null;
-
-	if (!root)
-		return found;
-
-	let database = root['lease-database'];
-
-	if (type(database) == 'object' && (database.type ?? 'memfile') == 'memfile' &&
-	    database.persist !== false && type(database.name) == 'string') {
-		let dir = directory(database.name);
-
-		if (dir != null && (dir != LEASE_DIR || substr(database.name, -1) == '/'))
-			push(found, {
-				code: 'lease-path',
-				effect: 'no-start',
-				value: database.name,
-				directory: LEASE_DIR
-			});
-	}
-
-	for (let item in logger_outputs(root)) {
-		let dir = log_kind(item.output) == 'file' ? directory(item.output) : null;
-
-		if (dir != null && dir != LOG_DIR)
-			push(found, {
-				code: 'log-path',
-				effect: 'no-start',
-				value: item.output,
-				logger: item.logger,
-				directory: LOG_DIR
-			});
-	}
-
-	for (let peer in ha_peers(root)) {
-		let m = match_line(peer.url, /^[a-z]+:\/\/(\[[^\]]*\]|[^\/:]*)(:([0-9]*))?(\/.*)?$/);
-
-		if (m && !(+m[3] > 0))
-			push(found, { code: 'ha-url-port', effect: 'no-pair', value: peer.url, peer: peer.name });
-	}
-
-	let listen = root['interfaces-config'];
-
-	if (type(listen) == 'object' && type(listen.interfaces) == 'array' && length(listen.interfaces) &&
-	    !(+listen['service-sockets-max-retries'] > 0))
-		push(found, {
-			code: 'socket-retries',
-			effect: 'no-listen',
-			value: join(', ', map(listen.interfaces, entry => `${entry}`))
-		});
-
-	// A subnet bound to an interface that Kea does not listen on: Kea takes
-	// it, and nobody on that interface gets an answer. An entry of the list
-	// may be "device" or "device/address"; "*" is every interface.
-	let listed = map(type(listen?.interfaces) == 'array' ? listen.interfaces : [], entry => split(`${entry}`, '/')[0]);
-
-	if (!('*' in listed)) {
-		let bound = [];
-		let subnets_key = name == 'dhcp4' ? 'subnet4' : 'subnet6';
-
-		for (let subnet in (type(root[subnets_key]) == 'array' ? root[subnets_key] : []))
-			push(bound, [ subnet, null ]);
-
-		for (let network in (type(root['shared-networks']) == 'array' ? root['shared-networks'] : []))
-			for (let subnet in (type(network?.[subnets_key]) == 'array' ? network[subnets_key] : []))
-				push(bound, [ subnet, network ]);
-
-		for (let pair in bound) {
-			let device = pair[0]?.interface ?? pair[1]?.interface;
-
-			if (type(device) == 'string' && device != '' && !(device in listed))
-				push(found, { code: 'subnet-interface', effect: 'no-listen', value: `${pair[0]?.subnet ?? ''}`, interface: device });
-		}
-	}
-
-	return found;
-}
-
-// So many of each effect are told: there may be one for each of thousands of subnets.
-const MAX_WARNINGS = 50;
-
-// The same, with { code: "more", effect, value } for how many of an effect are left out
-export function warnings(ctx, name, content) {
-	let counts = {};
-	let found = filter(all_warnings(name, content), warning =>
-		(counts[warning.effect] = (counts[warning.effect] ?? 0) + 1) <= MAX_WARNINGS);
-
-	for (let effect, count in counts)
-		if (count > MAX_WARNINGS)
-			push(found, { code: 'more', effect, value: count - MAX_WARNINGS });
-
-	return found;
-};
-
 // The path of the control socket a daemon is configured with, or null.
 // Kea takes one "control-socket" or a list "control-sockets"; a name
 // without a directory is in its runtime directory.
@@ -842,13 +711,13 @@ function ends(token) {
 	return !token || token.char in [ 44, 93, 125 ];
 }
 
-// Whether what Kea reads is JSON with comments in just the way its tokens split it, so
-// that nobody can take a string or a comment for something else. The JSON reader
-// of ucode alone does not tell: it takes a string in single quotes, and one that
-// goes on over the end of the line. On the other hand Kea takes more than it: an
-// include directive, several commas in a row, ".5" and "+.5". A file to be included
-// may be the inside of a list or an object.
-function in_order(content, list) {
+// What Kea reads, as { value }, or null when it is not JSON with comments in just the way
+// its tokens split it. When it is, nobody can take a string or a comment for something
+// else. The JSON reader of ucode alone does not tell: it takes a string in single quotes,
+// and one that goes on over the end of the line. On the other hand Kea takes more than
+// it: an include directive, several commas in a row, ".5" and "+.5". A file to be
+// included may be the inside of a list or an object.
+function value_of(content, list) {
 	let out = [];
 	let last = null;
 
@@ -866,7 +735,7 @@ function in_order(content, list) {
 			let sign = chr(token.char);
 
 			if (index('{}[]:,0123456789+-.eEtrufalsn', sign) < 0)
-				return false;
+				return null;
 
 			if (sign == ',' && last in [ ',', '{', '[', null ])
 				continue;
@@ -884,7 +753,7 @@ function in_order(content, list) {
 		let literal = written(content, token);
 
 		if (match(without_nul(literal), /[\r\n]/))
-			return false;
+			return null;
 
 		push(out, literal);
 		last = '"';
@@ -897,16 +766,183 @@ function in_order(content, list) {
 
 	for (let whole in [ text, `{${text}}`, `[${text}]` ]) {
 		try {
-			json(whole);
-			return true;
+			return { value: json(whole) };
 		}
 		catch (e) {
 			continue;
 		}
 	}
 
-	return false;
+	return null;
 }
+
+function in_order(content, list) {
+	return value_of(content, list) != null;
+}
+
+// What an included file has to speak of to be read as a whole by the next one
+const NO_START = [ 'lease-database', 'output' ];
+
+// The same as root_of() for a text that Kea takes and the JSON reader does not: one with
+// an include directive, with several commas in a row, or with a number such as ".5". It
+// takes a second for half a megabyte.
+function root_by_tokens(name, content) {
+	let tokens = read_tokens(content, jsonc.tokens(content));
+	let whole = {}, texts = {};
+	let list = joined(tokens, whole, texts);
+
+	for (let path, text in texts)
+		if (length(filter(NO_START, word => index(text ?? '', word) >= 0)))
+			whole[path] = true;
+
+	if (length(whole))
+		list = joined(tokens, whole, texts);
+
+	let root = value_of(content, list)?.value;
+
+	root = type(root) == 'object' ? root[CONFIGS[name].root] : null;
+
+	return type(root) == 'object' ? root : null;
+}
+
+// Settings that the check of the Kea binary accepts, also with "-T", and
+// that keep the daemon from serving. Measured with Kea 3.0.4.
+//
+// With the effect "no-start", the daemon exits when it starts:
+//
+// - "lease-path": a lease file whose directory is not LEASE_DIR. Kea
+//   compares the text before the last slash, so "/var/lib/kea//x" and a
+//   subdirectory are refused as well. A name without a slash is placed in
+//   LEASE_DIR. The name is not looked at when the leases are not written
+//   ("persist").
+// - "log-path": a log file whose directory is not LOG_DIR, by the same
+//   comparison. The entry also names its logger.
+//
+// With the effect "no-listen", the daemon may run without listening:
+//
+// - "socket-retries": interfaces to listen on, and no retries for opening
+//   the sockets. Kea opens its sockets once, when it starts. At boot it is
+//   started while an interface may not be ready, then opens nothing, and
+//   stays that way.
+// - "subnet-interface": a subnet bound to an interface (the "interface" of
+//   the subnet or of its shared network) that interfaces-config does not
+//   list. Kea takes it and answers nobody there. The entry names the
+//   interface.
+//
+// With the effect "no-pair", the servers of a high availability pair
+// cannot reach each other:
+//
+// - "ha-url-port": the URL of a peer without a port, or with port 0. The
+//   hook takes it; a server then listens on a port chosen at random and
+//   connects to port 0 of its partner. Both end up in the state
+//   partner-down, each serving as if alone. The entry names the peer.
+//
+// Only the DHCP daemons are affected: kea-dhcp-ddns and kea-ctrl-agent
+// refuse such a log file in their check and listen on no interface.
+//
+// Returns a list of { code, effect, value, ... }.
+function all_warnings(name, content, quick) {
+	let found = [];
+	let plain = CONFIGS[name]?.dhcp ? root_of(name, content) : null;
+	let root = plain ?? (CONFIGS[name]?.dhcp && !quick ? root_by_tokens(name, content ?? '') : null);
+
+	if (!root)
+		return found;
+
+	let database = root['lease-database'];
+
+	if (type(database) == 'object' && (database.type ?? 'memfile') == 'memfile' &&
+	    database.persist !== false && type(database.name) == 'string') {
+		let dir = directory(database.name);
+
+		if (dir != null && (dir != LEASE_DIR || substr(database.name, -1) == '/'))
+			push(found, {
+				code: 'lease-path',
+				effect: 'no-start',
+				value: database.name,
+				directory: LEASE_DIR
+			});
+	}
+
+	for (let item in logger_outputs(root)) {
+		let dir = log_kind(item.output) == 'file' ? directory(item.output) : null;
+
+		if (dir != null && dir != LOG_DIR)
+			push(found, {
+				code: 'log-path',
+				effect: 'no-start',
+				value: item.output,
+				logger: item.logger,
+				directory: LOG_DIR
+			});
+	}
+
+	// Of a text that only Kea can read no more is told than what keeps the daemon from
+	// starting: a file it includes may have been left out here.
+	if (!plain)
+		return found;
+
+	for (let peer in ha_peers(root)) {
+		let m = match_line(peer.url, /^[a-z]+:\/\/(\[[^\]]*\]|[^\/:]*)(:([0-9]*))?(\/.*)?$/);
+
+		if (m && !(+m[3] > 0))
+			push(found, { code: 'ha-url-port', effect: 'no-pair', value: peer.url, peer: peer.name });
+	}
+
+	let listen = root['interfaces-config'];
+
+	if (type(listen) == 'object' && type(listen.interfaces) == 'array' && length(listen.interfaces) &&
+	    !(+listen['service-sockets-max-retries'] > 0))
+		push(found, {
+			code: 'socket-retries',
+			effect: 'no-listen',
+			value: join(', ', map(listen.interfaces, entry => `${entry}`))
+		});
+
+	// A subnet bound to an interface that Kea does not listen on: Kea takes
+	// it, and nobody on that interface gets an answer. An entry of the list
+	// may be "device" or "device/address"; "*" is every interface.
+	let listed = map(type(listen?.interfaces) == 'array' ? listen.interfaces : [], entry => split(`${entry}`, '/')[0]);
+
+	if (!('*' in listed)) {
+		let bound = [];
+		let subnets_key = name == 'dhcp4' ? 'subnet4' : 'subnet6';
+
+		for (let subnet in (type(root[subnets_key]) == 'array' ? root[subnets_key] : []))
+			push(bound, [ subnet, null ]);
+
+		for (let network in (type(root['shared-networks']) == 'array' ? root['shared-networks'] : []))
+			for (let subnet in (type(network?.[subnets_key]) == 'array' ? network[subnets_key] : []))
+				push(bound, [ subnet, network ]);
+
+		for (let pair in bound) {
+			let device = pair[0]?.interface ?? pair[1]?.interface;
+
+			if (type(device) == 'string' && device != '' && !(device in listed))
+				push(found, { code: 'subnet-interface', effect: 'no-listen', value: `${pair[0]?.subnet ?? ''}`, interface: device });
+		}
+	}
+
+	return found;
+}
+
+// So many of each effect are told: there may be one for each of thousands of subnets.
+const MAX_WARNINGS = 50;
+
+// The same, with { code: "more", effect, value } for how many of an effect are left out.
+// With "quick" a text that the JSON reader does not take has none: for one that Kea has
+// not checked, as it may be broken, and is asked for again and again.
+export function warnings(ctx, name, content, quick) {
+	let counts = {};
+	let found = filter(all_warnings(name, content, quick), warning =>
+		(counts[warning.effect] = (counts[warning.effect] ?? 0) + 1) <= MAX_WARNINGS);
+
+	for (let effect, count in counts)
+		if (count > MAX_WARNINGS)
+			push(found, { code: 'more', effect, value: count - MAX_WARNINGS });
+
+	return found;
+};
 
 // The values of the secret members of a text, as Kea's lexer reads it: { first, last },
 // their tokens in the list of joined(), and { start, end } in the text itself. When

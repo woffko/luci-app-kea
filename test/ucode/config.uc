@@ -405,6 +405,41 @@ test('of thousands of warnings of a kind the first ones are told, and how many m
 	equal(found[51], { code: 'more', effect: 'no-listen', value: 10 });
 });
 
+test('what keeps Kea from starting is found in a text that only Kea can read, too', () => {
+	let kinds = text => map(config.warnings(ctx, 'dhcp4', text), item => item.code);
+	let file = ctx.conf_dir + '/subnets.json', big = ctx.conf_dir + '/big.json', other = ctx.conf_dir + '/other.json';
+	let bad = '"lease-database": { "type": "memfile", "name": "/tmp/x.csv" }', good = '"lease-database": { "type": "memfile" }';
+	let log = '"loggers": [ { "name": "kea-dhcp4", "output-options": [ { "output": "/tmp/x.log" } ] } ]';
+	let subnets = join(',\n', map(split(sprintf('%0200d', 0), ''), (c, i) => `{ "id": ${i + 1}, "subnet": "10.0.${i}.0/24" }`));
+
+	fs.writefile(file, '[ { "id": 1, "subnet": "192.0.2.0/24", "interface": "eth9" } ]');
+	fs.writefile(big, `[ ${subnets} ]`);
+	fs.writefile(other, `${bad}, ${log}, "user-context": { "x": "${sprintf('%05000d', 0)}" }`);
+
+	for (let row in [
+		// With each of these the JSON reader gives up.
+		[ `{ "Dhcp4": { ${bad}, "subnet4": <?include "${file}"?> } }`, [ 'lease-path' ] ],
+		[ `{ "Dhcp4": { ${bad}, "subnet4": <?include "${big}"?>, ${log} } }`, [ 'lease-path', 'log-path' ] ],
+		[ `{ "Dhcp4": { ${bad}, "subnet4": [],, } }`, [ 'lease-path' ] ],
+		[ `{ "Dhcp4": { ${bad}, "t1-percent": .5 } }`, [ 'lease-path' ] ],
+		// The setting itself stands in the other file, which is a large one.
+		[ `{ "Dhcp4": { <?include "${other}"?> } }`, [ 'lease-path', 'log-path' ] ],
+		// In a comment, or as a text, it is no setting.
+		[ `{ "Dhcp4": { /* ${bad} */ ${good}, "subnet4": <?include "${file}"?> } }`, [] ],
+		[ `{ "Dhcp4": { ${good}, "comment": "\\"lease-database\\": { \\"name\\": \\"/tmp/x\\" }", "t1-percent": .5 } }`, [] ],
+		// Nothing is told of the rest, which may stand in a file that was left out here.
+		[ `{ "Dhcp4": { "interfaces-config": { "interfaces": [ "eth0" ] }, ${good}, "subnet4": <?include "${file}"?> } }`, [] ],
+		// What Kea refuses, or what is there not at all
+		[ `{ "Dhcp4": { ${bad}, "subnet4": [ }`, [] ], [ `{ "Dhcp4": <?include "/none"?> }`, [] ], [ '', [] ], [ null, [] ] ])
+		equal([ row[0], kinds(row[0]) ], row);
+
+	equal(config.warnings(ctx, 'dhcp4', `{ "Dhcp4": { ${bad}, "t1-percent": .5 } }`, true), [], 'not when it is to be quick');
+	equal(length(config.warnings(ctx, 'dhcp4', `{ "Dhcp4": { ${bad} } }`, true)), 1);
+
+	for (let path in [ file, big, other ])
+		fs.unlink(path);
+});
+
 test('save, read and validate_all pass the warnings on; nothing is refused for them', () => {
 	let before = fs.readfile(file);
 	let saved = config.save(ctx, 'dhcp4', lease('/tmp/x.csv'));

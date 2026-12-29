@@ -512,7 +512,7 @@ main(async (page) => {
 		};
 		state.blocked = [];
 		await openPage(page, "dhcp4", "Kea DHCPv4");
-		await page.locator("#view .alert-message", { hasText: "unexpected end of file" }).first().waitFor();
+		await page.locator("#view .alert-message", { hasText: "cannot be parsed" }).first().waitFor();
 		await footerButton(page, "Save & Apply").click();
 		await waitForModal(page);
 		assert.match(await page.locator(".modal").textContent(),

@@ -30,7 +30,8 @@ versions are alpha.
   setting that Kea does not start with, and the page told only that the first
   one was applied. It asks before now, as do **Reload** and **Restart** on the
   Services page. They ask as well when Kea refuses the file of a daemon that runs,
-  such as one that was changed by hand.
+  such as one that was changed by hand, and find such a setting also in a file with
+  an include directive.
 - A double click on **Save & Apply** told that nothing was saved, next to the
   message that the change was saved and applied.
 - What was typed on a page while **Save & Apply** was still at work was gone when
