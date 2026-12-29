@@ -397,10 +397,18 @@ return view.extend({
 				return;
 			}
 
-			ui.addNotification(null, E("p", [ _("Kea init action completed.") + backend.clusterNote(result) ]), "info");
+			var left = (result.left || []).length > 0;
+			var says = backend.clusterNote(result);
+
+			/* After a reload the user was told already which daemons go on as before. */
+			if (action !== "reload" || !left)
+				says = _("Kea init action completed.") + says;
+
+			if (says)
+				ui.addNotification(null, E("p", [ says.trim() ]), "info");
 
 			/* No restart follows a Start. */
-			if (action === "start" && (result.left || []).length)
+			if (action === "start" && left)
 				backend.tellLeft(result.left);
 
 			return self.refresh();

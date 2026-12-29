@@ -906,6 +906,32 @@ test("Start tells which daemons go on without their change", async () => {
 	}
 });
 
+test("Reload is not completed for a daemon that goes on without its change", async () => {
+	for (const [ again, yes, firewall, said, completed, notes ] of [
+		[ { result: false, reason: "partner-away" }, false, undefined, /kea-dhcp4 goes on with the configuration it had/, false, 1 ],
+		[ { result: false, reason: "partner-away" }, false, true, /kea-dhcp4 goes on .*ha-cluster was told/, false, 2 ],
+		[ { result: false }, true, undefined, /kea-dhcp4 had to be started again for its configuration, and that failed/, false, 1 ],
+		[ TIMEOUT, true, undefined, /no answer/, false, 1 ],
+		[ { result: true }, true, undefined, /^Kea init action completed\.$/, true, 1 ]
+	]) {
+		const page = servicesPage({
+			ask: () => yes,
+			getWaitingRaw: [ FILE ],
+			setInitAction: (action) => action === "reload" ? { result: true, left: [ "dhcp4" ], cluster_firewall: firewall } :
+				(again === TIMEOUT ? TIMEOUT() : again)
+		}, { dhcp4: ON });
+
+		page.view.refresh = () => {};
+		await page.view.handleInitAction("reload");
+
+		const told = page.told.map((one) => one.text);
+
+		assert.match(told.join(" | "), said);
+		assert.equal(/Kea init action completed/.test(told.join(" | ")), completed);
+		assert.equal(told.length, notes, told.join(" | "));
+	}
+});
+
 test("Start asks as Reload does, since procd starts a daemon again whose file changed", async () => {
 	const stops = { ...FILE, warnings: [ { code: "database", value: "mysql", effect: "no-start" } ] };
 

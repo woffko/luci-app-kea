@@ -531,35 +531,53 @@ function secret_member(name) {
 // The passwords of the URLs in a string: [ { at, size } ]. Kea takes none there and
 // quotes the URL when it refuses it. There may be anything in one that somebody wrote:
 // a slash makes no good URL, and only a number in front of it is a port. The name of
-// the user may be an address of e-mail. An address in brackets is none.
+// the user may be an address of e-mail. An address in brackets is none when a port at
+// most stands between it and a slash, or when there is no colon behind it.
+//
+// A text may have thousands of URLs, so what is behind each is not taken as a whole:
+// up to its slash first, then to the end of its word, and to the last "@" of the text
+// only when it is not in these. There is no URL left to look at after that.
 function url_passwords(value) {
 	let text = one_line(value);
 	let parts = split(text, '://');
 	let last = rindex(text, '@');
 	let found = [];
 	let at = 0, done = 0;
+	let words = split(replace(text, /[\t\r]/g, ' '), ' ');
+	let word = 0, word_end = length(words[0]);
 
 	for (let i = 1; i < length(parts); i++) {
 		at += length(parts[i - 1]) + 3;
 
-		if (at < done || at > last)
+		if (at > last)
+			break;
+
+		if (at < done)
 			continue;
 
 		// The colon behind the name may be the one of the next "://".
 		let part = parts[i] + (i + 1 < length(parts) ? ':' : '');
 		let user = match(part, /^[^\/:]*:/)?.[0];
 
-		if (user == null || match(part, /^\[[0-9A-Fa-f:.]*(%[^]\/]*)?\]/))
+		if (user == null || match(part, /^\[[0-9A-Fa-f:.]*(%[^]\/]*)?\]((:[0-9]+)?(\/|$)|[ \t\r][^:]*$)/))
 			continue;
 
-		let behind = substr(text, at + length(user));
+		let start = at + length(user);
+		let behind = substr(part, length(user));
+
+		if (match(behind, /^[0-9]+\//))
+			continue;
+
+		while (word_end < start)
+			word_end += 1 + length(words[++word]);
+
 		let size = max(length(match(behind, /^([^\/]+)@/)?.[1] ?? ''),
-			length(match(behind, /^(([^0-9 \t\r]|[0-9]+[^0-9\/ \t\r])[^ \t\r]*)@/)?.[1] ?? '')) ||
-			length(match(behind, /^(([^0-9]|[0-9]+[^0-9\/]).*)@/)?.[1] ?? '');
+			length(match(substr(text, start, word_end - start), /^(([^0-9]|[0-9]+[^0-9\/]).*)@/)?.[1] ?? '')) ||
+			length(match(substr(text, start), /^(([^0-9]|[0-9]+[^0-9\/]).*)@/)?.[1] ?? '');
 
 		if (size) {
-			push(found, { at: at + length(user), size });
-			done = at + length(user) + size;
+			push(found, { at: start, size });
+			done = start + size;
 		}
 	}
 
@@ -672,21 +690,58 @@ const MAX_DEPTH = 11, MAX_FILES = 1000, MAX_INCLUDED = 8 * 1024 * 1024;
 // takes a second for half a megabyte, and a list of reservations may be as long.
 const LARGE = 4096;
 
+// Whether the strings in these lines are some to Kea as well. The JSON reader of ucode
+// also takes one in single quotes, and one with a control character in it, such as the
+// end of the line. There is no other comment in the lines than one with "//".
+function plain_strings(lines) {
+	for (let line in lines) {
+		if (index(line, '"') < 0 && index(line, "'") < 0)
+			continue;
+
+		// Every other piece between the quotes is inside of a string.
+		let pieces = split(index(line, '\\') < 0 ? line : replace(line, /\\./g, ''), '"');
+		let commented = false;
+
+		for (let i, piece in pieces) {
+			if (i % 2) {
+				if (match(piece, /[[:cntrl:]]/))
+					return false;
+
+				continue;
+			}
+
+			let comment = index(piece, '//');
+
+			if (index(comment < 0 ? piece : substr(piece, 0, comment), "'") >= 0)
+				return false;
+
+			if (comment >= 0) {
+				commented = true;
+				break;
+			}
+		}
+
+		if (!commented && length(pieces) % 2 == 0)
+			return false;
+	}
+
+	return true;
+}
+
 // What a large text without the name of a secret is as a whole, in a few tokens: a
-// value, or the inside of a list or an object. null when that has to be looked at.
+// value, or the inside of a list or an object. null when that has to be looked at. This
+// is not for a text that is a secret itself, by a name in the file that includes it.
 function outline(text) {
-	if (length(text) < LARGE || tells_of_secrets(text) !== false || index(text, '**/') >= 0)
+	if (length(text) < LARGE || tells_of_secrets(text) !== false || index(text, '/*') >= 0 || index(text, '\0') >= 0)
 		return null;
 
-	let plain = text;
+	// The JSON reader knows no "#".
+	let lines = filter(split(text, '\n'), line => substr(ltrim(line), 0, 1) != '#');
 
-	// The JSON reader knows no "#". Kea has no string that goes over the end of a line.
-	if (index(text, '#') >= 0) {
-		if (index(text, '/*') >= 0)
-			return null;
+	if (!plain_strings(lines))
+		return null;
 
-		plain = join('\n', filter(split(text, '\n'), line => substr(ltrim(line), 0, 1) != '#'));
-	}
+	let plain = join('\n', lines);
 
 	let reads = whole => {
 		try {
@@ -719,8 +774,9 @@ function outline(text) {
 // The tokens that Kea reads: those of an included file stand in the place of the
 // directive, each with the "text" it is of. A piece of a file may make a password of what
 // stands behind the directive, and nothing in the text itself tells. The directive
-// of a file that is not there stays. Kea refuses the whole then.
-function joined(list, within) {
+// of a file that is not there stays. Kea refuses the whole then. A token of an outline()
+// has the name of the file as "outline", and there is none for those in "whole".
+function joined(list, whole, within) {
 	if (!length(filter(list, token => token.file != null)))
 		return list;
 
@@ -745,16 +801,19 @@ function joined(list, within) {
 
 		if (!inside) {
 			let text = fs.readfile(token.file) ?? '';
+			let short = whole?.[token.file] ? null : outline(text);
 
-			text = outline(text) ?? text;
+			text = short ?? text;
 			inside = within.read[token.file] = read_tokens(text, jsonc.tokens(text));
 
-			for (let inner in inside)
+			for (let inner in inside) {
 				inner.text = text;
+				inner.outline = short != null ? token.file : null;
+			}
 		}
 
 		within.depth++;
-		push(out, ...joined(inside, within));
+		push(out, ...joined(inside, whole, within));
 
 		within.depth--;
 	}
@@ -914,8 +973,9 @@ function secret_values(content, list) {
 	return found;
 }
 
-// The strings of a text with a password in a URL, as { start, end, value, places }:
-// "value" is what Kea reads, and "places" where the passwords are in it
+// The strings of a text with a password in a URL, as { start, end, text, value, places }:
+// "value" is what Kea reads, and "places" where the passwords are in it. One of an
+// included file has the "text" of that.
 function secret_urls(content, tokens) {
 	let found = [];
 
@@ -932,21 +992,49 @@ function secret_urls(content, tokens) {
 		let places = url_passwords(value);
 
 		if (length(places))
-			push(found, { start: token.start, end: token.end, value, places });
+			push(found, { start: token.start, end: token.end, text: token.text, value, places });
 	}
+
+	return found;
+}
+
+// The first tokens of what a configuration has for the file of a TSIG key
+function secret_file_values(content, list) {
+	let found = [];
+
+	for (let i = 0; i + 2 < length(list); i++)
+		if (list[i].string && list[i + 1].char == 58 && decoded(written(content, list[i])) == 'secret-file')
+			push(found, list[i + 2]);
 
 	return found;
 }
 
 // The files that a configuration names for the key of a TSIG key
 function secret_files(content, list) {
-	let found = [];
+	return map(filter(secret_file_values(content, list), token => token.string), token => decoded(written(content, token)));
+}
 
-	for (let i = 0; i + 2 < length(list); i++)
-		if (list[i].string && list[i + 1].char == 58 && list[i + 2].string && decoded(written(content, list[i])) == 'secret-file')
-			push(found, decoded(written(content, list[i + 2])));
+// The tokens that Kea reads, and the secret values among them. A large file that stands
+// where a secret does has to be looked at, whatever it says itself.
+function with_secrets(content, tokens) {
+	let whole = {};
 
-	return found;
+	while (true) {
+		let list = joined(tokens, whole);
+		let secrets = secret_values(content, list);
+		let more = secret_file_values(content, list);
+
+		for (let place in secrets)
+			push(more, ...slice(list, place.first, place.last + 1));
+
+		more = filter(more, token => token.outline != null);
+
+		if (!length(more))
+			return { list, secrets };
+
+		for (let token in more)
+			whole[token.outline] = true;
+	}
 }
 
 // A text and, when it tells of secrets, its tokens, those that Kea reads, the secret
@@ -959,9 +1047,9 @@ function taken_apart(text) {
 		return { text };
 
 	let tokens = jsonc.tokens(text);
-	let list = joined(read_tokens(text, tokens));
-	let secrets = secret_values(text, list);
-	let urls = secret_urls(text, tokens);
+	let found = with_secrets(text, read_tokens(text, tokens));
+	let list = found.list, secrets = found.secrets;
+	let urls = secret_urls(text, list);
 	let ordered = in_order(text, list) && !length(filter(secrets, place => place.torn));
 
 	if (tells == null && ordered && !length(secrets) && !length(urls) && !length(secret_files(text, list))) {
@@ -1005,7 +1093,7 @@ export function mask_secrets(content, apart) {
 
 	// Of a secret that is a URL nothing stays.
 	for (let url in apart.urls)
-		if (!whole[url.start])
+		if (url.text == null && !whole[url.start])
 			push(places, { ...url, text: sprintf('%J', with_mask(url.value, url.places)) });
 
 	for (let token in tokens) {
@@ -1133,13 +1221,32 @@ function long_numbers(content, tokens) {
 	return filter(words, word => length(word) >= 8);
 }
 
-// What kea-dhcp-ddns quotes of a key: "ALGORITHM:NAME:KEY" is split at its colons. It
-// takes what stands between the first two for the algorithm, and what is behind them for
-// the number of bits of a digest. The first part only with a line end in the key.
+// What kea-dhcp-ddns says in front of what it quotes of a key (from its source): of the
+// name of an algorithm, of the number of bits of a digest, and of the key in base64
+const OF_NAME = [ 'non terminating empty label in ', 'duplicate period in ', 'label is too long in ', 'invalid label type in ',
+	'mixture of escaped digit and non-digit in ', 'escaped decimal is too large in ', 'incomplete textual name in ' ];
+const OF_BITS = [ 'non-numeric digestbits: ' ];
+const OF_KEY = [ 'base64 char set: ', 'base64: ', 'bits left over ' ];
+
+// What it quotes of a key: "ALGORITHM:NAME:KEY" is split at its colons. It takes what
+// stands between the first two for the algorithm, and what is behind them for the number
+// of bits. The first part only with a line end in the key. A part of a few signs may be
+// in any line of the log, so of such a one only what Kea says of it is masked.
 function key_parts(key) {
 	let parts = split(key, ':');
+	let found = [ key ];
 
-	return [ key, parts[1] ?? '', join(':', slice(parts, 2)), ...(index(key, '\n') >= 0 ? [ parts[0] ] : []) ];
+	for (let of_part in [ [ parts[1], OF_NAME ], [ join(':', slice(parts, 2)), OF_BITS ],
+		[ index(key, '\n') >= 0 ? parts[0] : null, OF_KEY ] ]) {
+		let part = of_part[0] ?? '';
+
+		if (length(trim(part)) >= 4)
+			push(found, part);
+		else if (part != '')
+			push(found, ...map(of_part[1], said => said + part));
+	}
+
+	return found;
 }
 
 // The first word of a file as C++ reads it, of any length a key may have
@@ -1421,8 +1528,8 @@ export const SHARED = 'shared';
 //   directory, so its error says whether a path exists. Only a script in
 //   ctx.scripts_dir is passed on.
 // - kea-dhcp-ddns quotes the first word of the "secret-file" of a key when that is no
-//   key. Only a file directly in the configuration directory may be named, or one that
-//   the file on the router names already. With "shared" the text is that of the other node
+//   key. Only a file directly in the configuration directory may be named, and not the
+//   one with Kea's API password, or one that the file on the router names already. With "shared" the text is that of the other node
 //   of a pair, where this was looked at when it was saved, and any file may be named.
 // - A secret that a reader got masked must not be written back as MASK.
 //
@@ -1476,9 +1583,11 @@ export function forbidden(ctx, name, content, shared) {
 		let known = null;
 
 		for (let key_file in secret_files(content, taken_apart(content).list ?? [])) {
+			// To Kea a name ends at a NUL byte. One with that, or a line end, is refused.
+			let base = match_line(key_file, /^\/(.*)\/([^\/]+)$/);
 			let kind = fs.lstat(key_file)?.type;
 
-			if (fs.dirname(key_file) == ctx.conf_dir && (kind == null || kind == 'file'))
+			if (base && '/' + base[1] == ctx.conf_dir && base[2] != fs.basename(ctx.api_password) && (kind == null || kind == 'file'))
 				continue;
 
 			if (!known) {
@@ -1488,7 +1597,7 @@ export function forbidden(ctx, name, content, shared) {
 			}
 
 			if (!(key_file in known))
-				return sprintf('the secret-file %s: only a file directly in %s can be named there', key_file, ctx.conf_dir);
+				return sprintf('the secret-file %s: only a file directly in %s can be named there, and not the one with the API password', key_file, ctx.conf_dir);
 		}
 	}
 

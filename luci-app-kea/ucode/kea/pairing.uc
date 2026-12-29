@@ -548,13 +548,40 @@ function started_since(started, asked) {
 	return started != null && asked != null && started + 0.01 >= asked.at;
 }
 
+// Whether a file still is what a look found, see note_file(). Its time and size do not
+// tell alone: a file may be given the time it had, or be written twice in a second.
+// Nobody can set the time of its last change of any kind. When that is another one, or
+// may be that of two changes, the contents are looked at. That is once or twice for a
+// change of a file.
+function is_still(env, name, last) {
+	let file = config.path(env.ctx, name);
+
+	if (index(text(last.sig), config.stat_revision(file) + ':') != 0)
+		return false;
+
+	// Before the contents, or a change in between would count as one that was seen.
+	let changed = env.changed(name), now = env.now();
+
+	if (last.over && last.changed == changed)
+		return true;
+
+	if (config.revision(file) != last.sig)
+		return false;
+
+	last.changed = changed;
+	last.over = now > changed + 1 || now < changed - 1;
+
+	return true;
+}
+
 // What was not changed until this look: see note_file().
 function watch_files(env, memory) {
-	let at = env.mono();
+	for (let name, last in memory.files) {
+		let at = env.mono();
 
-	for (let name, last in memory.files)
-		if (index(text(last.sig), config.stat_revision(config.path(env.ctx, name)) + ':') == 0)
+		if (is_still(env, name, last))
 			last.at = at;
+	}
 }
 
 // Take down when the clock is set, and by how much. What has a time by the clock
@@ -659,7 +686,9 @@ function moments(all, low, high, after) {
 // Take down between which two looks a file got to be what it is, by the time since
 // the start of the system. No clock is needed for that. "at" is the last look, and
 // "from" the last one that saw another file. It is null when there was none.
-//   { sig, from, to, at }
+//   { sig, from, to, at, changed, over }
+//   changed  the time of its last change of any kind, by the clock
+//   over     the contents were looked at when the second of that was over
 function note_file(env, memory, name, sig, at) {
 	let last = memory.files[name];
 
@@ -677,7 +706,7 @@ function changed_between(env, memory, name) {
 		return null;
 
 	// Another one since, which nobody has looked at yet
-	if (index(text(last.sig), config.stat_revision(config.path(env.ctx, name)) + ':') != 0)
+	if (!is_still(env, name, last))
 		return { from: last.at, to: env.mono() + 1 };
 
 	return last.from != null ? { from: last.from, to: last.to } : null;
@@ -1194,7 +1223,7 @@ const LEFT_OUT = { 'dhcp-socket-type': 'raw', 'outbound-interface': 'same-as-inb
 	'only-in-additional-list': 'false', 'only-if-required': 'false', 'service-sockets-max-retries': '0' };
 
 // Whether what Kea runs with ("runs", its own answer) is all of a file: no value of it
-// is missing, and no subnet, client or the like is there beyond it. A file with a value that
+// is missing, and no subnet, client, timer or the like is there beyond it. A file with a value that
 // Kea writes in a way not known here is none, so a no proves nothing.
 export function runs_file(file, runs) {
 	let has = plain_members(file, '', {}), had = plain_members(runs, '', {});
@@ -1221,10 +1250,19 @@ export function runs_file(file, runs) {
 			return false;
 	}
 
+	let of_file = null;
+
 	for (let member in had) {
+		if (member in has)
+			continue;
+
 		let part = parts(member);
 
-		if ((member in has) || !tells(part) || places[part.place])
+		// Kea tells of one in each subnet when the file has it further outside.
+		if (part.name in TIMERS && !further_outside(of_file ??= values_of(has), part)?.[part.value])
+			return false;
+
+		if (!tells(part) || places[part.place])
 			continue;
 
 		// Kea tells of an option by its name and by its code, and the file by one of them.

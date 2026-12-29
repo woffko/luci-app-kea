@@ -69,8 +69,9 @@ function traces() {
 	let found = [ config.stat_revision(pairing.shared_file(ctx)), config.stat_revision('/etc/config/kea'),
 		sprintf('%J', service.asked(ctx)), join(' ', pairing.requested(ctx)) ];
 
+	// A file may be given the time that it had, but not that of its last change.
 	for (let name in config.CONFIG_ORDER)
-		push(found, config.stat_revision(config.path(ctx, name)));
+		push(found, config.stat_revision(config.path(ctx, name)), fs.stat(config.path(ctx, name))?.ctime);
 
 	return join('|', found);
 }

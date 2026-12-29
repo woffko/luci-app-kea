@@ -31,7 +31,7 @@ export function match_line(value, expression) {
 };
 
 // The match of an expression with "^" at the start of a text, and not at that of a
-// later line
+// later line. This is for one without "$", which would find the end of a line.
 export function match_start(text, expression) {
 	let found = match(text, expression);
 

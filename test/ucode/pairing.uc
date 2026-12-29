@@ -4665,6 +4665,16 @@ test('Kea runs with a file when it has all of it, and nothing of its own but def
 	                  [ sockets(5, 500), sockets(5, 5000), false ], [ sockets(null, 500), sockets(5, 5000), false ] ])
 		equal([ row[0], row[1], pairing.runs_file(row[0], row[1]) ], row);
 
+	// Kea has a timer only where its configuration does, and tells it in each subnet inside then.
+	let timers = (server, network, subnet) => ({ Dhcp4: { ...(server ?? {}), 'shared-networks': [ { name: 'N', ...(network ?? {}),
+		subnet4: [ { id: 1, subnet: '10.1.0.0/24', ...(subnet ?? {}) } ] } ] } });
+	let renew = { 'renew-timer': 900 }, rebind = { 'rebind-timer': 1800 };
+
+	for (let row in [ [ timers(), timers(renew, renew, renew), false ], [ timers(), timers({}, {}, rebind), false ], [ timers(renew), timers({ ...renew, ...rebind }, renew, renew), false ],
+	                  [ timers(renew), timers(renew, renew, renew), true ], [ timers({}, rebind), timers({}, rebind, rebind), true ],
+	                  [ timers(renew), timers(renew, renew, { 'renew-timer': 901 }), false ], [ timers(renew), timers(), false ] ])
+		equal([ row[0], row[1], pairing.runs_file(row[0], row[1]) ], row);
+
 	equal(pairing.runs_file({ Dhcp4: { 'boot-file-name': '' } }, { Dhcp4: { 'boot-file-name': 'x' } }), false);
 	equal(pairing.runs_file({ Dhcp4: { 'boot-file-name': '' } }, { Dhcp4: { authoritative: false } }), true);
 
@@ -7011,6 +7021,71 @@ test('a note that 0.17.4 left in a trial is told as well', () => {
 		rounds(one, two, 1);
 		equal([ one.memory.trial, one.memory.lost ], [ null, kept ? [ entry ] : [] ]);
 	}
+});
+
+// Written in place, as large as before, and with the time it had: "touch -r", "tar" and
+// "rsync -t" do that. Only the time of the last change of any kind tells then, and with
+// two changes in one second not even that.
+test('a file that has the time and the size of before is another one all the same', () => {
+	let write = (node, content, at) => {
+		let time = fs.stat(node.file).mtime, sig = config.stat_revision(node.file);
+		let file = fs.open(node.file, 'w');
+
+		file.write(content);
+		file.close();
+		system(`touch -d @${time} ${node.file}`);
+		equal(config.stat_revision(node.file), sig);
+		node.env.changed = () => at;
+	};
+	// As the service does: a look every two seconds, and all of it once a minute
+	let look = (node, times) => {
+		for (let i = 0; i < times; i++) {
+			now += 2;
+			equal(pairing.watch_clock(node.env, node.memory), false);
+		}
+	};
+
+	for (let twice in [ false, true ])
+		for (let reads in [ true, false ]) {
+			let nodes = joined(), one = nodes[0], two = nodes[1];
+			let what = sprintf('%J', [ twice, reads ]);
+
+			now += 60;
+			edit(one, kea_file(one, 3600));
+
+			let at = now;
+
+			one.env.changed = () => at;
+			apply(one);
+			rounds(one, two, 1);
+
+			if (!twice) {
+				look(one, 5);
+				rounds(one, two, 3);
+				equal([ lease_of(two), verdict(one).level, one.memory.files.dhcp4.over ], [ 3600, 'ok', true ], what);
+				at = ++now;
+			}
+
+			write(one, kea_file(one, 3700), at);
+			look(one, 2);
+
+			if (reads)
+				one.read();
+
+			look(one, 25);
+			rounds(one, two, 4);
+
+			equal([ one.memory.words.dhcp4?.state, lease_of(two), codes(verdict(one)) ], reads ? [ 'runs', 3700, [] ] :
+				[ 'written', 3600, [ 'one:dhcp4:not-applied:wait' ] ], what);
+
+			// Other rights are a change of the file as well, and nobody has to read it again.
+			now += 60;
+			at = now;
+			one.env.changed = () => at;
+			look(one, 3);
+			rounds(one, two, 1);
+			equal([ one.memory.words.dhcp4?.state, lease_of(two), one.memory.files.dhcp4.at >= at ], [ reads ? 'runs' : 'written', reads ? 3700 : 3600, true ], what);
+		}
 });
 
 rm_rf(root);

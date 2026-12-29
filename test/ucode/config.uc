@@ -1792,5 +1792,165 @@ test('a large file without a secret is not gone through sign by sign', () => {
 	fs.unlink(ctx.conf_dir + '/many.json');
 });
 
+test('a large included file that is a secret itself is looked at', () => {
+	let own = config.context({ ...ctx, root: root + '/large' });
+	let pad = sprintf('%5000s', '');
+	let big = own.conf_dir + '/big.json';
+	let ddns = config.path(own, 'dhcp_ddns');
+	let line = '2026-12-29 08:00:00.000 ERROR not in base64 char set: BigKey99! in 10.0.0.1';
+	let echo = config.context({ ...own, validator: () => ({ valid: false, output: line }) });
+	let shown = `2026-12-29 08:00:00.000 ERROR not in base64 char set: ${M} in 10.0.0.1`;
+
+	config.mkdir_p(own.conf_dir, 0o755);
+
+	// The value, an object or a list with it, and the inside of one
+	for (let row in [
+		[ `${pad}"BigKey99!"\n`, '<?include "%s"?>' ],
+		[ `"BigKey99!"\n${pad}# old\n`, '<?include "%s"?>' ],
+		[ `${pad}[ "BigKey99!" ]\n`, '<?include "%s"?>' ],
+		[ `${pad}{ "member99": "BigKey99!" }\n`, '<?include "%s"?>' ],
+		[ `${pad}"x", "BigKey99!"\n`, '[ <?include "%s"?> ]' ],
+		[ `${pad}"member99": "BigKey99!"\n`, '{ <?include "%s"?> }' ],
+		[ `${pad}"BigKey99!"\n`, '{ "member99": { "member98": <?include "%s"?> } }' ]
+	]) {
+		fs.writefile(big, row[0]);
+		fs.writefile(ddns, `{ "DhcpDdns": { "tsig-keys": [ { "name": "k", "secret": ${sprintf(row[1], big)} } ] } }\n`);
+
+		equal(config.read_masked(echo, 'dhcp_ddns').validation, shown, row[1] + trim(row[0]));
+		equal(config.mask_known(own, line), shown);
+	}
+
+	// One file for the secret, and once more where it is none
+	fs.writefile(big, `${pad}"BigKey99!"\n`);
+	fs.writefile(ddns, `{ "DhcpDdns": { "user-context": { "a": <?include "${big}"?> }, "tsig-keys": [ { "secret": <?include "${big}"?> } ] } }\n`);
+	equal(config.mask_known(own, line), shown);
+
+	// The name of a file for a key
+	for (let named in [ '/etc/shadow', own.api_password ]) {
+		fs.writefile(big, `${pad}"${named}"\n`);
+		ok(config.forbidden(own, 'dhcp_ddns', `{ "DhcpDdns": { "tsig-keys": [ { "secret-file": <?include "${big}"?> } ] } }\n`) != null, named);
+	}
+
+	// A password in it, or in a URL, hides what is said in the comments around it.
+	for (let inner in [ '{ "password": "Inner99" }', '{ "url": "http://admin:Inner99@192.0.2.1/" }' ]) {
+		for (let space in [ pad, '' ]) {
+			fs.writefile(big, `${space}${inner}\n`);
+			fs.writefile(ddns, `// was Before99\n{ "DhcpDdns": { "user-context": <?include "${big}"?> } }\n`);
+
+			let seen = config.read_masked(own, 'dhcp_ddns');
+
+			equal([ seen.withheld, index(seen.content, 'Before99'), index(seen.content, '// [hidden]\n{') ], [ false, -1, 0 ], inner);
+			equal(config.mask_known(own, 'bad: Inner99'), `bad: ${M}`);
+		}
+	}
+
+	rm_rf(own.root);
+});
+
+test('a large included file is in order only when it is to Kea', () => {
+	let pad = sprintf('%5000s', '');
+	let big = ctx.conf_dir + '/big.json';
+	let doc = `{ "Dhcp4": { "user-context": { "password": "Real99", "a": <?include "${big}"?> } } }\n`;
+
+	for (let row in [
+		[ '"a b"', false ], [ `"it's"`, false ], [ '"a\\"b\\\\"', false ], [ `"x" // it's "one`, false ], [ '# "\n"x"', false ], [ '"x",\r\n"y"', null ],
+		[ '"a//b"', false ], [ '"a\nb"', true ], [ "'a b'", true ], [ `'"a"'`, true ], [ '"a\tb"', false ], [ '"a\rb"', true ], [ '"a\0b"', true ], [ '"x', true ]
+	]) {
+		fs.writefile(big, `${pad}${row[0]}\n`);
+
+		if (row[1] != null)
+			equal(config.mask_secrets(doc).withheld, row[1], sprintf('%J', row[0]));
+	}
+
+	fs.unlink(big);
+});
+
+test('an address in brackets is no user of a URL, and a user in brackets is', () => {
+	for (let row in [
+		[ 'http://[::1]:Real99@192.0.2.1/', `http://[:${M}@192.0.2.1/` ],
+		[ 'http://[dead]:Real99@192.0.2.1/', `http://[dead]:${M}@192.0.2.1/` ],
+		[ 'http://[]:Real99@192.0.2.1/', `http://[]:${M}@192.0.2.1/` ],
+		[ 'http://[fe80::1%eth0]:Real99@192.0.2.1/', `http://[fe80:${M}@192.0.2.1/` ],
+		[ 'http://[::1]:8001@192.0.2.1/', `http://[:${M}@192.0.2.1/` ],
+		[ 'http://[ab:cd]@192.0.2.1/', `http://[ab:${M}@192.0.2.1/` ],
+		[ 'http://[::1]x:Real99@192.0.2.1/', `http://[:${M}@192.0.2.1/` ],
+		[ 'http://[::1] a:Real99@192.0.2.1/', `http://[:${M}@192.0.2.1/` ],
+		[ 'http://[2001:db8::1]:8001/path user@example.org' ], [ 'http://[2001:db8::1]/path user@example.org' ],
+		[ 'http://[fe80::1%eth0]:8001/ user@example.org' ], [ 'http://[2001:db8::1] user@example.org' ],
+		[ 'http://[2001:db8::1]:8001', ], [ 'user@example.org http://[2001:db8::1]:8001' ]
+	]) {
+		let masked = config.mask_secrets(sprintf('{ "u": %J }\n', row[0]));
+
+		equal(jsonc.parse(masked.content).config.u, row[1] ?? row[0], row[0]);
+
+		// Between two blanks nobody can tell more of a message.
+		if (index(row[0], ' ') < 0)
+			equal(config.mask_known(ctx, `x ${row[0]} y`), `x ${row[1] ?? row[0]} y`);
+	}
+});
+
+test('a text with thousands of URLs takes no longer than its size', () => {
+	let many = (one, count) => join('', map(split(sprintf(`%${count}s`, ''), ''), () => one));
+	let took = text => {
+		let from = clock(true);
+
+		config.mask_secrets(sprintf('{ "u": %J }\n', text));
+
+		let to = clock(true);
+
+		return (to[0] - from[0]) * 1000 + (to[1] - from[1]) / 1000000;
+	};
+
+	for (let one in [ 'http://a:80/', 'http://a:80/ ', 'http://a:b@ ', 'http://a:80@ ', 'http://[::1]:80/' ]) {
+		let few = took(many(one, 1000) + '@'), more = took(many(one, 8000) + '@');
+
+		// Eight times the size, and sixty-four times the time if each looks at all the others
+		ok(more < 24 * max(few, 5), sprintf('%s: %d ms and %d ms', one, few, more));
+	}
+});
+
+test('a short part of a key is masked where Kea speaks of it, and nowhere else', () => {
+	let line = 'Dec 29 08:00:00 kea-dhcp4[2411]: INFO lease 192.0.2.10 started in e1, digestbits';
+	let doc = secret => sprintf('{ "DhcpDdns": { "tsig-keys": [ { "name": "k", "algorithm": "HMAC-SHA256", "secret": %J } ] } }', secret);
+
+	for (let secret in [ 'myname:e:1', 'myname:e', 'myname::', 'abc:192:168', 'e:1\n1', 'myname: e : 1 ' ])
+		equal(config.mask_known(ctx, line, doc(secret)), line, secret);
+
+	for (let row in [
+		[ 'myname:e:1', 'TSIG key with non-numeric digestbits: 1:hmac-sha256.', `TSIG key with ${M}:hmac-sha256.` ],
+		[ 'myname:..', 'duplicate period in ..', M ],
+		[ 'myname:.a', 'non terminating empty label in .a', M ],
+		[ 'myname:\\', 'incomplete textual name in \\', M ],
+		[ 'myname:\\[', 'invalid label type in \\[', M ],
+		[ 'a!:e:1\nx', 'attempt to decode a value not in base64 char set: a!', `attempt to decode a value not in ${M}` ],
+		[ 'a=b:e:1\nx', 'pad mixed with digits in base64: a=b', `pad mixed with digits in ${M}` ],
+		[ 'abc:e:1\nx', 'non-zero bits left over abc', `non-zero ${M}` ],
+		[ 'myname:algorithm:12345', 'x algorithm y 12345 z', `x ${M} y ${M} z` ]
+	])
+		equal(config.mask_known(ctx, row[1], doc(row[0])), row[2], row[0]);
+});
+
+test('the file with the API password is no file for a key', () => {
+	let refused = named => config.forbidden(ctx, 'dhcp_ddns',
+		`{ "DhcpDdns": { "tsig-keys": [ { "name": "k", "secret-file": "${named}" } ] } }`) != null;
+	let there = config.is_file(ctx.api_password);
+
+	for (let i = 0; i < 2; i++) {
+		for (let way in [ '/kea-api-password', '//kea-api-password', '/./kea-api-password', '/x/../kea-api-password',
+			'/kea-api-password\\u0000', '/kea-api-password\\u0000x', '/kea-api\\u002dpassword', '/kea-api-password/', '/..', '/' ])
+			equal(refused(ctx.conf_dir + way), true, way);
+
+		equal([ refused(ctx.conf_dir + '/tsig.key'), refused(ctx.conf_dir + '/kea-api-password.key') ], [ false, false ]);
+
+		if (there || i)
+			break;
+
+		fs.writefile(ctx.api_password, 'Api99\n');
+	}
+
+	if (!there)
+		fs.unlink(ctx.api_password);
+});
+
 rm_rf(root);
 done();
