@@ -166,6 +166,8 @@ new_second() { ucode -e 'while (clock()[1] > 50000000) sleep(5);'; }
 # set_clock SECONDS: by how much, back with a minus
 set_clock() { date -s "@$(($(date +%s) + $1))" >/dev/null; }
 
+terminated() { ubus call luci.kea getDaemonState | jsonfilter -e '@.daemons.dhcp4.ha[*].local.state' | grep -q terminated; }
+
 serves() { ubus call luci.kea getDaemonState | grep -q hot-standby && ubus call luci.kea getDaemonState | grep -q '"status": "ready"'; }
 
 status() { "$PAIR" status | jsonfilter -e "$1" 2>/dev/null; }
@@ -644,7 +646,15 @@ test_given() {
 	check "a change of a moment in which the clock was another one waits, too" on one \
 		'sleep 8; [ "$(live_lifetime)" != 3684 ] && [ "$(status @.level)" = wait ]'
 	check "and stays on this node" on two '[ "$(lifetime)" = 3680 ]'
-	on one 'edit 3680; apply'
+	on one 'edit 3680'
+	# A heartbeat in that moment has Kea end high availability on both nodes, as their
+	# clocks are too far apart, until both are started again.
+	if on one terminated || on two terminated; then
+		echo "# high availability has ended, and both are started again"
+		on one '/etc/init.d/kea restart'
+		on two '/etc/init.d/kea restart'
+	fi
+	on one 'apply'
 	check "until it is taken back" on one 'until_true 60 "[ \"\$(status @.level)\" = ok ]"'
 
 	for by in 86400 -86400; do

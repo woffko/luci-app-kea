@@ -146,8 +146,7 @@ landed.
   37 points held. Most were of one kind: a part of a secret that Kea quotes and the
   code did not expect. That was the fourth round of the same, so the guessing went,
   as it had with the comments: a reader sees what Kea says only of a file without
-  any secret, and the place of the error otherwise. The code for it is a third
-  shorter.
+  any secret, and the place of the error otherwise.
 - The same round showed that an answer of more than 1 MB ends `rpcd`, and with it
   all sessions. Every answer has a limit now. The first draft of that limit broke
   Revert for a large change: the text to go back to was taken from the shortened
