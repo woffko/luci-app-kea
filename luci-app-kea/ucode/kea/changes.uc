@@ -448,9 +448,9 @@ function with_changes(ctx) {
 // then. "left" in the reply has their names: a restart is for them, too. Nothing is sent
 // to a single process here. It may end just then, and on a pair the user has to be asked.
 // So the service of a pair is told to leave them alone as well.
-export function init_action(ctx, action) {
+export function init_action(ctx, action, running) {
 	let waited = action in [ 'start', 'reload' ] ? with_changes(ctx) : {};
-	let reply = service.init_action(ctx, action, keys(waited));
+	let reply = service.init_action(ctx, action, keys(waited), running);
 
 	if (!reply.result || !(action in [ 'start', 'reload', 'restart' ]))
 		return reply;

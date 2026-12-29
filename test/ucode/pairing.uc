@@ -2278,6 +2278,29 @@ test('the last word of a node gets through although the transport was busy, and 
 	}
 });
 
+test('the last word is said again when a file of the partner took its place', () => {
+	let nodes = joined(), one = nodes[0], two = nodes[1];
+	let tries = 0;
+
+	two.env.push = () => {
+		// Written after the last word was, and before the session, which ends well
+		if (tries++ == 0) {
+			let state = pair.decode(one.env.sections()).state;
+
+			state.retry = now;
+			fs.writefile(pairing.shared_file(one.ctx), pair.encode(state));
+			carry(one, two);
+			return true;
+		}
+
+		carry(two, one);
+		return true;
+	};
+	pairing.leave(two.env, two.memory);
+	step(one);
+	equal([ tries, 'two:left' in map(verdict(one).problems, problem => `${problem.node}:${problem.code}`) ], [ 2, true ]);
+});
+
 // ---- the eleventh review ----
 
 // Both nodes serve DHCPv6 as well, with a server and a file of their own.

@@ -433,6 +433,32 @@ test('what keeps Kea from starting is found in a text that only Kea can read, to
 		[ `{ "Dhcp4": { ${bad}, "subnet4": [ }`, [] ], [ `{ "Dhcp4": <?include "/none"?> }`, [] ], [ '', [] ], [ null, [] ] ])
 		equal([ row[0], kinds(row[0]) ], row);
 
+	// A piece of the setting in a large file, whose comments are none of it
+	let filler = sprintf('/* %05000d "persist": true */ // "x"\n# "y"\n', 0), piece = ctx.conf_dir + '/piece.json';
+
+	for (let row in [
+		[ `"lease-database": <?include "${piece}"?>`, '{ "name": "/tmp/x.csv" }', [ 'lease-path' ] ],
+		[ `"lease-database": { <?include "${piece}"?> "name": "/tmp/x.csv" }`, '"persist": false,', [] ],
+		[ `"lease-database": { "name": <?include "${piece}"?> }`, '"/tmp/x.csv"', [ 'lease-path' ] ],
+		[ `${bad}, "comment": "<?xml, <?include \\"${piece}\\"?>", "subnet4": <?include "${piece}"?>`, '[]', [ 'lease-path' ] ],
+		[ `${bad}, "subnet4": [ <?include "${piece}"?>, <?include "${piece}"?> ] // <?include "/none"?>`, '{ "id": 1 }', [ 'lease-path' ] ],
+		// It includes itself, which Kea refuses.
+		[ `${bad}, "subnet4": <?include "${piece}"?>`, `<?include "${piece}"?>`, [] ] ]) {
+		fs.writefile(piece, filler + row[1]);
+		equal([ row[0], kinds(`{ "Dhcp4": { ${row[0]}\n } }`) ], [ row[0], row[2] ]);
+	}
+
+	equal(config.warnings(ctx, 'dhcp4', `{ "Dhcp4": { <?include "${other}"?> } }`)[1].logger, 'kea-dhcp4');
+
+	// However long the text is, and what looks like that in a string stays as it is.
+	for (let more in [ '"subnet4": [],,', '"subnet4": [ { "id": 1 }, , { "id": 2 },, ],', '"t1-percent": .5,', '"t1-percent": +.5e+0,' ])
+		equal([ more, kinds(`{ "Dhcp4": { ${bad}, ${more} "user-context": { "x": "${sprintf('%070000d', 0)}" } } }`) ], [ more, [ 'lease-path' ] ]);
+
+	equal(config.warnings(ctx, 'dhcp4', `{ "Dhcp4": { "lease-database": { "name": "/tmp/a,,b\\\"+5,,.5\\\\" },, "t1-percent": .5 } }`)[0].value,
+		'/tmp/a,,b"+5,,.5\\');
+
+	fs.unlink(piece);
+
 	equal(config.warnings(ctx, 'dhcp4', `{ "Dhcp4": { ${bad}, "t1-percent": .5 } }`, true), [], 'not when it is to be quick');
 	equal(length(config.warnings(ctx, 'dhcp4', `{ "Dhcp4": { ${bad} } }`, true)), 1);
 

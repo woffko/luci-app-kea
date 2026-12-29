@@ -590,6 +590,11 @@ test_maintenance() {
 # The other router is off, perhaps for good: this one is still managed.
 test_away() {
 	on two '/etc/init.d/kea stop'
+	check "what a page asked for while Kea ran does not start it again" on two \
+		'until_true 20 "! pidof kea-dhcp4 >/dev/null"
+			for action in reload start restart; do
+				[ "$(ubus call luci.kea setInitAction "{\"action\":\"$action\",\"running\":true}" | jsonfilter -e @.stopped)" = true ] || exit 1
+			done; sleep 2; ! pidof kea-dhcp4'
 	check "a page asks before a reload that leaves the clients alone" on one \
 		'until_true 60 "ha_says partner-down"; edit 3648; [ "$(objection)" = partner-away ] && [ "$(live_lifetime)" != 3648 ]'
 	check "and before a start, which is the same for a Kea that runs" on one \

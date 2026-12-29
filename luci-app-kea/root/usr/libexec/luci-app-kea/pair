@@ -50,16 +50,19 @@ function prepare() {
 }
 
 function leave() {
+	// The service was told to end, and may be in the middle of a look. It would take the
+	// last word back in the next one.
+	node.ended(ctx, node.processes(ctx, 'kea-pair'), 'luci-app-kea/pair');
 	pairing.leave(node.env(ctx), pairing.load_memory(ctx));
 
-	let transport = node.transport_pid(ctx);
+	let transport = node.passed_on(ctx) ? node.processes(ctx, 'ha-cluster', 'owsync') : [];
 
 	// owsync tells the partner of a file that is gone, too, and with it the last word would
 	// be gone there, maybe before anybody has read it. And while the file is in the list
 	// it comes back. So the one that has it in its list is to end first.
 	if (node.delist(ctx) && node.cluster_runs(ctx)) {
 		system(CLUSTER + ' reload </dev/null >/dev/null 2>&1');
-		node.transport_ended(ctx, transport);
+		node.ended(ctx, transport, 'owsync');
 	}
 
 	// They hold the secrets of the configuration.

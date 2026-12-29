@@ -38,6 +38,10 @@ function harness(handlers) {
 		/* Kea accepts every file, unless a test says otherwise. */
 		const handler = method === "getConfigRaw" && !(method in handlers) ? GOOD : handlers[method];
 
+		/* The backend looks itself whether Kea runs, and does nothing otherwise. */
+		if (method === "setInitAction" && args[2] && handlers.runs && !Object.values(handlers.runs()).some((service) => service.running))
+			return Promise.resolve({ result: false, stopped: true });
+
 		asked.push(method);
 
 		return Promise.resolve(typeof handler === "function" ? handler(...args) : handler);
@@ -263,10 +267,14 @@ test("a daemon that was switched on before is looked at after the reload of anot
 	const waiting = [ FILE, { name: "dhcp6", kind: "on" } ];
 	const services = (dhcp6) => ({ dhcp4: ON, dhcp6, ctrl_agent: { enabled: false, running: false } });
 	const run = async (after, items) => {
-		let calls = 0;
+		let now = services(IDLE);
 		const page = harness({
-			getServices: () => (calls++ ? after : services(IDLE)),
-			getWaitingRaw: items, setInitAction: { result: true }
+			getServices: () => now, getWaitingRaw: items,
+			setInitAction: () => {
+				now = after;
+
+				return { result: true };
+			}
 		});
 
 		return [ await page.backend.applyConfigs([ "dhcp4" ], {}), page.last() ];
@@ -558,9 +566,8 @@ test("the switches that wait are applied, and told by what they are", async () =
 	const OFF = { enabled: false, running: false };
 	const ENDING = { enabled: false, running: true };
 	const run = async (items, before, after, shown) => {
-		let calls = 0;
 		const page = harness({
-			getServices: () => (calls++ < 2 ? before : after), getPairDetails: {}, getWaitingRaw: items,
+			getServices: () => (page.actions.length ? after : before), getPairDetails: {}, getWaitingRaw: items,
 			setInitAction: (action) => ({ result: page.actions.push(action) > 0 })
 		});
 
@@ -1505,7 +1512,7 @@ test("a Kea that was stopped while the user was asked is not started by a yes", 
 
 				return true;
 			},
-			getServices: () => services, getWaitingRaw: waits,
+			getServices: () => services, runs: () => services, getWaitingRaw: waits,
 			setInitAction: (action, anyway) => {
 				calls.push(`${action} ${anyway}`);
 
@@ -1536,7 +1543,7 @@ test("a Kea that was stopped while the user was asked is not started by a yes", 
 
 				return true;
 			},
-			getServices: () => services, getWaitingRaw: [ FILE ], refresh: [ FILE ],
+			getServices: () => services, runs: () => services, getWaitingRaw: [ FILE ], refresh: [ FILE ],
 			setInitAction: (action, anyway) => {
 				calls.push(`${action} ${anyway}`);
 
@@ -1634,36 +1641,25 @@ test("Save & Apply of a file whose daemon does not run applies what else waits",
 
 test("a reload that was done is not told as nothing when the restart after it was not", async () => {
 	const all = { dhcp4: ON, dhcp6: ON };
+	const sent = [];
+	let page = harness({
+		getServices: all, ask: () => true, getWaitingRaw: [ FILE, { name: "dhcp6", kind: "file" } ],
+		setInitAction: (action, anyway) => {
+			sent.push(`${action} ${anyway}`);
 
-	for (const [ lost, restarted, expected ] of [
-		[ TIMEOUT, null, /^Kea was not restarted: no answer\. \| kea-dhcp6 goes on with the configuration it had/ ],
-		[ DENIED, null, /^Kea was not restarted: this user has no permission for it\. \| kea-dhcp6 goes on/ ],
-		[ null, DENIED, /^Kea was not restarted: this user has no permission for it\. \| kea-dhcp6 goes on/ ]
-	]) {
-		let calls = 0;
-		const sent = [];
-		const page = harness({
-			/* The fourth question is the one after the yes. */
-			getServices: () => (++calls === 4 && lost ? lost() : all),
-			getWaitingRaw: [ FILE, { name: "dhcp6", kind: "file" } ],
-			setInitAction: (action, anyway) => {
-				sent.push(`${action} ${anyway}`);
+			return action === "reload" ? { result: true, left: [ "dhcp6" ] } : anyway ? DENIED() : { result: false, reason: "partner-away" };
+		}
+	});
 
-				return action === "reload" ? { result: true, left: [ "dhcp6" ] } :
-					anyway ? restarted() : { result: false, reason: "partner-away" };
-			}
-		});
-
-		assert.equal(await page.backend.applyConfigs([ "dhcp4" ], {}), false);
-		assert.deepEqual(sent, [ "reload false", "restart false" ].concat(lost ? [] : [ "restart true" ]));
-		assert.match(text(page), expected);
-		assert.match(text(page), / \| kea-dhcp4: configuration saved and applied\.$/);
-		assert.doesNotMatch(text(page), /nothing was applied|Nothing was changed/);
-		assert.deepEqual(page.events, [ "kea-applied" ]);
-	}
+	assert.equal(await page.backend.applyConfigs([ "dhcp4" ], {}), false);
+	assert.deepEqual(sent, [ "reload false", "restart false", "restart true" ]);
+	assert.match(text(page), /^Kea was not restarted: this user has no permission for it\. \| kea-dhcp6 goes on with the configuration it had/);
+	assert.match(text(page), / \| kea-dhcp4: configuration saved and applied\.$/);
+	assert.doesNotMatch(text(page), /nothing was applied|Nothing was changed/);
+	assert.deepEqual(page.events, [ "kea-applied" ]);
 
 	/* A restart without an answer may still be carried out, and that is what is said. */
-	const page = harness({
+	page = harness({
 		getServices: all, getWaitingRaw: [ FILE ],
 		setInitAction: (action) => (action === "reload" ? { result: true, left: [ "dhcp4" ] } : TIMEOUT())
 	});
@@ -2034,6 +2030,24 @@ test("before Kea reads its files the user is asked about every daemon that would
 	/* The note knows it, and the check gives no answer. */
 	assert.match((await run("waiting", both, TIMEOUT, false, [ STOPS ])).questions[0], stops);
 
+	/* Who may not have a file checked may not reload Kea either. */
+	for (const way of [ "reload", "restart", "start" ]) {
+		let questions = 0;
+		const page = harness({
+			getServices: both, getWaitingRaw: DENIED, getConfigRaw: DENIED, setInitAction: DENIED, ask: () => ++questions > 0
+		});
+		const result = await ways[way](page);
+
+		assert.deepEqual([ questions, result.refused, page.count("setInitAction") ], [ 0, true, 0 ], way);
+		assert.match(String(result.error), /this user has no permission for it/);
+	}
+
+	/* The note knows of the setting, and the daemon was switched off since. */
+	const off = await run("waiting", { dhcp4: { enabled: false, running: true }, dhcp6: ON }, NOSTART, false,
+		[ STOPS, { name: "dhcp4", kind: "off" } ]);
+
+	assert.deepEqual([ off.questions, off.reloads ], [ [], 1 ]);
+
 	/* One that does not run cannot stop, and one that is switched off is to stop. */
 	for (const dhcp4 of [ IDLE, { enabled: false, running: true } ]) {
 		const found = await run("reload", { dhcp4, dhcp6: ON }, BROKEN, false);
@@ -2053,7 +2067,7 @@ test("a Kea that is stopped while its files are checked is not started again", a
 	]) {
 		let services = ran;
 		const page = servicesPage({
-			getServices: () => services, getWaitingRaw: [], saveConfig: { result: true, warnings: [] }, setInitAction: { result: true },
+			getServices: () => services, runs: () => services, getWaitingRaw: [], saveConfig: { result: true, warnings: [] }, setInitAction: { result: true },
 			getConfigRaw: () => {
 				/* On this page or in another tab */
 				services = gone;
@@ -2067,11 +2081,61 @@ test("a Kea that is stopped while its files are checked is not started again", a
 		assert.match(text(page), expected, action);
 	}
 
-	/* Of a Kea that did not run nothing is checked, and Start starts it. */
-	const page = servicesPage({ getServices: gone, getWaitingRaw: [], setInitAction: { result: true } }, gone);
+	/* While it is asked for what waits, which can take a second, and right before the command */
+	for (const [ press, expected ] of [
+		[ (page) => page.backend.write("dhcp4", {}, true, "1"), /^kea-dhcp4: configuration saved\. The service is not running; start it/ ],
+		[ (page) => page.backend.applyWaiting(), /^kea-dhcp4: configuration saved\. The service is not running; start it/ ],
+		[ (page) => page.view.handleInitAction("start"), /^The service is not running; start it from the Services page\.$/ ],
+		[ (page) => page.view.handleInitAction("restart"), /^The service is not running; start it from the Services page\.$/ ],
+		[ (page) => page.view.handleInitAction("reload"), /^The service is not running; start it from the Services page\.$/ ]
+	]) {
+		for (const last of [ "getWaitingRaw", "getServices" ]) {
+			let services = ran, order = [];
+			const answer = (method, reply) => () => {
+				const now = reply();
 
-	await page.view.handleInitAction("start");
-	assert.deepEqual([ page.count("setInitAction"), page.count("getConfigRaw") ], [ 1, 0 ]);
+				order.push(method);
+
+				/* Only what comes after the first look counts, and that look comes first. */
+				if (last === "getWaitingRaw" ? order.join().endsWith("getServices,getWaitingRaw") : order.join().endsWith("getWaitingRaw,getServices"))
+					services = gone;
+
+				return now;
+			};
+			const page = servicesPage({
+				getServices: answer("getServices", () => services), runs: () => services, getWaitingRaw: answer("getWaitingRaw", () => [ FILE ]),
+				getPairDetails: {}, saveConfig: { result: true, warnings: [] }, setInitAction: { result: true }
+			}, ran);
+
+			await press(page);
+			assert.equal(services, gone);
+			assert.equal(page.count("setInitAction"), 0, last);
+			assert.match(text(page), expected);
+		}
+	}
+
+	/* While the router looks whether a daemon was left alone by the reload */
+	let services = ran;
+	const left = harness({
+		getServices: () => services, runs: () => services, getPairDetails: {}, getWaitingRaw: [ FILE ],
+		setInitAction: () => {
+			services = gone;
+
+			return { result: true, left: [ "dhcp4" ] };
+		}
+	});
+
+	await left.backend.applyWaiting();
+	assert.equal(left.count("setInitAction"), 1);
+	assert.match(text(left), /The service is not running; start it/);
+
+	/* Of a Kea that did not run nothing is checked, and Start starts it. */
+	for (const action of [ "start", "restart", "reload" ]) {
+		const page = servicesPage({ getServices: gone, runs: () => gone, getWaitingRaw: [], setInitAction: { result: true } }, gone);
+
+		await page.view.handleInitAction(action);
+		assert.deepEqual([ page.count("setInitAction"), page.count("getConfigRaw") ], [ 1, 0 ]);
+	}
 });
 
 test("after a no to a restart Services says of the switches what is so", async () => {

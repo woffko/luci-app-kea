@@ -264,14 +264,17 @@ the router and six browser tests. By hand on that machine:
   and not after "enable". The call of the application returned in 0.01
   seconds each time.
 
-`0.17.5-r1` passed the 567 backend tests and ten browser tests on OpenWrt
-25.12.6 and on 25.12.7, under QEMU with Kea 3.0.4, and the 124 cases of
+`0.17.5-r1` passed the 574 backend tests and ten browser tests on OpenWrt
+25.12.6 and on 25.12.7, under QEMU with Kea 3.0.4, and the 125 cases of
 `test/run-pair-tests.sh` on two machines with 25.12.6, `ha-cluster` 2.0.0-r34 and
 `owsync` 1.3.0-r9, in five parts on machines of their own. One part failed at
 first: the test sets the clock of a node back by 15 minutes for a moment, and
 when a heartbeat comes just then, Kea ends high availability on both nodes until
 both are started again. The test does that now. The part passed when it was
-repeated, and so did one in which the heartbeat was sure to come. By hand:
+repeated, and so did one in which the heartbeat was sure to come. Another part
+failed once because of the application: a node it was taken off could keep the
+shared file (see `docs/HISTORY.md`). All parts passed with the package that has
+the correction. By hand:
 
 - A running pair was upgraded from `0.17.4`, the standby first, three times:
   with nothing waiting, with a file and with a daemon switch that was saved
@@ -281,6 +284,10 @@ repeated, and so did one in which the heartbeat was sure to come. By hand:
   by Save & Apply, but there is no note of it at the top of the pages: the
   former version left none. One more save brings the note, which says that
   nobody knows what Kea runs with.
+- On OpenWrt 25.12.6 and 25.12.7 with the real Kea, **Stop** was carried out at two moments
+  of a reload, a restart, a start and **Save & Apply**: while the page asked what waits, and
+  right before the command. Kea stayed stopped each time, and the page said that it is not
+  running.
 - `rpcd` and `ubusd` of OpenWrt, with files made for it: 9000 subnets on an
   interface that Kea does not listen on, 9000 static leases to import, and an
   answer to 20,000 of them. `rpcd` ended at 4500 subnets and at 3100 static
@@ -577,7 +584,7 @@ the `luci.kea.*` ucode modules:
 | `restoreBackup` | write | Validate a backup, back up the current file, replace it; returns the warnings as well |
 | `reserveLease` | write | Reserve the address of a lease for its client, through the checks of the import; returns the warnings of the file. Does not reload Kea |
 | `setService` | write | Enable or disable a Kea component in UCI |
-| `setInitAction` | write | `enable`, `disable`, `start`, `stop`, `restart`, `reload` for `/etc/init.d/kea`. Where the partner cannot stand in for this node, `reload` does nothing and returns the `reason` unless `anyway` is true: the pages ask the user then. After `start`, `restart`, `reload` and `stop` it sends the procd event `kea.service` with the action, whether the script succeeded or not. After `start`, `restart` and `reload` it runs `/etc/init.d/ha-cluster firewall` for an enabled `ha-cluster` that has Kea as its DHCP server, and the reply then has `cluster_firewall`, true when that command succeeded |
+| `setInitAction` | write | `enable`, `disable`, `start`, `stop`, `restart`, `reload` for `/etc/init.d/kea`. With `running` nothing is done unless a daemon of Kea runs, and the answer has `stopped`. `stop` comes back when the daemons have ended. Where the partner cannot stand in for this node, `reload` does nothing and returns the `reason` unless `anyway` is true: the pages ask the user then. After `start`, `restart`, `reload` and `stop` it sends the procd event `kea.service` with the action, whether the script succeeded or not. After `start`, `restart` and `reload` it runs `/etc/init.d/ha-cluster firewall` for an enabled `ha-cluster` that has Kea as its DHCP server, and the reply then has `cluster_firewall`, true when that command succeeded |
 | `setPair` | write | `start` (the configuration of this node becomes that of the pair), `stop`, `retry`, `seen`; carried out by the service `kea-pair` |
 | `setConflictAction` | write | `start`, `restart`, `reload` and `enable` for `dnsmasq` and `odhcpd`; not `stop` or `disable` |
 | `importDnsmasqCommit` | write | Write the selected entries (or all ready ones) to `kea-dhcp4.conf` and `kea-dhcp6.conf` |
@@ -828,8 +835,8 @@ Kea, on OpenWrt.
 | Test | Runs on | Covers |
 |------|---------|--------|
 | `node --test "test/js/*.test.js"` | Any machine with Node.js | The configuration model (70 cases, plus the stock Kea configs when `KEA_STOCK_DIR` is set) the high availability model (28 cases), with what `ha-cluster` says about its nodes, and what the pages say about a pair (15 cases). Backend checks cover ubus calls and diagnostic permissions |
-| `test/run-ucode-tests.sh` | Any machine with a ucode interpreter and `sha256sum` | The backend library with a stand-in for the Kea binary: comment stripping, JSON writing, IPv4 and IPv6 helpers, save, backups, restore, retention, how the Kea binary is called and its refusal reported, import classification and commit, lease files, log lines, version, the settings Kea does not start with, log outputs, what dnsmasq and odhcpd serve, the client of the control socket against a stand-in server, the state of a daemon, when `ha-cluster` follows the Kea files, the lock around changes of a file, the import command, the subnets of a lease, reserving a lease, masked secrets, the includes and run_script paths that are refused, the configuration made from dnsmasq's settings and when it is written, the move of the leases of dnsmasq, the rules of a shared configuration for a pair, and two simulated nodes with a transport that prefers either file, with clocks, daemons and a partner that fail (478 cases) |
-| `test/run-ucode-tests.sh --target` | OpenWrt with the Kea daemons | The same plus 88 cases with the real Kea binaries, UCI and procd: validation, a hook checking its parameters (needs `kea-hook-ha`), that Kea accepts a lease file and a log file in a wrong directory, service state, init actions and the event after them, the call of `ha-cluster` with a stand-in for its init script, API password, import from a UCI fixture, the installed import command with a dry run on the system's own files, the setup command with Kea checking what it makes, version and system log, what is added to the configuration of `ha-cluster`, what waits to be applied, with processes that stand in for the daemons. Uses a temporary root, except that one test line is written to the system log |
+| `test/run-ucode-tests.sh` | Any machine with a ucode interpreter and `sha256sum` | The backend library with a stand-in for the Kea binary: comment stripping, JSON writing, IPv4 and IPv6 helpers, save, backups, restore, retention, how the Kea binary is called and its refusal reported, import classification and commit, lease files, log lines, version, the settings Kea does not start with, log outputs, what dnsmasq and odhcpd serve, the client of the control socket against a stand-in server, the state of a daemon, when `ha-cluster` follows the Kea files, the lock around changes of a file, the import command, the subnets of a lease, reserving a lease, masked secrets, the includes and run_script paths that are refused, the configuration made from dnsmasq's settings and when it is written, the move of the leases of dnsmasq, the rules of a shared configuration for a pair, and two simulated nodes with a transport that prefers either file, with clocks, daemons and a partner that fail (481 cases) |
+| `test/run-ucode-tests.sh --target` | OpenWrt with the Kea daemons | The same plus 93 cases with the real Kea binaries, UCI and procd: validation, a hook checking its parameters (needs `kea-hook-ha`), that Kea accepts a lease file and a log file in a wrong directory, service state, init actions and the event after them, the call of `ha-cluster` with a stand-in for its init script, API password, import from a UCI fixture, the installed import command with a dry run on the system's own files, the setup command with Kea checking what it makes, version and system log, what is added to the configuration of `ha-cluster`, what waits to be applied, with processes that stand in for the daemons. Uses a temporary root, except that one test line is written to the system log |
 | `test/browser/smoke.js` | Node.js + Playwright against a target | Every page renders without JavaScript errors |
 | `test/browser/editor.js` | Node.js + Playwright against a test target | Editors (pools, options, global settings, shared networks, input checks, moving a reservation to another subnet, change view), raw editor, backups and example removal end to end, with Kea validating every save |
 | `test/browser/waiting.js` | Node.js + Playwright against a test target | A change that is saved and not applied, with a real `kea-dhcp4` that serves nobody: the note at the top of the pages, its dialog, Save & Apply with nothing new to save on three pages, and Revert |
@@ -841,7 +848,7 @@ Kea, on OpenWrt.
 | `test/browser/warnings.js` | Node.js + Playwright against a test target | The warnings for a file Kea does not start with on three pages, the question before a reload, the log file note and the Log Output field, the warning and the fields for the socket retries, what Overview and Services show for a daemon that does not listen and for a pair, and what the Services page says about dnsmasq. It answers the calls that would act on a service itself, and those for the state of a daemon |
 | `test/browser/import.js` | Node.js + Playwright against a test target that has the fixture static leases | The import page end to end for both protocols, including a second import |
 | `test/run-target-tests.sh` | A machine with Node.js and Playwright, against a test target; CI, against OpenWrt in QEMU | The on-target cases against the installed library and the ten browser tests in one run, with their fixtures loaded and removed |
-| `test/run-pair-tests.sh` | A machine with QEMU and the package files of `ha-cluster`; by hand | One configuration for a pair on two real systems (124 cases): start, edits on either node, an outdated page, a change not applied, one that is taken back, also when the partner changed something meanwhile, a Kea that is slow to start, a clock that is set, a configuration given to Kea without a file, a file with the time of another system, a refusal, a Kea that does not come up, also with a change waiting, edits made apart, another port for high availability, a script that writes the file and reloads Kea, DHCPv4 and DHCPv6 together, a cluster stopped by hand, a node that was switched off, the application removed from a node |
+| `test/run-pair-tests.sh` | A machine with QEMU and the package files of `ha-cluster`; by hand | One configuration for a pair on two real systems (125 cases): start, edits on either node, an outdated page, a change not applied, one that is taken back, also when the partner changed something meanwhile, a Kea that is slow to start, a clock that is set, a configuration given to Kea without a file, a file with the time of another system, a refusal, a Kea that does not come up, also with a change waiting, edits made apart, another port for high availability, a script that writes the file and reloads Kea, DHCPv4 and DHCPv6 together, a cluster stopped by hand, a node that was switched off, the application removed from a node |
 
 ## Known defects and limits
 

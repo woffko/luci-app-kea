@@ -780,25 +780,95 @@ function in_order(content, list) {
 	return value_of(content, list) != null;
 }
 
-// What an included file has to speak of to be read as a whole by the next one
-const NO_START = [ 'lease-database', 'output' ];
+// The text that Kea reads, without its comments and with those of the files it includes
+// in the place of the directives, or null when one of them cannot be had. This is for a
+// text that Kea takes, where "<?include" and a quote stand nowhere else.
+function spliced(content, within) {
+	within ??= { depth: 0, files: 0, size: 0, read: {} };
+
+	let pieces = split(within.depth ? content : jsonc.strip_comments(content), '<?');
+	let out = [ shift(pieces) ];
+
+	for (let piece in pieces) {
+		let directive = match_start('<?' + substr(piece, 0, 4096), DIRECTIVE);
+
+		// In a string
+		if (!directive) {
+			push(out, '<?', piece);
+			continue;
+		}
+
+		let file = directive[1], there = fs.stat(file);
+
+		within.size += there?.size ?? 0;
+
+		if (there?.type != 'file' || within.depth >= MAX_DEPTH || ++within.files > MAX_FILES || within.size > MAX_INCLUDED)
+			return null;
+
+		let inside = within.read[file] ??= jsonc.strip_comments(fs.readfile(file) ?? '');
+
+		within.depth++;
+		inside = spliced(inside, within);
+		within.depth--;
+
+		if (inside == null)
+			return null;
+
+		push(out, inside, substr(piece, length(directive[0]) - 2));
+	}
+
+	return join('', out);
+}
+
+// The same text without what Kea takes and the JSON reader does not: several commas in a
+// row, and a number such as ".5" or "+5". There are no comments in it.
+function tidied(text) {
+	let out = [];
+	let in_string = false;
+
+	for (let piece in split(text, '"')) {
+		if (in_string) {
+			// A quote after an odd number of these belongs to the string.
+			let slashes = match(piece, /\\+$/);
+
+			in_string = slashes != null && length(slashes[0]) % 2 == 1;
+		}
+		else {
+			if (match(piece, /[,.+]/)) {
+				piece = replace(piece, /,[ \t\r\n,]*,/g, ',');
+				piece = replace(piece, /(^|[^0-9eE])\+/g, (all, before) => before);
+				piece = replace(piece, /(^|[^0-9])\./g, (all, before) => before + '0.');
+			}
+
+			in_string = true;
+		}
+
+		push(out, piece);
+	}
+
+	return join('"', out);
+}
 
 // The same as root_of() for a text that Kea takes and the JSON reader does not: one with
-// an include directive, with several commas in a row, or with a number such as ".5". It
-// takes a second for half a megabyte.
-function root_by_tokens(name, content) {
-	let tokens = read_tokens(content, jsonc.tokens(content));
-	let whole = {}, texts = {};
-	let list = joined(tokens, whole, texts);
+// an include directive or with what tidied() takes away.
+function root_as_read(name, content) {
+	let text = spliced(content);
+	let root = null;
 
-	for (let path, text in texts)
-		if (length(filter(NO_START, word => index(text ?? '', word) >= 0)))
-			whole[path] = true;
+	if (text == null)
+		return null;
 
-	if (length(whole))
-		list = joined(tokens, whole, texts);
-
-	let root = value_of(content, list)?.value;
+	try {
+		root = json(text);
+	}
+	catch (e) {
+		try {
+			root = json(tidied(text));
+		}
+		catch (e) {
+			return null;
+		}
+	}
 
 	root = type(root) == 'object' ? root[CONFIGS[name].root] : null;
 
@@ -844,7 +914,7 @@ function root_by_tokens(name, content) {
 function all_warnings(name, content, quick) {
 	let found = [];
 	let plain = CONFIGS[name]?.dhcp ? root_of(name, content) : null;
-	let root = plain ?? (CONFIGS[name]?.dhcp && !quick ? root_by_tokens(name, content ?? '') : null);
+	let root = plain ?? (CONFIGS[name]?.dhcp && !quick ? root_as_read(name, content ?? '') : null);
 
 	if (!root)
 		return found;
@@ -878,7 +948,7 @@ function all_warnings(name, content, quick) {
 	}
 
 	// Of a text that only Kea can read no more is told than what keeps the daemon from
-	// starting: a file it includes may have been left out here.
+	// starting.
 	if (!plain)
 		return found;
 

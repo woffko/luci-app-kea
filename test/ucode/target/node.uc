@@ -175,6 +175,41 @@ test('switches of Kea nobody has committed yet are neither read nor committed', 
 	equal(cursor(ctx.uci_dir, ctx.root + '/none').get('kea', 'dhcp4', 'disabled'), null);
 });
 
+test('the end of the processes of a service is waited for, and only of those', () => {
+	let instances = { owsync: { running: true, pid: 71 }, keepalived: { running: true, pid: 72 }, old: { running: false, pid: 73 } };
+	let ctx = { ...with_cluster(PEER + GROUP), service_list: name => ({ [name]: { instances } }) };
+
+	equal([ node.processes(ctx, 'ha-cluster', 'owsync'), node.processes(ctx, 'ha-cluster'), node.processes(ctx, 'ha-cluster', 'old') ],
+		[ [ 71 ], [ 71, 72 ], [] ]);
+
+	config.mkdir_p(ctx.root + '/proc/71', 0o755);
+	ok(node.ended(ctx, [], 'owsync'));
+	ok(node.ended(ctx, [ 71, 72 ], 'owsync'));
+
+	// Another program may have got the number since.
+	fs.writefile(ctx.root + '/proc/71/cmdline', '/usr/sbin/crond\0-f\0');
+	ok(node.ended(ctx, [ 71 ], 'owsync'));
+
+	let begin = service.uptime();
+
+	fs.writefile(ctx.root + '/proc/71/cmdline', '/usr/bin/owsync\0daemon\0');
+	system(`(sleep 1; rm ${ctx.root}/proc/71/cmdline) >/dev/null 2>&1 &`);
+	ok(node.ended(ctx, [ 71 ], 'owsync'));
+	ok(service.uptime() - begin >= 0.8, 'it was waited for');
+});
+
+test('the shared file is passed on when the list of the running owsync has it', () => {
+	let ctx = with_cluster(PEER + GROUP);
+
+	config.mkdir_p(ctx.root + '/var/run/ha-cluster', 0o755);
+
+	for (let conf, expected in { '': false, 'include=dhcp\n': false, 'include=dhcp\ninclude=kea-pair\n': true, 'include=kea*\n': true,
+	                             'include=kea*\nexclude=kea-pair\n': false }) {
+		fs.writefile(ctx.root + '/var/run/ha-cluster/owsync.conf', 'port=4321\n' + conf);
+		equal(node.passed_on(ctx), expected, conf);
+	}
+});
+
 test('a group that was switched off, a pattern and an exclusion are left as they are', () => {
 	for (let content in [ PEER + GROUP + "config sync_group 'mine'\n\toption enabled '0'\n\tlist config_files 'kea-pair'\n",
 	                      PEER + "config sync_group 'all'\n\tlist config_files 'kea*'\n",

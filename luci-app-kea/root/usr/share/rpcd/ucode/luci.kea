@@ -202,7 +202,7 @@ const methods = {
 	},
 
 	setInitAction: {
-		args: { action: 'action', anyway: false },
+		args: { action: 'action', anyway: false, running: false },
 		call: function(request) {
 			// A start is a reload for the daemons that run.
 			if (request.args.action in [ 'start', 'reload', 'restart' ] && !request.args.anyway) {
@@ -212,7 +212,7 @@ const methods = {
 					return { result: false, error: 'the partner cannot stand in', reason };
 			}
 
-			return changes.init_action(ctx, request.args.action);
+			return changes.init_action(ctx, request.args.action, request.args.running);
 		}
 	},
 

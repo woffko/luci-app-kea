@@ -18,6 +18,9 @@ import * as setup from 'luci.kea.setup';
 const INIT_ACTIONS = [ 'enable', 'disable', 'start', 'stop', 'restart', 'reload' ];
 const CONFLICT_SERVICES = [ 'dnsmasq', 'odhcpd' ];
 
+// How long a daemon may take to end, in seconds: procd kills it after five.
+const ENDS = 6;
+
 function init_script(ctx, name) {
 	return ctx.init_dir + '/' + name;
 }
@@ -362,7 +365,11 @@ export function taken_back(ctx, name) {
 // because Kea was made to read its files: true when its command succeeded.
 // Its failure is not a failure of the action.
 
-export function init_action(ctx, action, watched) {
+// With "running" it is for a Kea that runs, and is not done for one that was stopped
+// meanwhile: the answer has "stopped" then. A page cannot find that out by itself, since
+// somebody may stop Kea between its look and its call.
+
+export function init_action(ctx, action, watched, running) {
 	if (!init_installed(ctx, 'kea'))
 		return { result: false, error: 'Kea init script is not installed' };
 
@@ -376,7 +383,16 @@ export function init_action(ctx, action, watched) {
 
 	let captured = reads_files ? reading(ctx, watched) : null;
 
+	if (running && !any_running(instances(ctx, 'kea')))
+		return { result: false, stopped: true };
+
 	let status = run_init(ctx, 'kea', action);
+
+	// The script only has procd tell the daemons. Until they have ended they count as
+	// running, and one that is started or reloaded then runs again: a page that looks
+	// after this has to see that Kea is stopped.
+	for (let i = 0; status == 0 && action == 'stop' && i < (ctx.ends ?? ENDS) * 20 && any_running(instances(ctx, 'kea')); i++)
+		sleep(50);
 
 	if (status == 0 && captured)
 		note_reading(ctx, captured);

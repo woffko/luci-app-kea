@@ -171,6 +171,21 @@ landed.
   between the deletion of the file and the end of the `owsync` that had it in its
   list. `0.17.4` has that as well. The removal waits for that end now. The test
   has the session take place at just that moment, and fails with the former code.
+- Two agents looked at these last corrections, and two at what they had found. Ten
+  points, five of them new in this version. **Stop** while the last file was checked
+  was undone all the same, since `procd` says of a daemon that is ending that it runs:
+  a stand-in that took more than 3 ms to end was started again. The settings Kea does
+  not start with took three seconds and 120 MB to find with 5000 reservations in an
+  included file, and could be wrong when a piece of them stood in a large one. The
+  included files are put in their places now before the text is read: 0.6 seconds and
+  10 MB, and the same answer as for the plain text in 14,000 random ones.
+- One more agent looked at that, and **Stop** was undone still, when it was pressed while
+  the page asked what waits. Three corrections had made the gap smaller from the side of
+  the page, which cannot close it. The command itself says now that it is for a Kea that
+  runs, and the backend looks right before it acts. On real Kea, with a **Stop** put
+  right before the command, **Reload**, **Restart** and **Start** had all started it
+  again, and none does now. The next agent put a **Stop** before each call that a page
+  makes, in 749 places, and found nothing but the two exceptions that are meant so.
 
 ## 2026-12-28: Release `v0.17.4`
 

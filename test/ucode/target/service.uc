@@ -148,10 +148,52 @@ test('an existing API password is kept, and stop does not need one', () => {
 	equal(service.init_action(ctx, 'restart'), { result: true });
 	equal(fs.readfile(ctx.api_password), secret);
 
+	procd = {};
 	fs.unlink(ctx.api_password);
 	equal(service.init_action(ctx, 'stop'), { result: true });
 	equal(fs.access(ctx.api_password), null);
 	equal(init_log(), [ 'kea start', 'kea restart', 'kea stop' ]);
+});
+
+// Until then procd says that it runs, and would start it again at a reload.
+test('stop comes back when the daemons have ended, or after some seconds', () => {
+	let until = service.uptime() + 0.5;
+	let ending = { ...ctx, service_list: () => ({ kea: { instances: { dhcp4: { running: service.uptime() < until } } } }) };
+
+	equal([ service.init_action(ending, 'stop'), service.services(ending).dhcp4.running ], [ { result: true }, false ]);
+
+	let begin = service.uptime();
+
+	ending = { ...ctx, ends: 0.3, service_list: () => ({ kea: { instances: { dhcp4: { running: true } } } }) };
+	equal(service.init_action(ending, 'stop'), { result: true });
+
+	// Nobody waits after anything else.
+	for (let action in [ 'enable', 'reload', 'restart' ])
+		equal(service.init_action({ ...ending, ends: 60 }, action), { result: true });
+
+	ok(service.uptime() - begin < 5, `${service.uptime() - begin}`);
+	fs.writefile(root + '/init.log', 'kea start\nkea restart\nkea stop\n');
+});
+
+// A page may have asked what runs a moment before somebody pressed Stop.
+test('what is for a Kea that runs is not done for one that was stopped', () => {
+	let listed = null;
+	let there = { ...ctx, service_list: () => ({ kea: { instances: listed } }) };
+
+	for (let state in [ null, {}, { dhcp4: { running: false } } ]) {
+		listed = state;
+
+		for (let action in [ 'start', 'reload', 'restart' ])
+			equal([ state, service.init_action(there, action, null, true) ], [ state, { result: false, stopped: true } ]);
+	}
+
+	equal(init_log(), [ 'kea start', 'kea restart', 'kea stop' ]);
+	equal(service.init_action(there, 'start'), { result: true });
+
+	listed = { dhcp4: { running: false }, dhcp6: { running: true } };
+	equal(service.init_action(there, 'reload', null, true), { result: true });
+	equal(init_log(), [ 'kea start', 'kea restart', 'kea stop', 'kea start', 'kea reload' ]);
+	fs.writefile(root + '/init.log', 'kea start\nkea restart\nkea stop\n');
 });
 
 test('a failing init script is reported', () => {

@@ -488,6 +488,16 @@ main(async (page) => {
 
 		state.replies = { getWaiting: { waiting: [ item, doomed ] }, getWaitingRaw: { waiting: [ { ...doomed, name: "dhcp4", warnings: [] }, doomed ] } };
 
+		/* One that is switched off is to stop, and nobody is asked about it. */
+		state.on = [];
+		state.blocked = [];
+		await openPage(page, "dhcp4", "Kea DHCPv4");
+		await footerButton(page, "Save & Apply").click();
+		await page.waitForTimeout(2000);
+		assert.equal(await page.locator(".modal").isVisible(), false);
+		assert.deepEqual(state.blocked, [ "setInitAction" ]);
+		state.on = [ "dhcp6" ];
+
 		for (const press of [
 			async () => {
 				await openPage(page, "dhcp4", "Kea DHCPv4");
@@ -508,6 +518,7 @@ main(async (page) => {
 			assert.deepEqual(state.blocked, []);
 		}
 
+		state.on = [];
 		ok("before a reload or a restart stops another daemon the user is asked, too");
 
 		/* Somebody broke a file by hand, and no note tells of that one. */

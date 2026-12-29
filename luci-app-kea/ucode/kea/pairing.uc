@@ -2815,7 +2815,8 @@ export function leave(env, memory) {
 	let deadline = env.mono() + FAREWELL;
 
 	// There is no later look to make up for it: a session of the partner may
-	// be under way, or have just changed the file.
+	// be under way, or have just changed the file. That one is dated later then, and
+	// takes the place of this one in the session, which ends well all the same.
 	while (true) {
 		let seen = fs.readfile(shared_file(env.ctx));
 		let read = read_shared(env);
@@ -2824,9 +2825,13 @@ export function leave(env, memory) {
 			return;
 
 		memory.state = pair.merge(memory.state, read.state);
-		pair.say_goodbye(memory.state, identity(env, memory).name);
 
-		if (write_shared(env, pair.encode(memory.state), seen) && env.push(SESSION))
+		let me = identity(env, memory).name;
+
+		pair.say_goodbye(memory.state, me);
+
+		if (write_shared(env, pair.encode(memory.state), seen) && env.push(SESSION) &&
+		    (!memory.state.nodes[me] || read_shared(env).state?.nodes?.[me]?.left))
 			return;
 
 		if (env.mono() >= deadline)

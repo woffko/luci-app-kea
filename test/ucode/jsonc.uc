@@ -19,6 +19,14 @@ test('comment markers inside strings are kept', () => {
 	equal(strip_comments(text), text);
 });
 
+// A line without a sign of a comment is not looked at one by one.
+test('what goes on over several lines is followed there', () => {
+	equal(strip_comments('[ /* x\n"\n// y\n*/ 1, # z\n2 ]'), '[  1, \n2 ]');
+	equal(strip_comments('[ "a\nb\n# c\nd", 1 ] # e\n"f"'), '[ "a\nb\n# c\nd", 1 ] \n"f"');
+	equal(strip_comments('"a\\\n" # b\n"c\\"\n# d" # e'), '"a\\\n" \n"c\\"\n# d" ');
+	equal(strip_comments('1 /* */ 2 /* \n */ 3 /*/ 4 */ 5 //\n6'), '1  2  3  5 \n6');
+});
+
 test('text without comments is returned unchanged, including non-ASCII', () => {
 	let text = "{ \"name\": \"кабинет\" }\n";
 

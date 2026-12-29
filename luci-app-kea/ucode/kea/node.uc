@@ -149,6 +149,12 @@ export function joining(ctx) {
 	return uci_bool(committed(ctx).get('ha-cluster', 'config', 'sync_join'), false);
 };
 
+// Whether the owsync that runs has the shared file in its list
+export function passed_on(ctx) {
+	return length(filter(conf_values(ctx, 'include'), pattern => covers(pattern, SHARED_NAME))) > 0 &&
+		!length(filter(conf_values(ctx, 'exclude'), pattern => covers(pattern, SHARED_NAME)));
+};
+
 // Whether the shared file gets to the partner: "ok", or what is missing.
 //   joining      this node is taking over the files of the cluster
 //   no-cluster   ha-cluster is not installed, or not set up for two nodes
@@ -160,10 +166,7 @@ function transport(ctx) {
 	if (!fs.access(ctx.root + OWSYNC, 'x') || !length(conf_values(ctx, 'peer')))
 		return 'no-cluster';
 
-	let listed = length(filter(conf_values(ctx, 'include'), pattern => covers(pattern, SHARED_NAME))) > 0 &&
-		!length(filter(conf_values(ctx, 'exclude'), pattern => covers(pattern, SHARED_NAME)));
-
-	return listed ? 'ok' : 'not-listed';
+	return passed_on(ctx) ? 'ok' : 'not-listed';
 }
 
 // Hold a session with every partner now. ha-cluster looks for changes every
@@ -328,18 +331,22 @@ export function cluster_runs(ctx) {
 	return has_running(instances_of(ctx, 'ha-cluster'));
 };
 
-// The number of the process that passes the files between the nodes, or null
-export function transport_pid(ctx) {
-	let state = instances_of(ctx, 'ha-cluster').owsync;
+// The processes that procd has for a service, or for one instance of it
+export function processes(ctx, name, instance) {
+	let pids = [];
 
-	return state?.running == true ? state.pid : null;
+	for (let key, state in instances_of(ctx, name))
+		if ((instance == null || key == instance) && state?.running == true && state.pid != null)
+			push(pids, state.pid);
+
+	return pids;
 };
 
-// Wait until that process has ended, some ten seconds at most: procd kills one that
-// takes five. Returns whether it has.
-export function transport_ended(ctx, pid) {
+// Wait until these have ended, some ten seconds at most: procd kills one that takes
+// five. "words" stands in their command line. Returns whether they have.
+export function ended(ctx, pids, words) {
 	for (let i = 0; i < 100; i++) {
-		if (pid == null || index(fs.readfile(`${ctx.root}/proc/${pid}/cmdline`) ?? '', 'owsync') < 0)
+		if (!length(filter(pids, pid => index(fs.readfile(`${ctx.root}/proc/${pid}/cmdline`) ?? '', words) >= 0)))
 			return true;
 
 		sleep(100);

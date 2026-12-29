@@ -6,55 +6,85 @@
 
 const QUOTE = 34, HASH = 35, STAR = 42, SLASH = 47, BACKSLASH = 92, NEWLINE = 10;
 
+function has_marks(text) {
+	return index(text, '#') >= 0 || index(text, '//') >= 0 || index(text, '/*') >= 0;
+}
+
 // Return the text with all comments removed. Line comments leave their
 // newline in place so that line numbers in parser errors stay correct.
+// A line that has none is taken as a whole: sign by sign, half a megabyte takes most
+// of a second on a PC, and a file often has a comment only at its top.
 export function strip_comments(text) {
+	if (!has_marks(text))
+		return text;
+
 	let out = [];
-	let start = 0;
-	let in_string = false;
-	let escaped = false;
-	let len = length(text);
+	let in_string = false, in_comment = false;
+	let lines = split(text, '\n');
 
-	for (let i = 0; i < len; i++) {
-		let ch = ord(text, i);
+	for (let n, line in lines) {
+		if (n < length(lines) - 1)
+			line += '\n';
 
-		if (in_string) {
-			if (escaped)
-				escaped = false;
-			else if (ch == BACKSLASH)
-				escaped = true;
-			else if (ch == QUOTE)
-				in_string = false;
+		if (in_comment) {
+			let end = index(line, '*/');
 
+			if (end < 0)
+				continue;
+
+			in_comment = false;
+			line = substr(line, end + 2);
+		}
+
+		if (!has_marks(line) && index(line, '\\') < 0) {
+			if (length(split(line, '"')) % 2 == 0)
+				in_string = !in_string;
+
+			push(out, line);
 			continue;
 		}
 
-		if (ch == QUOTE) {
-			in_string = true;
+		let start = 0;
+		let escaped = false;
+		let len = length(line);
+
+		for (let i = 0; i < len; i++) {
+			let ch = ord(line, i);
+
+			if (in_string) {
+				if (escaped)
+					escaped = false;
+				else if (ch == BACKSLASH)
+					escaped = true;
+				else if (ch == QUOTE)
+					in_string = false;
+			}
+			else if (ch == QUOTE) {
+				in_string = true;
+			}
+			else if (ch == HASH || (ch == SLASH && ord(line, i + 1) == SLASH)) {
+				push(out, substr(line, start, i - start));
+				start = ord(line, len - 1) == NEWLINE ? len - 1 : len;
+				break;
+			}
+			else if (ch == SLASH && ord(line, i + 1) == STAR) {
+				let end = index(substr(line, i + 2), '*/');
+
+				push(out, substr(line, start, i - start));
+
+				if (end < 0) {
+					in_comment = true;
+					start = len;
+					break;
+				}
+
+				start = i + 2 + end + 2;
+				i = start - 1;
+			}
 		}
-		else if (ch == HASH || (ch == SLASH && ord(text, i + 1) == SLASH)) {
-			push(out, substr(text, start, i - start));
 
-			while (i < len && ord(text, i) != NEWLINE)
-				i++;
-
-			start = i;
-			i--;
-		}
-		else if (ch == SLASH && ord(text, i + 1) == STAR) {
-			push(out, substr(text, start, i - start));
-			i += 2;
-
-			while (i < len && !(ord(text, i) == STAR && ord(text, i + 1) == SLASH))
-				i++;
-
-			i++;
-			start = i + 1;
-		}
+		push(out, substr(line, start));
 	}
-
-	if (start < len)
-		push(out, substr(text, start));
 
 	return join('', out);
 };

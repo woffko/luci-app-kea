@@ -149,7 +149,7 @@ var callHaNodes = rpc.declare({
 var callInitAction = rpc.declare({
 	object: "luci.kea",
 	method: "setInitAction",
-	params: [ "action", "anyway" ],
+	params: [ "action", "anyway", "running" ],
 	expect: { "": {} }
 });
 
@@ -232,6 +232,13 @@ function isEnabled(services, name) {
 	var service = services && services[name];
 
 	return !!(service && (service.enabled === true || service.enabled === 1));
+}
+
+/* Whether a daemon is switched off, which is not known of every one. */
+function isOff(services, name) {
+	var service = services && services[name];
+
+	return !!(service && (service.enabled === false || service.enabled === 0));
 }
 
 function anyRunning(services) {
@@ -917,33 +924,30 @@ return baseclass.extend({
 	 * daemon with a change alone is followed by a restart, and "left" has those that
 	 * still wait because the user said no to that, or because it was not done.
 	 *
-	 * A reload is for a Kea that runs, and so is a restart with "running": procd
-	 * would start one that somebody stopped while the question stood there. It
-	 * resolves to { stopped: true } then, and nothing was done, as for each of them when
-	 * Kea is stopped while its files are checked.
+	 * A reload is for a Kea that runs, and so is a restart with "running", which says
+	 * that it ran a moment ago: procd would start one that somebody stopped meanwhile.
+	 * It resolves to { stopped: true } then, and nothing was done. The same goes for each
+	 * of them when Kea ran at first, but for a Start or a Restart that the user said yes
+	 * to after that. The backend looks whether it runs, right before it acts.
 	 */
 	reloadKea: function(action, warnings, running) {
 		var self = this;
 		var title = { start: _("Start Kea"), reload: _("Reload Kea"), restart: _("Restart Kea") }[action];
 		var anyway = { start: _("Start anyway"), reload: _("Reload anyway"), restart: _("Restart anyway") }[action];
 		var started = [];
+		/* Whether it is for a Kea that runs. */
+		var only = false;
 		/* Resolves to null when it is to go on, and to the answer otherwise. */
 		var ask = function(title, message, anyway) {
 			return dialogs.ask(title, message, anyway).then(function(yes) {
-				if (!yes)
-					return { later: true };
+				only = action === "reload" || !!running;
 
-				if (action !== "reload" && !running)
-					return null;
-
-				return callServices().then(function(services) {
-					return anyRunning(services) ? null : { result: false, stopped: true };
-				}, untold);
+				return yes ? null : { later: true };
 			});
 		};
 		/* On a pair it is up to the user when the partner cannot stand in. */
 		var act = function(action, title, anyway) {
-			return callInitAction(action, false).catch(unanswered).then(function(result) {
+			return callInitAction(action, false, only).catch(unanswered).then(function(result) {
 				if (!result || !result.reason)
 					return result;
 
@@ -951,17 +955,28 @@ return baseclass.extend({
 					E("p", {}, [ RELOAD_REASONS[result.reason] || RELOAD_REASONS["partner-away"] ]),
 					E("p", {}, _("Clients may get no answer until Kea has read its files and is ready again, usually for less than half a minute. Addresses in use stay valid."))
 				], anyway).then(function(end) {
-					return end || callInitAction(action, true).catch(unanswered);
+					return end || callInitAction(action, true, only).catch(unanswered);
 				});
 			});
 		};
 
-		return this.getWaiting().then(function(found) {
+		/* What runs comes first: these are answered one after the other. */
+		return Promise.all([
+			callServices().catch(untold),
+			this.getWaiting()
+		]).then(function(data) {
+			var services = data[0];
+			var found = data[1];
 			var files = {};
 
 			/* Nobody could be asked about a daemon that would stop. */
-			if (found.error)
-				return found;
+			if (found.error || services.error)
+				return found.error ? found : services;
+
+			only = anyRunning(services);
+
+			if (running && !only)
+				return { result: false, stopped: true };
 
 			Object.keys(warnings || {}).forEach(function(name) {
 				files[name] = { warnings: warnings[name] };
@@ -974,9 +989,15 @@ return baseclass.extend({
 					started.push(item.name);
 			});
 
-			return self.checkFiles(Object.keys(warnings || {})).then(function(checked) {
+			return self.checkFiles(services, Object.keys(warnings || {})).then(function(checked) {
 				if (!checked)
 					return { result: false, stopped: true };
+
+				/* One that is switched off is to stop. */
+				Object.keys(files).forEach(function(name) {
+					if (isOff(services, name))
+						delete files[name];
+				});
 
 				Object.keys(checked).forEach(function(name) {
 					var noted = (files[name] || {}).warnings;
@@ -1007,18 +1028,19 @@ return baseclass.extend({
 					return result;
 
 				/* For these a reload was nothing: their file is the one they were started with. */
-				return act("restart", _("Restart Kea"), _("Restart anyway")).then(function(again) {
-					var undone = again && (again.untold || again.refused);
+				only = true;
 
-					if (again && !undone && (again.result || again.unanswered || again.stopped))
+				return act("restart", _("Restart Kea"), _("Restart anyway")).then(function(again) {
+					var refused = again && again.refused;
+
+					if (again && !refused && (again.result || again.unanswered || again.stopped))
 						return again;
 
-					/* What these say of the restart is not true of the reload before it. */
-					if (undone)
-						notify(_("Kea was not restarted: %s.").format(again.refused ?
-							_("this user has no permission for it") : _("no answer")), "danger");
+					/* What this says of the restart is not true of the reload before it. */
+					if (refused)
+						notify(_("Kea was not restarted: %s.").format(_("this user has no permission for it")), "danger");
 
-					if (undone || (again && again.later))
+					if (refused || (again && again.later))
 						self.tellLeft(result.left);
 					else
 						notify(_("%s had to be started again for its configuration, and that failed. Check the system log.")
@@ -1039,28 +1061,29 @@ return baseclass.extend({
 	 * What Kea says of the file of every daemon that runs and is to go on, by name, but
 	 * for those of "known": see whyStops(). One after the other, as each takes a run of
 	 * Kea, and the browser waits only so long for what it asks for at once. Resolves to
-	 * null when Kea was stopped in that time: nobody wants it started again then.
+	 * null when Kea was stopped in that time: nobody wants it started again then. For a
+	 * user who may not have the files checked it fails, as what follows would.
 	 */
-	checkFiles: function(known) {
-		return callServices().then(function(services) {
-			var files = {};
-			var names = Object.keys(services).filter(function(name) {
-				return known.indexOf(name) < 0 && isRunning(services, name) &&
-					services[name].enabled !== false && services[name].enabled !== 0;
-			});
+	checkFiles: function(services, known) {
+		var files = {};
+		var names = Object.keys(services).filter(function(name) {
+			return known.indexOf(name) < 0 && isRunning(services, name) && !isOff(services, name);
+		});
 
-			return names.reduce(function(before, name) {
-				return before.then(function() {
-					return callGetConfigRaw(name);
-				}).then(function(file) {
+		return names.reduce(function(before, name) {
+			return before.then(function() {
+				return callGetConfigRaw(name).then(function(file) {
 					files[name] = file || { error: _("no answer") };
 				}, function(err) {
+					if (changes.isDenied(err))
+						throw err;
+
 					files[name] = { error: (err && err.message) || String(err) };
 				});
-			}, Promise.resolve()).then(function() {
-				return !names.length ? files : callServices().then(function(after) {
-					return anyRunning(after) ? files : null;
-				});
+			});
+		}, Promise.resolve()).then(function() {
+			return !names.length ? files : callServices().then(function(after) {
+				return anyRunning(after) ? files : null;
 			});
 		});
 	},
@@ -1314,7 +1337,7 @@ return baseclass.extend({
 				return stopped.indexOf(name) < 0;
 			});
 
-			return self.reloadKea("reload", warnings).then(function(result) {
+			return self.reloadKea("reload", warnings, true).then(function(result) {
 				var note;
 
 				if (result && result.later)

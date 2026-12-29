@@ -481,9 +481,8 @@ LuCI has one dialog, and tells nobody when another one takes its place or
 something hides it. A question of the pages counts as answered with no then: the
 page would stay locked for ever, and a yes to a question that nobody sees is
 none. The dialog of the changes that wait does not open over such a question.
-Before Kea is reloaded or started again after a yes, the page asks once more
-whether it runs. It may have been stopped while the question stood there, and a
-reload would start it.
+Kea may have been stopped while the question stood there, and a reload would start
+it. How that is kept from happening is told below.
 
 A reload is for all daemons, whichever page asks for it. procd starts each one
 again whose file has changed, whoever changed it. So before every reload, start or
@@ -495,15 +494,31 @@ daemon, and also when the file was changed by hand, of which there is no note. A
 file that was saved a moment before was checked then, and is not checked again. A
 daemon that runs already with such a file is asked about each time, and one that is
 switched off is not: it is to stop. The checks take as long as Kea does for them.
-When Kea is stopped meanwhile, on this page or elsewhere, it is not started again.
 Afterwards the page looks at every daemon that ran before.
+
+When Kea is stopped meanwhile, on this page or in another tab, it is not started
+again. A look of the page is not enough for that: between it and the command there is
+always room for a press on **Stop**. So the command says whether it is for a Kea that
+runs ("running" of `setInitAction`), and the backend looks right before it carries it
+out, and answers "stopped" otherwise. `rpcd` does one call after the other, so nothing
+from a page can come in between. The page says so when Kea ran at its first look. It does
+not when Kea was stopped from the start, which **Start**, **Restart** and **Reload** on
+the Services page then start, nor for a **Start** or **Restart** there that got a yes to
+a question, since that is the later word. `stop` in the backend comes back only when the
+daemons have ended (six seconds at most, `procd` kills one after five): the init script
+does not wait for them, `procd` lists one that is ending as running, and starts it again
+at a reload. A stop from a shell comes back at once, so there these few milliseconds
+remain. The service of a pair does not use "running", since its reload also brings back
+a daemon that ended with a version of the partner. A **Stop** on the node that takes
+such a version, in the second in which Kea checks it there, is undone, as in `0.17.4`.
 
 Kea takes texts that the JSON reader of ucode does not: with an include directive,
 with several commas in a row, or with a number such as `.5`. In these the settings Kea
-does not start with are found by its own rules, also in the files that are included
-(see [Who may see and do what](#who-may-see-and-do-what) for how a text is read so).
-That takes a second for half a megabyte, so it is done only for a text that Kea has
-accepted, and not for the list of what waits, which every page asks for.
+does not start with are found all the same: the comments go, the included files take
+the places of the directives, the commas and the numbers outside of strings are written
+as the reader wants them, and it gets the whole. With half a megabyte this takes up to
+half a second on a PC, so it is done only for a text that Kea has accepted, and not for
+the list of what waits, which every page asks for.
 
 LuCI waits 20 seconds for an answer, and a router can take longer to check a
 large file. The page says so then, instead of nothing: the file may have been
@@ -1064,6 +1079,12 @@ had the shared one in its list has ended, which takes `procd` a moment after
 the reload of `ha-cluster` (at most ten seconds are waited). Until `0.17.4` they
 were deleted at once. A session in that moment passed the deletion on, the
 partner lost the last word before it had read it, and sent its own copy back.
+Two more things could cost the last word, and are looked after: a file of the
+partner that was written in the moment before the session, which takes the place
+of the one with the last word, and the service of this node when it is in the
+middle of a look, and would say in the next one that the node is there. A pattern
+in the list, such as `kea*`, is somebody's own, and stays. The file does come back
+then, and has to be deleted by hand once the pattern is out.
 Kea and its files stay. A service that was only stopped says nothing: the
 partner notices with the next change, which does not arrive.
 
