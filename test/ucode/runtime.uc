@@ -143,6 +143,32 @@ function names(reply) {
 	return map(reply.items, item => item.hostname);
 }
 
+test('leases that are too many for one answer are left out, and it says so', () => {
+	let own = config.context({ root: root + '/many', clock: () => NOW });
+	let long = replace(sprintf('%180s', ''), ' ', 'n');
+	let lines = map(split(sprintf('%2500s', ''), ''), (all, i) => lease(sprintf('10.%d.%d.1', i / 250, i % 250), i < 1000 ? 'short' : 'name'));
+
+	config.mkdir_p(own.lease_dir, 0o750);
+	fs.writefile(own.lease_dir + '/kea-leases4.csv', file4(lines));
+
+	let some = runtime.leases(own).dhcp4;
+
+	equal([ some.count, length(some.items) < 2500, some.truncated ], [ 2500, true, true ]);
+	fs.writefile(own.lease_dir + '/kea-leases4.csv', file4(map(lines, line => replace(replace(line, 'short', long), 'name', long))));
+
+	let few = runtime.leases(own);
+
+	equal([ few.dhcp4.count, few.dhcp4.truncated ], [ 2500, true ]);
+	// Both protocols have to go into the 1 MB of ubus.
+	ok(length(sprintf('%J', few.dhcp4)) < 480 * 1024 && length(few.dhcp4.items) > 500, `${length(few.dhcp4.items)}`);
+	fs.writefile(own.lease_dir + '/kea-leases4.csv', file4(slice(lines, 0, 20)));
+	equal([ length(runtime.leases(own).dhcp4.items), runtime.leases(own).dhcp4.truncated ], [ 20, false ]);
+
+	// Declined addresses are the shortest entries.
+	fs.writefile(own.lease_dir + '/kea-leases4.csv', file4(map(lines, (line, i) => sprintf('10.%d.%d.1,,,600,1794541576,9,0,0,,1,,0', i / 250, i % 250))));
+	equal([ length(runtime.leases(own).dhcp4.items), runtime.leases(own).dhcp4.truncated ], [ 2000, true ]);
+});
+
 test('without lease files there is nothing to show, and no error', () => {
 	let reply = runtime.leases(ctx);
 
@@ -284,6 +310,30 @@ test('a secret of the configuration that Kea logs is masked', () => {
 		fs.unlink(conf);
 	else
 		fs.writefile(conf, before);
+});
+
+test('no secret takes a line out of the log, or what stands in front of the message', () => {
+	let own = config.context({ root: root + '/quiet', sbin_dir: root + '/no-sbin', log_reader: () => join('\n', LOG) });
+	let conf = config.path(own, 'ctrl_agent');
+	let clean = runtime.log(own, 30);
+
+	config.mkdir_p(own.conf_dir, 0o755);
+
+	for (let password in [ 'kea', 'dhcp', '-', '2026', 'kea-dhcp6', 'INFO', 'Fri Nov 13' ]) {
+		fs.writefile(conf, sprintf('{ "Control-agent": { "password": %J } }', password));
+
+		let lines = runtime.log(own, 30).lines;
+
+		equal(map(lines, line => [ line.time, line.daemon, line.severity ]), map(clean.lines, line => [ line.time, line.daemon, line.severity ]), password);
+	}
+
+	// What it says is masked, line by line.
+	fs.writefile(conf, '{ "Control-agent": { "password": "something", "b-password": "started\\nsome" } }');
+
+	let texts = map(runtime.log(own, 30).lines, line => line.text);
+
+	equal([ length(texts), texts[2] ], [ 3, '******** without a logger prefix' ]);
+	fs.unlink(conf);
 });
 
 test('the last Kea messages are returned, oldest first, and nothing else', () => {

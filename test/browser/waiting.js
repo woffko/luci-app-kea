@@ -206,7 +206,7 @@ main(async (page) => {
 		await footerButton(page, "Save").click();
 		await expectNotification(page, "Kea service settings saved, not applied yet");
 		await openNote();
-		assert.match(await page.locator(".modal .kea-waiting").textContent(), /is switched off and still runs/);
+		assert.match(await page.locator(".modal .kea-waiting").textContent(), /is switched off, and that is not applied yet/);
 		await page.locator(".modal button", { hasText: /^Save & Apply$/ }).click();
 		await expectNotification(page, "configuration saved and applied");
 		await row.locator("span", { hasText: /^Stopped$/ }).waitFor();

@@ -170,8 +170,8 @@ function replyKey(call) {
  * Keep the page from acting on the services of the target: the calls that
  * would do so are answered here, as failed, and noted in state.blocked.
  * While state.running is set, the page is also told that kea-dhcp4 is
- * running, so that what it does with a running daemon can be seen without
- * one.
+ * running, and every other daemon that is switched on, so that what it does
+ * with a running daemon can be seen without one.
  *
  * state.replies may hold answers for read calls that the target cannot
  * give, by method: { getDaemonState: {...} }. Each is the whole reply of
@@ -249,7 +249,9 @@ async function interceptServiceCalls(page, state) {
 				}
 				else if (answer.result && answer.result[1] && answer.result[1].services &&
 				         answer.result[1].services.dhcp4) {
-					answer.result[1].services.dhcp4.running = true;
+					Object.entries(answer.result[1].services).forEach(([ name, service ]) => {
+						service.running = service.running || service.enabled || name === "dhcp4";
+					});
 				}
 			});
 

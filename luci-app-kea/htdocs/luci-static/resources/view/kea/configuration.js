@@ -10,7 +10,8 @@
 var callConfigList = rpc.declare({
 	object: "luci.kea",
 	method: "getConfigList",
-	expect: { configs: {} }
+	expect: { configs: {} },
+	reject: true
 });
 
 function configTitle(item) {
@@ -56,7 +57,7 @@ function renderValidation(config) {
 
 return view.extend({
 	load: function() {
-		return L.resolveDefault(callConfigList(), {});
+		return L.resolveDefault(callConfigList(), null);
 	},
 
 	loadConfig: function(name) {
@@ -241,7 +242,7 @@ return view.extend({
 
 	render: function(configs) {
 		var self = this;
-		var items = configs.items || [];
+		var items = (configs || {}).items || [];
 		var selector = this.selector = E("select", {
 			"class": "cbi-input-select",
 			"change": function(ev) {
@@ -253,7 +254,7 @@ return view.extend({
 
 		this.editorNode = E("div", {}, items.length ?
 			E("div", { "class": "spinning" }, _("Loading...")) :
-			E("div", { "class": "cbi-section" }, _("No Kea config files were found.")));
+			configs ? E("div", { "class": "cbi-section" }, _("No Kea config files were found.")) : backend.noAnswer());
 
 		if (items.length)
 			this.loadConfig(items[0].name);

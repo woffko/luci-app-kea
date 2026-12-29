@@ -65,13 +65,15 @@ function leave() {
 }
 
 // Everything whose change makes a look worth while.
-function traces() {
+function traces(memory) {
 	let found = [ config.stat_revision(pairing.shared_file(ctx)), config.stat_revision('/etc/config/kea'),
 		sprintf('%J', service.asked(ctx)), join(' ', pairing.requested(ctx)) ];
 
 	// A file may be given the time that it had, but not that of its last change.
 	for (let name in config.CONFIG_ORDER)
-		push(found, config.stat_revision(config.path(ctx, name)), fs.stat(config.path(ctx, name))?.ctime);
+		push(found, config.stat_revision(config.path(ctx, name)), fs.stat(config.path(ctx, name))?.ctime,
+			// Written again within the second of its last change
+			memory.files?.[name]?.same === false);
 
 	return join('|', found);
 }
@@ -141,7 +143,7 @@ function run() {
 		if (pairing.watch_clock(env, memory))
 			next = 0;
 
-		let now = traces();
+		let now = traces(memory);
 
 		if (now != seen || env.mono() >= next) {
 			if (now != seen)

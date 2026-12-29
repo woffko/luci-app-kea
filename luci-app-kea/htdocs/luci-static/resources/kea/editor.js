@@ -645,14 +645,16 @@ function createView(familyName) {
 			if (!installed && current.state === "off")
 				return null;
 
-			return field(model.label("dnsNames"), checkbox(global, "dnsNames"), installed ?
+			/* Without an answer nobody knows what is installed. */
+			return field(model.label("dnsNames"), checkbox(global, "dnsNames"), installed || !this.status.hooks ?
 				_("Kea tells the kea-dnsmasq-hosts package about every lease, and dnsmasq then answers for the names of the clients in the local DNS. Kea loads the hook when it is restarted, which Save & Apply does.") :
 				_("Kea does not start with this setting: the hook library of kea-hook-run-script or the script of kea-dnsmasq-hosts is not installed. Switch it off, or install both packages."));
 		},
 
 		renderHa: function() {
 			var self = this;
-			var nodes = hatab.render(familyName, this.ha, this.status.hooks || {}, function() {
+			/* Without an answer nobody says that a package is not installed. */
+			var nodes = hatab.render(familyName, this.ha, this.status.hooks || { ha: true, lease_cmds: true }, function() {
 				self.renderHa();
 			}, this.cluster);
 
@@ -749,10 +751,11 @@ function createView(familyName) {
 				_("Remove the example subnet, example global options and example client class shipped with Kea, and save the configuration together with your current changes?"),
 				_("Remove and save"),
 				function() {
-					var config = self.buildConfig();
+					return backend.saveOnce(self, false, function() {
+						var config = self.buildConfig();
 
-					if (config)
-						return self.write(model.removeSamples(familyName, config), false);
+						return config ? self.write(model.removeSamples(familyName, config), false) : null;
+					});
 				});
 		},
 

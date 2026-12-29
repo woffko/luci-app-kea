@@ -231,6 +231,21 @@ main(async (page) => {
 		assert.deepEqual(said, [ false, false, true ]);
 		ok("where the partner cannot stand in the page asks, and does what the user says");
 
+		/* LuCI has one dialog: what it shows itself takes the place of the question. */
+		for (const instead of [ true, false ]) {
+			said.length = 0;
+			await applyAnyway(instead ? "607" : "608");
+			await alone.waitFor();
+			await page.evaluate((show) => document.defaultView.L.require("ui").then((ui) => show ? ui.showModal("Another dialog", []) : ui.hideModal()), instead);
+			await expectNotification(page, "configuration saved, not applied");
+			await page.waitForFunction(() => !document.getElementById("view").inert);
+			assert.deepEqual(said, [ false ]);
+			assert.equal(await page.locator(".modal", { hasText: "Another dialog" }).count(), instead ? 1 : 0);
+			await page.evaluate(() => document.defaultView.L.require("ui").then((ui) => ui.hideModal()));
+		}
+
+		ok("a question that another dialog replaces, or that is hidden, is a no, and the page takes input again");
+
 		/* A restart reaches every daemon, whether its file changed or not. */
 		await openPage(page, "services", "Kea Services");
 		said.length = 0;
@@ -417,6 +432,20 @@ main(async (page) => {
 		assert.deepEqual(state.blocked, []);
 		await openPage(page, "services", "Kea Services");
 		await page.locator("#view .kea-unanswered").waitFor();
+
+		for (const [ route, heading, method, guess ] of [
+			[ "services", "Kea Services", "getStatus", /Missing|Unavailable/ ],
+			[ "configuration", "Kea Configuration", "getConfigList", /No Kea config files were found/ ],
+			[ "leases", "Kea Leases", "getLeases", /No lease file yet|No leases/ ],
+			[ "import-dnsmasq", "Import dnsmasq Static Leases", "importDnsmasqDryRun", /No static leases were found/ ],
+			[ "overview", "Kea DHCP", "getLeases", /Kea keeps no leases yet/ ]
+		]) {
+			state.lost = [ method ];
+			await openPage(page, route, heading);
+			await page.locator("#view .kea-unanswered").first().waitFor();
+			assert.doesNotMatch(await page.locator("#view").textContent(), guess);
+		}
+
 		state.lost = [];
 		await openPage(page, "services", "Kea Services");
 		assert.equal(await page.locator("#view .kea-unanswered").count(), 0);

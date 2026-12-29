@@ -9,7 +9,8 @@
 var callStatus = rpc.declare({
 	object: "luci.kea",
 	method: "getStatus",
-	expect: { status: {} }
+	expect: { status: {} },
+	reject: true
 });
 
 var callServices = rpc.declare({
@@ -95,6 +96,11 @@ function badge(active, text, mutedText) {
 	}, active ? text : mutedText);
 }
 
+/* The same for what the router told, and "unknown" for what it did not. */
+function knownBadge(known, active, text, mutedText) {
+	return known ? badge(active, text, mutedText) : neutralBadge(_("unknown"));
+}
+
 function neutralBadge(text) {
 	return E("span", {
 		"style": "display:inline-block; min-width:6.5em; text-align:center; padding:.15rem .45rem; border-radius:.35rem; color:#555; background:#eee; font-weight:600"
@@ -104,10 +110,9 @@ function neutralBadge(text) {
 function actionButton(title, action, buttonClass, handler) {
 	return E("button", {
 		"class": "btn cbi-button " + buttonClass,
-		"click": function(ev) {
-			ev.preventDefault();
+		"click": ui.createHandlerFn(null, function() {
 			return handler(action);
-		}
+		})
 	}, title);
 }
 
@@ -156,10 +161,11 @@ function hasAnyRunningService(services) {
 	return false;
 }
 
+/* "services" and "status" are null as long as the router did not tell them. */
 function serviceRow(serviceDef, services, status, self) {
-	var service = services[serviceDef.name] || {};
-	var binaries = status.binaries || {};
-	var configs = status.configs || {};
+	var service = (services || {})[serviceDef.name] || {};
+	var binaries = (status || {}).binaries || {};
+	var configs = (status || {}).configs || {};
 	var binary = binaries[serviceDef.binary] || {};
 	var config = configs[serviceDef.config] || {};
 	var configured = service.section ? true : false;
@@ -168,7 +174,7 @@ function serviceRow(serviceDef, services, status, self) {
 	var running = boolValue(service.running);
 	var state = running ? (self.daemons || {})[serviceDef.name] : null;
 	var described = state ? backend.describeDaemon(state) : null;
-	var runtime = [ running ? badge(true, _("Running"), _("Stopped")) : badge(false, _("Running"), _("Stopped")) ];
+	var runtime = [ knownBadge(services, running, _("Running"), _("Stopped")) ];
 	var checkbox;
 
 	/* "Running" is what procd knows. Whether its sockets are open, only the daemon knows. */
@@ -199,14 +205,14 @@ function serviceRow(serviceDef, services, status, self) {
 			E("br"),
 			E("small", {}, [ serviceDef.process ])
 		]),
-		E("td", { "class": "td left" }, binary.installed ? badge(true, _("Installed"), _("Missing")) : badge(false, _("Installed"), _("Missing"))),
-		E("td", { "class": "td left" }, config.exists ? badge(true, _("Present"), _("Missing")) : badge(false, _("Present"), _("Missing"))),
+		E("td", { "class": "td left" }, knownBadge(status, binary.installed, _("Installed"), _("Missing"))),
+		E("td", { "class": "td left" }, knownBadge(status, config.exists, _("Present"), _("Missing"))),
 		E("td", { "class": "td left" }, configured ? E("label", {}, [
 			checkbox,
 			" ",
 			enabled ? _("Enabled") : _("Disabled"),
 			changed ? E("em", { "style": "margin-left:.35rem" }, _("pending")) : ""
-		]) : neutralBadge(_("Not configured"))),
+		]) : neutralBadge(services ? _("Not configured") : _("unknown"))),
 		E("td", { "class": "td left" }, runtime),
 		E("td", { "class": "td left" }, [ service.section || "-" ])
 	]);
@@ -215,7 +221,7 @@ function serviceRow(serviceDef, services, status, self) {
 return view.extend({
 	load: function() {
 		return Promise.all([
-			L.resolveDefault(callStatus(), {}),
+			L.resolveDefault(callStatus(), null),
 			L.resolveDefault(callServices(), null),
 			backend.getDaemonState()
 		]);
@@ -231,8 +237,9 @@ return view.extend({
 		]).then(function(data) {
 			/* Without an answer all stays as it was: "Stopped" or "Missing" would be a guess. */
 			self.answered = !!data[1];
-			self.status = data[0] || self.status || {};
-			self.services = data[1] || self.services || {};
+			self.unanswered = !data[0] || !data[1];
+			self.status = data[0] || self.status;
+			self.services = data[1] || self.services;
 			self.daemons = self.answered || !self.daemons ? data[2] || {} : self.daemons;
 
 			/* What the router has by now is no change any more. */
@@ -368,7 +375,7 @@ return view.extend({
 				return;
 			}
 
-			return self.handleInitAction("restart", _("Kea service settings saved, not applied yet. Apply them with Save & Apply, or with Unsaved Changes at the top of the page."));
+			return self.handleInitAction("restart", true);
 		});
 	},
 
@@ -377,19 +384,29 @@ return view.extend({
 		return this.refresh();
 	},
 
-	/* "later" is what to say when the user does not want it done now. */
-	handleInitAction: function(action, later) {
+	/* "switches" says that this is to apply the switches that were just saved. */
+	handleInitAction: function(action, switches) {
 		var self = this;
+		/* Only these have Kea read its files, and there is nothing to ask before the others. */
+		var reads = [ "start", "reload", "restart" ].indexOf(action) >= 0;
 
-		return (action === "stop" ? callInitAction(action).catch(backend.unanswered) :
-			backend.reloadKea(action)).then(function(result) {
+		return (reads ? backend.reloadKea(action, null, switches) :
+			callInitAction(action).catch(backend.unanswered)).then(function(result) {
 			changes.refresh();
 
 			if (result && result.later) {
-				if (typeof later === "string")
-					ui.addNotification(null, E("p", later), "info");
+				if (switches)
+					backend.notify(_("Kea service settings saved, not applied yet. Apply them with Save & Apply, or with Unsaved Changes at the top of the page."));
 
 				return self.refresh();
+			}
+
+			/* Somebody stopped Kea while the user was asked. */
+			if (result && result.stopped) {
+				return self.refresh().then(function() {
+					backend.notify(switches ? self.toldOfSwitches(self.answered ? [] : null) :
+						_("The service is not running; start it from the Services page."));
+				});
 			}
 
 			if (!result || !result.result) {
@@ -397,21 +414,28 @@ return view.extend({
 				return;
 			}
 
-			var left = (result.left || []).length > 0;
-			var says = backend.clusterNote(result);
+			return (reads ? backend.settled("Kea") : Promise.resolve({})).then(function(services) {
+				var left = (result.left || []).length > 0;
+				var idle = backend.idle(services);
+				var says = backend.clusterNote(result);
 
-			/* After a reload the user was told already which daemons go on as before. */
-			if (action !== "reload" || !left)
-				says = _("Kea init action completed.") + says;
+				/* It is not completed for one that does not run, nor when nobody knows. */
+				if (idle.length)
+					backend.tellIdle(idle, action);
 
-			if (says)
-				ui.addNotification(null, E("p", [ says.trim() ]), "info");
+				/* After a reload the user was told already which daemons go on as before. */
+				else if (services && (action !== "reload" || !left))
+					says = _("Kea init action completed.") + says;
 
-			/* No restart follows a Start. */
-			if (action === "start" && left)
-				backend.tellLeft(result.left);
+				if (says)
+					ui.addNotification(null, E("p", [ says.trim() ]), "info");
 
-			return self.refresh();
+				/* No restart follows a Start. */
+				if (action === "start" && left)
+					backend.tellLeft(result.left);
+
+				return self.refresh();
+			});
 		});
 	},
 
@@ -430,11 +454,11 @@ return view.extend({
 	},
 
 	renderInitSection: function() {
-		var status = this.status || {};
-		var services = this.services || {};
+		var known = this.status;
+		var status = known || {};
 		var initInstalled = boolValue(status.init_installed);
 		var initEnabled = boolValue(status.init_enabled);
-		var anyRunning = hasAnyRunningService(services);
+		var anyRunning = hasAnyRunningService(this.services || {});
 		var actions;
 
 		actions = [
@@ -452,7 +476,7 @@ return view.extend({
 		];
 
 		return E("div", { "class": "cbi-section" }, [
-			this.answered ? "" : E("p", { "class": "alert-message warning kea-unanswered" },
+			!this.unanswered ? "" : E("p", { "class": "alert-message warning kea-unanswered" },
 				_("The router gave no answer in time. What is shown here of the services may not be so: load the page again in a moment.")),
 			E("h3", _("Init Service")),
 			E("table", { "class": "table" }, [
@@ -469,10 +493,10 @@ return view.extend({
 						E("br"),
 						E("small", {}, "/etc/init.d/kea")
 					]),
-					E("td", { "class": "td left" }, initInstalled ? badge(true, _("Installed"), _("Missing")) : badge(false, _("Installed"), _("Missing"))),
-					E("td", { "class": "td left" }, initEnabled ? badge(true, _("Enabled"), _("Disabled")) : badge(false, _("Enabled"), _("Disabled"))),
-					E("td", { "class": "td left" }, anyRunning ? badge(true, _("Running"), _("Stopped")) : badge(false, _("Running"), _("Stopped"))),
-					E("td", { "class": "td left" }, initInstalled ? actions : neutralBadge(_("Unavailable")))
+					E("td", { "class": "td left" }, knownBadge(known, initInstalled, _("Installed"), _("Missing"))),
+					E("td", { "class": "td left" }, knownBadge(known, initEnabled, _("Enabled"), _("Disabled"))),
+					E("td", { "class": "td left" }, knownBadge(this.services, anyRunning, _("Running"), _("Stopped"))),
+					E("td", { "class": "td left" }, initInstalled ? actions : neutralBadge(known ? _("Unavailable") : _("unknown")))
 				])
 			])
 		]);
@@ -480,8 +504,8 @@ return view.extend({
 
 	renderConflictSection: function() {
 		var self = this;
-		var status = this.status || {};
-		var conflicts = status.conflicts || {};
+		var known = this.status;
+		var conflicts = (known || {}).conflicts || {};
 		var rows;
 
 		rows = CONFLICT_SERVICES.map(function(serviceDef) {
@@ -519,11 +543,11 @@ return view.extend({
 					E("br"),
 					E("small", {}, [ serviceDef.description ])
 				]),
-				E("td", { "class": "td left" }, installed ? badge(true, _("Installed"), _("Missing")) : badge(false, _("Installed"), _("Missing"))),
-				E("td", { "class": "td left" }, enabled ? badge(true, _("Enabled"), _("Disabled")) : badge(false, _("Enabled"), _("Disabled"))),
-				E("td", { "class": "td left" }, running ? badge(true, _("Running"), _("Stopped")) : badge(false, _("Running"), _("Stopped"))),
+				E("td", { "class": "td left" }, knownBadge(known, installed, _("Installed"), _("Missing"))),
+				E("td", { "class": "td left" }, knownBadge(known, enabled, _("Enabled"), _("Disabled"))),
+				E("td", { "class": "td left" }, knownBadge(known, running, _("Running"), _("Stopped"))),
 				E("td", { "class": "td left kea-serves" }, installed ? servesLines(serviceDef.name, service.serves) : "-"),
-				E("td", { "class": "td left" }, installed ? actions : neutralBadge(_("Unavailable")))
+				E("td", { "class": "td left" }, installed ? actions : neutralBadge(known ? _("Unavailable") : _("unknown")))
 			]);
 		});
 
@@ -552,7 +576,7 @@ return view.extend({
 	renderServiceSection: function() {
 		var self = this;
 		var rows = SERVICE_ORDER.map(function(serviceDef) {
-			return serviceRow(serviceDef, self.services || {}, self.status || {}, self);
+			return serviceRow(serviceDef, self.services, self.status, self);
 		});
 
 		return E("div", { "class": "cbi-section" }, [
@@ -584,9 +608,10 @@ return view.extend({
 	},
 
 	render: function(data) {
-		this.status = data[0] || {};
+		this.status = data[0];
 		this.answered = !!data[1];
-		this.services = data[1] || {};
+		this.unanswered = !data[0] || !data[1];
+		this.services = data[1];
 		this.daemons = data[2] || {};
 		this.pendingServices = {};
 		this.pairNode = E("div", {});

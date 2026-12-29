@@ -22,7 +22,8 @@ var SEVERITY_STYLE = {
 var callStatus = rpc.declare({
 	object: "luci.kea",
 	method: "getStatus",
-	expect: { status: {} }
+	expect: { status: {} },
+	reject: true
 });
 
 var callValidate = rpc.declare({
@@ -40,8 +41,9 @@ var DAEMON_STYLE = {
 /* The daemons in the order of the page, by their name in the backend. */
 var DAEMONS = [ "dhcp4", "dhcp6", "dhcp_ddns", "ctrl_agent" ];
 
-function boolLabel(value) {
-	return value ? _("Yes") : _("No");
+/* "status" is null when the router did not tell: that is no "No". */
+function boolLabel(status, value) {
+	return !status ? _("unknown") : value ? _("Yes") : _("No");
 }
 
 /*
@@ -100,7 +102,7 @@ return view.extend({
 	 */
 	load: function() {
 		return Promise.all([
-			L.resolveDefault(callStatus(), {}),
+			L.resolveDefault(callStatus(), null),
 			backend.getDaemonState(),
 			backend.getLeases(),
 			L.resolveDefault(network.getHostHints(), null)
@@ -119,10 +121,17 @@ return view.extend({
 					backend.getLeases(),
 					L.resolveDefault(network.getHostHints(), null)
 				]).then(function(data) {
-					self.renderLeases(data[0], data[1]);
+					/* Without an answer they stay as they were. */
+					if (data[0])
+						self.renderLeases(data[0], data[1]);
 				});
 			}
 		});
+
+		if (!leases) {
+			this.leaseNode.replaceChildren(backend.noAnswer());
+			return;
+		}
 
 		this.leaseNode.replaceChildren(
 			E("div", { "class": "cbi-section-descr" }, [
@@ -203,6 +212,7 @@ return view.extend({
 
 	/* What the running DHCP daemons say about themselves. */
 	renderState: function(status, daemons) {
+		var told = status || {};
 		var daemonRows = [];
 		var deaf = [];
 
@@ -240,19 +250,19 @@ return view.extend({
 			]) : "",
 
 			renderObjectTable(_("Runtime"), [
-				[ _("Kea version"), status.version || _("unknown") ],
-				[ _("Init script installed"), boolLabel(status.init_installed) ],
-				[ _("Init autostart enabled"), boolLabel(status.init_enabled) ]
+				[ _("Kea version"), told.version || _("unknown") ],
+				[ _("Init script installed"), boolLabel(status, told.init_installed) ],
+				[ _("Init autostart enabled"), boolLabel(status, told.init_enabled) ]
 			].concat(daemonRows))
 		]));
 	},
 
 	render: function(data) {
 		var self = this;
-		var status = data[0] || {};
-		var binaries = status.binaries || {};
-		var hooks = status.hooks || {};
-		var configs = status.configs || {};
+		var status = data[0];
+		var binaries = (status || {}).binaries || {};
+		var hooks = (status || {}).hooks || {};
+		var configs = (status || {}).configs || {};
 		this.pairNode = E("div", { "class": "kea-overview-pair" });
 		pairbox.mount(this.pairNode, true);
 		this.stateNode = E("div", { "class": "kea-overview-state" });
@@ -266,7 +276,7 @@ return view.extend({
 		this.logNode = E("div", {}, loading());
 		this.validationNode = E("div", {}, loading());
 		this.leaseNode = E("div", { "class": "kea-overview-leases" });
-		this.renderLeases(data[2] || {}, data[3]);
+		this.renderLeases(data[2], data[3]);
 
 		L.resolveDefault(callValidate(), {}).then(function(validation) {
 			self.renderValidation(validation || {});
@@ -280,6 +290,7 @@ return view.extend({
 			E("h2", _("Kea DHCP")),
 			E("p", _("Manage ISC Kea DHCP services, configuration, reservations, and dnsmasq static lease imports.")),
 			this.pairNode,
+			status ? "" : backend.noAnswer(),
 			backend.setupNote(status) || "",
 
 			this.stateNode,
@@ -290,21 +301,21 @@ return view.extend({
 			]),
 
 			renderObjectTable(_("Installed Components"), [
-				[ "kea-dhcp4", boolLabel(binaries.dhcp4 && binaries.dhcp4.installed) ],
-				[ "kea-dhcp6", boolLabel(binaries.dhcp6 && binaries.dhcp6.installed) ],
-				[ "kea-dhcp-ddns", boolLabel(binaries.dhcp_ddns && binaries.dhcp_ddns.installed) ],
-				[ "kea-ctrl-agent", boolLabel(binaries.ctrl_agent && binaries.ctrl_agent.installed) ],
-				[ "kea-lfc", boolLabel(binaries.lfc && binaries.lfc.installed) ],
-				[ "kea-shell", boolLabel(binaries.shell && binaries.shell.installed) ],
-				[ "HA hook", boolLabel(hooks.ha) ],
-				[ "Lease commands hook", boolLabel(hooks.lease_cmds) ]
+				[ "kea-dhcp4", boolLabel(status, binaries.dhcp4 && binaries.dhcp4.installed) ],
+				[ "kea-dhcp6", boolLabel(status, binaries.dhcp6 && binaries.dhcp6.installed) ],
+				[ "kea-dhcp-ddns", boolLabel(status, binaries.dhcp_ddns && binaries.dhcp_ddns.installed) ],
+				[ "kea-ctrl-agent", boolLabel(status, binaries.ctrl_agent && binaries.ctrl_agent.installed) ],
+				[ "kea-lfc", boolLabel(status, binaries.lfc && binaries.lfc.installed) ],
+				[ "kea-shell", boolLabel(status, binaries.shell && binaries.shell.installed) ],
+				[ "HA hook", boolLabel(status, hooks.ha) ],
+				[ "Lease commands hook", boolLabel(status, hooks.lease_cmds) ]
 			]),
 
 			renderObjectTable(_("Configuration Files"), [
-				[ "kea-dhcp4.conf", boolLabel(configs.dhcp4 && configs.dhcp4.exists) ],
-				[ "kea-dhcp6.conf", boolLabel(configs.dhcp6 && configs.dhcp6.exists) ],
-				[ "kea-dhcp-ddns.conf", boolLabel(configs.dhcp_ddns && configs.dhcp_ddns.exists) ],
-				[ "kea-ctrl-agent.conf", boolLabel(configs.ctrl_agent && configs.ctrl_agent.exists) ]
+				[ "kea-dhcp4.conf", boolLabel(status, configs.dhcp4 && configs.dhcp4.exists) ],
+				[ "kea-dhcp6.conf", boolLabel(status, configs.dhcp6 && configs.dhcp6.exists) ],
+				[ "kea-dhcp-ddns.conf", boolLabel(status, configs.dhcp_ddns && configs.dhcp_ddns.exists) ],
+				[ "kea-ctrl-agent.conf", boolLabel(status, configs.ctrl_agent && configs.ctrl_agent.exists) ]
 			]),
 
 			E("div", { "class": "cbi-section" }, [

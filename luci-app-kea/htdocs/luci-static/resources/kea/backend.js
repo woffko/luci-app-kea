@@ -58,13 +58,15 @@ var callNetworkInterfaces = rpc.declare({
 var callStatus = rpc.declare({
 	object: "luci.kea",
 	method: "getStatus",
-	expect: { status: {} }
+	expect: { status: {} },
+	reject: true
 });
 
 var callLeases = rpc.declare({
 	object: "luci.kea",
 	method: "getLeases",
-	expect: { leases: {} }
+	expect: { leases: {} },
+	reject: true
 });
 
 var callReserveLease = rpc.declare({
@@ -460,12 +462,20 @@ return baseclass.extend({
 		});
 	},
 
+	/* What is installed and set up, or null without an answer */
 	getStatus: function() {
-		return L.resolveDefault(callStatus(), {});
+		return L.resolveDefault(callStatus(), null);
 	},
 
+	/* The leases of the daemons, or null without an answer */
 	getLeases: function() {
-		return L.resolveDefault(callLeases(), {});
+		return L.resolveDefault(callLeases(), null);
+	},
+
+	/* What a page shows in the place of what the router did not send */
+	noAnswer: function() {
+		return E("p", { "class": "alert-message warning kea-unanswered" },
+			_("The router gave no answer in time. Load the page again in a moment."));
 	},
 
 	/*
@@ -579,9 +589,35 @@ return baseclass.extend({
 		return L.resolveDefault(callServices(), null);
 	},
 
-	/* See idle(): the names as the pages show them. */
+	idle: idle,
+
+	/* The same names as the pages show them */
 	idleServices: function(services) {
 		return idle(services).map(this.daemonName, this).join(", ");
+	},
+
+	/*
+	 * What runs once Kea has had some time with its files: a daemon that does not
+	 * start with its file ends a moment later. Resolves to what getServices() says, or
+	 * to null without an answer, which is told then. "label" is what that is about.
+	 */
+	settled: function(label) {
+		return wait(RELOAD_SETTLE_MS).then(function() {
+			return callServices();
+		}).catch(function(err) {
+			notify(label + ": " +
+				_("Kea was told to read its files. Whether it runs since is not known, the router gave no answer in time (%s): look at the Services page.")
+					.format((err && err.message) || err), "warning");
+
+			return null;
+		});
+	},
+
+	/* Name the daemons that do not run after "action", although they are to. */
+	tellIdle: function(names, action) {
+		notify(names.map(this.daemonName, this).join(", ") + ": " + (action === "reload" ?
+			_("the service is not running after the reload. Check the system log.") :
+			_("the service is not running after the start. Check the system log.")), "danger");
 	},
 
 	/* Hand the leases of dnsmasq to a running kea-dhcp4. */
@@ -825,23 +861,41 @@ return baseclass.extend({
 	 * on since the last time, which are to run from now on. A reload that leaves a
 	 * daemon with a change alone is followed by a restart, and "left" has those that
 	 * still wait because the user said no to that, or because it failed.
+	 *
+	 * A reload is for a Kea that runs, and so is a restart with "running": procd
+	 * would start one that somebody stopped while the question stood there. It
+	 * resolves to { stopped: true } then, and nothing was done.
 	 */
-	reloadKea: function(action, warnings) {
+	reloadKea: function(action, warnings, running) {
 		var self = this;
 		var title = { start: _("Start Kea"), reload: _("Reload Kea"), restart: _("Restart Kea") }[action];
 		var anyway = { start: _("Start anyway"), reload: _("Reload anyway"), restart: _("Restart anyway") }[action];
 		var started = [];
+		/* Resolves to null when it is to go on, and to the answer otherwise. */
+		var ask = function(title, message, anyway) {
+			return dialogs.ask(title, message, anyway).then(function(yes) {
+				if (!yes)
+					return { later: true };
+
+				if (action !== "reload" && !running)
+					return null;
+
+				return callServices().then(function(services) {
+					return anyRunning(services) ? null : { result: false, stopped: true };
+				}, untold);
+			});
+		};
 		/* On a pair it is up to the user when the partner cannot stand in. */
 		var act = function(action, title, anyway) {
 			return callInitAction(action, false).catch(unanswered).then(function(result) {
 				if (!result || !result.reason)
 					return result;
 
-				return dialogs.ask(title, [
+				return ask(title, [
 					E("p", {}, [ RELOAD_REASONS[result.reason] || RELOAD_REASONS["partner-away"] ]),
 					E("p", {}, _("Clients may get no answer until Kea has read its files and is ready again, usually for less than half a minute. Addresses in use stay valid."))
-				], anyway).then(function(yes) {
-					return yes ? callInitAction(action, true).catch(unanswered) : { later: true };
+				], anyway).then(function(end) {
+					return end || callInitAction(action, true).catch(unanswered);
 				});
 			});
 		};
@@ -852,7 +906,7 @@ return baseclass.extend({
 
 			/* Nobody could be asked about a daemon that would stop. */
 			if (found.error)
-				return { answer: found };
+				return found;
 
 			found.items.forEach(function(item) {
 				if (item.kind === "file")
@@ -865,28 +919,22 @@ return baseclass.extend({
 				return stops[name].length;
 			});
 
-			return !names.length || dialogs.ask(title, names.map(function(name) {
+			return !names.length ? null : ask(title, names.map(function(name) {
 				return E("div", {}, [
 					E("p", {}, _("The file is saved. %s is running, and it is expected to stop when it reads this configuration:")
 						.format(self.daemonName(name))),
 					warningList(stops[name])
 				]);
 			}).concat(E("p", {}, _("Without a reload it keeps running with its previous configuration until it is restarted."))), anyway);
-		}).then(function(confirmed) {
-			if (!confirmed)
-				return { later: true };
-
-			if (confirmed.answer)
-				return confirmed.answer;
-
-			return act(action, title, anyway).then(function(result) {
+		}).then(function(end) {
+			return end || act(action, title, anyway).then(function(result) {
 				/* A press on Start is no wish to end a Kea that runs. */
 				if (action !== "reload" || !result || !result.result || !(result.left || []).length)
 					return result;
 
 				/* For these a reload was nothing: their file is the one they were started with. */
 				return act("restart", _("Restart Kea"), _("Restart anyway")).then(function(again) {
-					if (again && (again.result || again.unanswered))
+					if (again && (again.result || again.unanswered || again.stopped))
 						return again;
 
 					if (again && again.later)
@@ -926,14 +974,20 @@ return baseclass.extend({
 
 	/*
 	 * Save & Apply without anything new to save: what was saved before is what
-	 * the user wants applied. "items" is what getWaiting() gave, if it was asked.
-	 * On a node of a pair the service may know of a change nobody made on a page.
+	 * the user wants applied. On a node of a pair the service may know of a change
+	 * nobody made on a page. "seen" is the list the user was shown, if it was one: when
+	 * something else waits by now nothing is applied, and it resolves to null.
 	 */
-	applyWaiting: function(items) {
+	applyWaiting: function(seen) {
 		var self = this;
+		var key = function(items) {
+			return JSON.stringify(items.map(function(item) {
+				return [ item.name, item.kind, item.revision || "" ];
+			}));
+		};
 
 		return Promise.all([
-			items ? { items: items } : this.getWaiting(),
+			this.getWaiting(),
 			this.askPair(),
 			callServices()
 		]).catch(function(err) {
@@ -947,6 +1001,7 @@ return baseclass.extend({
 					return item.name;
 				});
 			};
+			var other;
 			var names;
 			var switched;
 
@@ -969,14 +1024,24 @@ return baseclass.extend({
 					names.push(problem.item);
 			});
 
+			other = !!seen && key(seen) !== key(data[0].items);
+
 			/* A reload would start a Kea that was stopped, maybe since the user was asked. */
-			if (!anyRunning(data[2]) || (!names.length && !switched)) {
+			if (!anyRunning(data[2]) || (!names.length && !switched) || (other && !data[0].items.length)) {
 				changes.refresh();
 
 				return self.tellNothingWaits(data[2]);
 			}
 
-			return self.applyConfigs(names, null, named([ "on" ]));
+			if (other) {
+				notify(_("Nothing was applied: what waits has changed meanwhile. Look at the changes again."), "danger");
+
+				return changes.refresh().then(function() {
+					return null;
+				});
+			}
+
+			return self.applyConfigs(names, null, switched ? named([ "on" ]) : null);
 		});
 	},
 
@@ -1039,8 +1104,9 @@ return baseclass.extend({
 
 	/*
 	 * The same for more than one daemon: one reload is for all of them.
-	 * "warnings" has those of each by its name. "switched" has the daemons that
-	 * were switched on, which are to run afterwards.
+	 * "warnings" has those of each by its name. "switched" is a list when a daemon was
+	 * switched on or off as well: those of "names" that were switched on, and are to run
+	 * afterwards.
 	 */
 	applyConfigs: function(names, warnings, switched) {
 		var self = this;
@@ -1050,7 +1116,21 @@ return baseclass.extend({
 			}).join(", ") || "Kea";
 		};
 		var later = function() {
-			notify(label(names) + ": " + _("configuration saved, not applied. The daemon runs with its previous configuration."));
+			/* Of one that was switched on no configuration was saved, and it does not run. */
+			var files = names.filter(function(name) {
+				return (switched || []).indexOf(name) < 0;
+			});
+
+			if (files.length)
+				notify(label(files) + ": " + _("configuration saved, not applied. The daemon runs with its previous configuration."));
+
+			if (switched)
+				notify(_("Kea service settings saved, not applied yet. Apply them with Save & Apply, or with Unsaved Changes at the top of the page."));
+
+			return false;
+		};
+		var tellStopped = function(list) {
+			notify(label(list) + ": " + _("configuration saved. The service is not running; start it from the Services page."));
 			return false;
 		};
 
@@ -1071,9 +1151,14 @@ return baseclass.extend({
 			});
 
 			if (stopped.length)
-				notify(label(stopped) + ": " + _("configuration saved. The service is not running; start it from the Services page."));
+				tellStopped(stopped);
 
-			if (names.length && stopped.length === names.length)
+			/* A reload would start a Kea that does not run. */
+			if (!ran.length)
+				return stopped.length ? false : self.tellNothingWaits(services);
+
+			/* A switch may wait all the same. */
+			if (names.length && stopped.length === names.length && !switched)
 				return false;
 
 			names = names.filter(function(name) {
@@ -1083,6 +1168,9 @@ return baseclass.extend({
 			return self.reloadKea("reload", warnings).then(function(result) {
 				if (result && result.later)
 					return later();
+
+				if (result && result.stopped)
+					return tellStopped(names);
 
 				if (!result || !result.result) {
 					notify(label(names) + ": " + (result && result.unanswered ? result.error :
@@ -1095,15 +1183,7 @@ return baseclass.extend({
 					return (result.left || []).indexOf(name) < 0;
 				});
 
-				return wait(RELOAD_SETTLE_MS).then(function() {
-					return callServices();
-				}).catch(function(err) {
-					notify(label(names) + ": " +
-						_("Kea was told to read its files. Whether it runs since is not known, the router gave no answer in time (%s): look at the Services page.")
-							.format((err && err.message) || err), "warning");
-
-					return null;
-				}).then(function(after) {
+				return self.settled(label(names)).then(function(after) {
 					var failed;
 					var off;
 
@@ -1136,7 +1216,7 @@ return baseclass.extend({
 						return !(result.left || []).length;
 					}
 
-					notify(label(failed) + ": " + _("the service is not running after the reload. Check the system log."), "danger");
+					self.tellIdle(failed, "reload");
 					return false;
 				}).then(function(done) {
 					/* For what else the page shows of the daemons */

@@ -151,6 +151,38 @@ test('a file that is saved while its daemon runs waits until the daemon is anoth
 	equal(fs.lsdir(notes) ?? [], [], 'the note is gone');
 });
 
+test('texts that are too long for one answer are left out, and it can be applied and taken back', () => {
+	let long = (n, size) => sprintf('{ "Dhcp4": { "valid-lifetime": %d, "user-context": { "a": "%s" } } }\n', n, replace(sprintf(`%${size}s`, ''), / /g, 'x'));
+
+	stop('dhcp4');
+	fs.writefile(file, long(1, 500 * 1024));
+	start('dhcp4');
+	equal(config.save(ctx, 'dhcp4', long(2, 500 * 1024)).result, true);
+
+	let item = changes.waiting(ctx, true)[0];
+
+	equal([ item.name, item.too_large, item.was, item.now, item.revision, item.warnings ], [ 'dhcp4', true, null, null, config.revision(file), [] ]);
+	equal(changes.revert(ctx, seen()).result, true);
+	equal(fs.readfile(file) == long(1, 500 * 1024), true);
+
+	// Of two the one that fits is shown, and both are taken back.
+	start('dhcp6');
+	save(1, 'dhcp6');
+	start('dhcp6');
+	equal(config.save(ctx, 'dhcp4', long(2, 500 * 1024)).result, true);
+	save(2, 'dhcp6');
+	equal(map(changes.waiting(ctx, true), item => [ item.name, item.too_large, item.was ]), [ [ 'dhcp4', true, null ], [ 'dhcp6', null, text(1) ] ]);
+	equal(changes.revert(ctx, seen()).result, true);
+	equal([ fs.readfile(file) == long(1, 500 * 1024), fs.readfile(config.path(ctx, 'dhcp6')), waits() ], [ true, text(1), [] ]);
+
+	stop('dhcp6');
+	fs.unlink(config.path(ctx, 'dhcp6'));
+	stop('dhcp4');
+	fs.writefile(file, text(300));
+	start('dhcp4');
+	equal([ waits(), changes.waiting(ctx, true) ], [ [], [] ]);
+});
+
 test('of several changes the daemon still has the text before the first one', () => {
 	save(400);
 	save(500);
@@ -574,6 +606,12 @@ test('what Kea runs with is not told when nobody can know it', () => {
 	});
 	fs.unlink(socket);
 	case_of('it was slow, and what it has is the file', false, () => {
+		start('dhcp4');
+		says.dhcp4 = { uptime: 9, reload: 0 };
+		runs.dhcp4 = { Dhcp4: { 'valid-lifetime': 1, 't1-percent': 0.5, subnet4: [] }, hash: 'AB' };
+	});
+	// Kea tells of a timer only when it was given one.
+	case_of('there is a timer that the file does not have', true, () => {
 		start('dhcp4');
 		says.dhcp4 = { uptime: 9, reload: 0 };
 		runs.dhcp4 = { Dhcp4: { 'valid-lifetime': 1, 'renew-timer': 5, subnet4: [] }, hash: 'AB' };

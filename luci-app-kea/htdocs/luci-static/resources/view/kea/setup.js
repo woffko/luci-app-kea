@@ -61,7 +61,13 @@ return view.extend({
 		var self = this;
 
 		return backend.getStatus().then(function(status) {
-			var installed = !!(status && status.ha_cluster);
+			var installed;
+
+			/* Nobody knows of a cluster then, and without one this would be a file for one node. */
+			if (!status)
+				return [ null, null, {}, false ];
+
+			installed = !!status.ha_cluster;
 
 			return self.nodes(installed).then(function(cluster) {
 				return Promise.all([

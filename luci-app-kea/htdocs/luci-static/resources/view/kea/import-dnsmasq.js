@@ -18,7 +18,8 @@
 var callPreview = rpc.declare({
 	object: "luci.kea",
 	method: "importDnsmasqDryRun",
-	expect: { "import": {} }
+	expect: { "import": {} },
+	reject: true
 });
 
 var callCommit = rpc.declare({
@@ -59,15 +60,17 @@ return view.extend({
 	handleSaveApply: null,
 	handleReset: null,
 
+	/* The preview, or null without an answer */
 	load: function() {
-		return L.resolveDefault(callPreview(), {});
+		return L.resolveDefault(callPreview(), null);
 	},
 
 	setPreview: function(preview) {
 		var self = this;
 
-		this.files = preview.files || {};
-		this.entries = preview.entries || [];
+		this.unanswered = !preview;
+		this.files = (preview || {}).files || {};
+		this.entries = (preview || {}).entries || [];
 		this.selected = {};
 
 		this.entries.forEach(function(entry) {
@@ -79,7 +82,7 @@ return view.extend({
 	refresh: function() {
 		var self = this;
 
-		return L.resolveDefault(callPreview(), {}).then(function(preview) {
+		return this.load().then(function(preview) {
 			self.setPreview(preview);
 			self.redraw();
 		});
@@ -136,8 +139,13 @@ return view.extend({
 		});
 
 		return changes.refresh().then(function(waiting) {
+			/* Another file may wait, and the entries went into one of a daemon that does not run. */
+			var waits = !waiting || waiting.some(function(item) {
+				return item.kind === "file" && (result.written || []).indexOf(item.name) >= 0;
+			});
+
 			if (result.changed)
-				lines.push("", !waiting || waiting.length ?
+				lines.push("", waits ?
 					_("The new reservations are not applied yet. Apply them with Unsaved Changes at the top of the page.") :
 					_("Kea reads the new reservations when it is started, on the Services page."));
 
@@ -206,6 +214,12 @@ return view.extend({
 
 	renderTable: function() {
 		var self = this;
+
+		if (this.unanswered) {
+			this.tableNode.replaceChildren(backend.noAnswer());
+			return;
+		}
+
 		var titles = [ "", _("Host"), _("Protocol"), _("Identifier"), _("Address"),
 			_("Kea subnet"), _("Status"), _("Notes") ];
 		var rows = this.entries.map(function(entry) {
@@ -264,7 +278,7 @@ return view.extend({
 		this.pairNode = E("div", {});
 		pairbox.mount(this.pairNode);
 
-		this.setPreview(preview || {});
+		this.setPreview(preview);
 		this.redraw();
 
 		return E("div", {}, [

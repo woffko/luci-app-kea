@@ -95,8 +95,12 @@ export function parse_duid(value) {
 	return { duid: join(':', octets), iaid: parts[1] ?? '' };
 };
 
+function plain_duid(duid) {
+	return lc(replace(text(duid), ':', ''));
+}
+
 function same_duid(a, b) {
-	return lc(replace(text(a), ':', '')) == lc(replace(text(b), ':', ''));
+	return plain_duid(a) == plain_duid(b);
 }
 
 function subnets_of(conf, family) {
@@ -714,6 +718,7 @@ function commit_unlocked(ctx, hosts, interfaces, keys) {
 		updated,
 		skipped: length(skipped_entries),
 		skipped_entries,
+		written: filter([ 'dhcp4', 'dhcp6' ], name => name in backups),
 		backups
 	};
 }
@@ -833,7 +838,7 @@ export function run(ctx, hosts, interfaces, options) {
 	// commit() takes an empty selection for "everything ready".
 	let reply = length(selected) ?
 		commit(ctx, hosts, interfaces, selected) :
-		{ result: true, changed: false, imported: 0, updated: 0, skipped: 0, skipped_entries: [], backups: {} };
+		{ result: true, changed: false, imported: 0, updated: 0, skipped: 0, skipped_entries: [], written: [], backups: {} };
 	let after = preview(ctx, hosts, interfaces);
 
 	return {
@@ -855,18 +860,24 @@ export function mark_reserved(ctx, leases) {
 	let env = environment(ctx, []);
 
 	for (let family in [ 'dhcp4', 'dhcp6' ]) {
-		let reservations = [];
+		// Looked up, since there may be thousands of both
+		let identifiers = {}, addresses = {};
+		let v4 = family == 'dhcp4';
 
 		for (let subnet in subnets_of(env[family], family))
-			push(reservations, ...reservations_of(subnet), ...disabled_of(subnet));
+			for (let reservation in [ ...reservations_of(subnet), ...disabled_of(subnet) ]) {
+				identifiers[v4 ? lc(text(reservation['hw-address'])) : plain_duid(reservation.duid)] = true;
+
+				for (let address in (v4 ? [ text(reservation['ip-address']) ] :
+				    type(reservation['ip-addresses']) == 'array' ? map(reservation['ip-addresses'], net.ipv6_canonical) : []))
+					addresses[address ?? ''] = true;
+			}
 
 		for (let lease in (leases?.[family]?.items ?? [])) {
-			let identifier = family == 'dhcp4' ? lc(text(lease.hwaddr)) : text(lease.duid);
-			let address = family == 'dhcp4' ? lease.address : net.ipv6_canonical(text(lease.address));
+			let identifier = v4 ? lc(text(lease.hwaddr)) : plain_duid(lease.duid);
+			let address = v4 ? text(lease.address) : net.ipv6_canonical(text(lease.address)) ?? '';
 
-			lease.reserved = length(filter(reservations, reservation =>
-				(identifier != '' && same_identifier(family, reservation, identifier)) ||
-				(address != null && holds_address(family, reservation, address)))) > 0;
+			lease.reserved = (identifier != '' && !!identifiers[identifier]) || (address != '' && !!addresses[address]);
 		}
 	}
 

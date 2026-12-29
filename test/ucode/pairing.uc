@@ -7062,7 +7062,7 @@ test('a file that has the time and the size of before is another one all the sam
 			if (!twice) {
 				look(one, 5);
 				rounds(one, two, 3);
-				equal([ lease_of(two), verdict(one).level, one.memory.files.dhcp4.over ], [ 3600, 'ok', true ], what);
+				equal([ lease_of(two), verdict(one).level, one.memory.files.dhcp4.same ], [ 3600, 'ok', true ], what);
 				at = ++now;
 			}
 
@@ -7092,7 +7092,7 @@ test('a file that has the time and the size of before is another one all the sam
 			write(one, kea_file(one, 3800), at);
 			look(one, 1);
 			equal(one.memory.files.dhcp4.at > seen, true, what);
-			write(one, kea_file(one, reads ? 3700 : 3600), at);
+			write(one, kea_file(one, 3700), at);
 
 			// A change that no look has seen yet did not come before a process that is older.
 			now += 10;
@@ -7104,18 +7104,49 @@ test('a file that has the time and the size of before is another one all the sam
 			now += 1;
 			write(one, kea_file(one, 3800), now);
 			equal(pairing.started_after_change(one.env, one.memory, 'dhcp4', started), false, what);
-			write(one, kea_file(one, reads ? 3700 : 3600), now);
+			write(one, kea_file(one, 3700), now);
 
 			// The clock was set back, and the time of the file comes once more.
 			at = now + 20;
 			one.env.changed = () => at;
 			look(one, 9);
-			equal(one.memory.files.dhcp4.over, true, what);
 			look(one, 1);
 			seen = one.memory.files.dhcp4.at;
 			write(one, kea_file(one, 3900), at);
 			look(one, 1);
 			equal([ one.memory.files.dhcp4.at, one.memory.files.dhcp4.at == seen ], [ seen, true ], what);
+
+			// So it is when no look came in that second, as the service was busy.
+			write(one, kea_file(one, 3700), now);
+			look(one, 5);
+			equal(one.memory.files.dhcp4.at > seen, true, what);
+			seen = one.memory.files.dhcp4.at;
+			at = now + 60;
+			one.env.changed = () => at;
+			look(one, 5);
+			write(one, kea_file(one, 3900), at);
+			now += 120;
+			look(one, 1);
+			equal(one.memory.files.dhcp4.at < now - 100, true, what);
+
+			// Nor is it read at each look when it is another one.
+			seen = one.memory.files.dhcp4.at;
+			look(one, 2);
+			write(one, kea_file(one, 3700), at);
+			look(one, 5);
+			equal(one.memory.files.dhcp4.at, seen, what);
+
+			// The clock comes to that second again after a look that was past it.
+			now += 60;
+			at = now;
+			one.env.changed = () => at;
+			write(one, kea_file(one, 3700), at);
+			look(one, 5);
+			seen = one.memory.files.dhcp4.at;
+			write(one, kea_file(one, 3900), at);
+			now -= 8;
+			look(one, 5);
+			equal(one.memory.files.dhcp4.at, seen, what);
 		}
 });
 

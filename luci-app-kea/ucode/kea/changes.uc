@@ -348,11 +348,8 @@ export function set_service(ctx, name, enabled) {
 	return reply;
 };
 
-// What waits: [ { name, kind } ], "kind" being "file", or "on" or "off" for a daemon
-// that was switched. With "texts" a file has { path, was, now, revision, warnings,
-// unsure } as well, for users who may change it. "unsure" says that "was" is the file
-// of before, and that Kea may run with another one. Then the two may be the same.
-export function waiting(ctx, texts) {
+// What waits, with the texts of the files however long they are: see waiting().
+function all_waiting(ctx) {
 	let found = [];
 
 	for (let name in config.CONFIG_ORDER) {
@@ -365,18 +362,43 @@ export function waiting(ctx, texts) {
 		let now = fs.readfile(file);
 		let was = former(ctx, name, now ?? '');
 
-		if (was == null)
-			continue;
-
-		push(found, texts ? { name, kind: 'file', path: file, was: was.text, now: now ?? '', revision,
-			warnings: config.warnings(ctx, name, now ?? ''), unsure: was.unsure } :
-			{ name, kind: 'file' });
+		if (was != null)
+			push(found, { name, kind: 'file', path: file, was: was.text, now: now ?? '', revision, unsure: was.unsure });
 	}
 
 	for (let name, was in switched(ctx))
 		push(found, { name, kind: was ? 'off' : 'on' });
 
 	return found;
+}
+
+// What waits: [ { name, kind } ], "kind" being "file", or "on" or "off" for a daemon
+// that was switched. With "texts" a file has { path, was, now, revision, warnings,
+// unsure } as well, for users who may change it. "unsure" says that "was" is the file
+// of before, and that Kea may run with another one. Then the two may be the same. When
+// the texts are too long for an answer there is "too_large" in the place of "was" and
+// "now": rpcd ends when it is larger than ubus takes, and with it every session.
+export function waiting(ctx, texts) {
+	let left = config.MAX_SHOWN;
+
+	return map(all_waiting(ctx), item => {
+		if (!texts || item.kind != 'file')
+			return { name: item.name, kind: item.kind };
+
+		let size = length(item.was) + length(item.now);
+		let warnings = config.warnings(ctx, item.name, item.now);
+
+		if (size > left) {
+			delete item.was;
+			delete item.now;
+
+			return { ...item, warnings, too_large: true };
+		}
+
+		left -= size;
+
+		return { ...item, warnings };
+	});
 };
 
 // Whether a file has the text again that its daemon had before
@@ -472,7 +494,7 @@ export function revert(ctx, seen) {
 		return changed;
 
 	return config.locked(ctx, () => {
-		let found = waiting(ctx, true);
+		let found = all_waiting(ctx);
 		let files = filter(found, item => item.kind == 'file');
 		let taken = [];
 

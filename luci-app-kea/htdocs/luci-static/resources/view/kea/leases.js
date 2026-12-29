@@ -133,11 +133,17 @@ return view.extend({
 		var self = this;
 
 		this.node = E("div", {});
-		this.draw(leases || {});
+
+		if (leases)
+			this.draw(leases);
+		else
+			this.node.replaceChildren(backend.noAnswer());
 
 		poll.add(function() {
 			return backend.getLeases().then(function(fresh) {
-				self.draw(fresh || {});
+				/* Without an answer the list stays as it was. */
+				if (fresh)
+					self.draw(fresh);
 			});
 		}, REFRESH);
 

@@ -551,9 +551,9 @@ function started_since(started, asked) {
 // Whether a file still is what a look found, see note_file(). Its time and size do not
 // tell alone: a file may be given the time it had, or be written twice in a second.
 // Nobody can set the time of its last change of any kind. When that is another one, or
-// may be that of two changes, the contents are looked at. That is once or twice for a
-// change of a file, and once more when the clock was set back and comes to that second
-// again.
+// may be that of two changes, the contents are looked at: once or twice for a change of
+// a file, and once more when the clock was set back, as that second may have come again
+// since the last look. In between it is what it was found to be.
 function is_still(env, name, last) {
 	let file = config.path(env.ctx, name);
 
@@ -562,18 +562,18 @@ function is_still(env, name, last) {
 
 	// Before the contents, or a change in between would count as one that was seen.
 	let changed = env.changed(name), now = env.now();
-	let over = now > changed + 1 || now < changed - 1;
+	let since = last.looked != null && now >= last.looked && (last.looked > changed + 1 || now < changed - 1);
 
-	if (over && last.over && last.changed == changed)
-		return true;
+	if (since && last.changed == changed) {
+		last.looked = now;
+		return last.same;
+	}
 
-	if (config.revision(file) != last.sig)
-		return false;
-
+	last.same = config.revision(file) == last.sig;
 	last.changed = changed;
-	last.over = over;
+	last.looked = now;
 
-	return true;
+	return last.same;
 }
 
 // What was not changed until this look: see note_file().
@@ -688,9 +688,10 @@ function moments(all, low, high, after) {
 // Take down between which two looks a file got to be what it is, by the time since
 // the start of the system. No clock is needed for that. "at" is the last look, and
 // "from" the last one that saw another file. It is null when there was none.
-//   { sig, from, to, at, changed, over }
+//   { sig, from, to, at, changed, looked, same }, the last three of is_still():
 //   changed  the time of its last change of any kind, by the clock
-//   over     the contents were looked at when the second of that was over
+//   looked   the clock at the last look
+//   same     whether they were the same
 function note_file(env, memory, name, sig, at) {
 	let last = memory.files[name];
 

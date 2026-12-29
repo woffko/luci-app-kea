@@ -370,6 +370,7 @@ test('commit without a selection imports every ready entry into both files', () 
 		updated: 0,
 		skipped: 0,
 		skipped_entries: [],
+		written: [ 'dhcp4', 'dhcp6' ],
 		backups: { dhcp4: '20261111T163833Z', dhcp6: '20261111T163833Z' }
 	});
 
@@ -515,6 +516,44 @@ test('a lease is marked when Kea reserves its client or its address', () => {
 		[ lc(replace(rich.duid, ':', '')) == '00030001020000000001', false ]);
 });
 
+test('a lease is looked up among the reservations of its own family, however it is written', () => {
+	reset();
+
+	let own = config.context({ root: root + '/marks', clock: () => 0 });
+	let duid = '00:03:00:01:02:00:00:00:00:0C';
+
+	config.mkdir_p(own.conf_dir, 0o755);
+	fs.writefile(config.path(own, 'dhcp4'), sprintf('%J', { Dhcp4: { subnet4: [ { id: 1, subnet: '10.1.0.0/16', reservations: [
+		{ 'hw-address': '02:00:00:00:00:0A' }, { 'client-id': '01', 'ip-address': '10.1.0.7' } ] } ] } }));
+	fs.writefile(config.path(own, 'dhcp6'), sprintf('%J', { Dhcp6: { subnet6: [ { id: 1, subnet: 'fd00::/64', reservations: [
+		{ duid }, { 'hw-address': '02:00:00:00:00:0b', 'ip-addresses': [ 'FD00:0::0007', 'nonsense' ] } ] } ] } }));
+
+	let marked = items => map(items, item => !!item.reserved);
+	let four = [ [ '02:00:00:00:00:0a', '10.1.0.1' ], [ '02:00:00:00:00:0b', '10.1.0.7' ], [ '02:00:00:00:00:0b', '10.1.0.70' ], [ '', '10.1.0.2' ], [ null, null ] ];
+	let six = [ [ lc(duid), 'fd00::1' ], [ replace(duid, ':', ''), 'fd00::2' ], [ '0001', 'fd00::7' ], [ '0001', 'fd00::8' ], [ '', 'x' ] ];
+	let reply = importer.mark_reserved(own, { dhcp4: { items: map(four, one => ({ hwaddr: one[0], address: one[1] })) },
+		dhcp6: { items: map(six, one => ({ duid: one[0], address: one[1] })) } });
+
+	equal([ marked(reply.dhcp4.items), marked(reply.dhcp6.items) ],
+		[ [ true, true, false, false, false ], [ true, true, true, false, false ] ]);
+
+	// Thousands of both
+	let numbers = map(split(sprintf('%2000s', ''), ''), (all, i) => i);
+	let mac = n => sprintf('02:00:00:00:%02x:%02x', n / 256, n % 256);
+
+	fs.writefile(config.path(own, 'dhcp4'), sprintf('%J', { Dhcp4: { subnet4: [ { id: 1, subnet: '10.1.0.0/16',
+		reservations: map(numbers, n => ({ 'hw-address': mac(n) })) } ] } }));
+
+	let items = map(numbers, n => ({ hwaddr: mac(n + 1000), address: '10.2.0.1' }));
+	let from = clock(true);
+
+	equal(length(filter(importer.mark_reserved(own, { dhcp4: { items } }).dhcp4.items, item => item.reserved)), 1000);
+
+	let to = clock(true);
+
+	ok(to[0] - from[0] < 4, sprintf('%d s', to[0] - from[0]));
+});
+
 test('reserving a lease writes a reservation the way the import does', () => {
 	reset();
 
@@ -614,7 +653,7 @@ test('the command knows its arguments, and no others', () => {
 	equal(importer.command_options([ 'commit' ]), { error: 'unknown argument: commit' });
 });
 
-const NOTHING_LEFT_TO_WRITE = { result: true, changed: false, imported: 0, updated: 0, skipped: 0, skipped_entries: [], backups: {} };
+const NOTHING_LEFT_TO_WRITE = { result: true, changed: false, imported: 0, updated: 0, skipped: 0, skipped_entries: [], written: [], backups: {} };
 
 function left_keys(reply) {
 	return map(reply.left, entry => entry.key + ' ' + entry.status);
@@ -655,6 +694,12 @@ test('a run imports what is ready and reports what it left, as the files are now
 	equal(reply.counts, { ready: 0, review: 2, update: 0, present: 3, blocked: 1 });
 	equal(left_keys(reply), [ 'printer:dhcp4 review', 'elsewhere:dhcp4 blocked', 'off:dhcp4 review' ]);
 	equal(reply.files.dhcp4.has_comments, false, 'the file was written without its comments');
+	equal(reply.written, [ 'dhcp4', 'dhcp6' ]);
+
+	reset();
+	equal(importer.commit(ctx, hosts, interfaces, [ 'dual:dhcp6' ]).written, [ 'dhcp6' ]);
+	reset();
+	importer.run(ctx, hosts, interfaces, {});
 });
 
 test('a second run writes nothing and leaves the same', () => {

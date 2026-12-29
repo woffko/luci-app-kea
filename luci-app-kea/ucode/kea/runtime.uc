@@ -31,8 +31,11 @@ const LEASE_TYPES = { '0': 'address', '1': 'temporary', '2': 'prefix' };
 // A lease file larger than this is not read: it would block rpcd.
 const MAX_FILE_SIZE = 8 * 1024 * 1024;
 
-// At most this many leases are returned per protocol.
+// At most this many leases are returned per protocol, and at most so many bytes of them:
+// rpcd ends when an answer is larger than the 1 MB that ubus takes, and with it every
+// session.
 const MAX_LEASES = 2000;
+const MAX_LEASE_BYTES = 400 * 1024;
 
 // A line of the system log written by one of the Kea daemons.
 const LOG_LINE = /kea-(dhcp4|dhcp6|dhcp-ddns|ctrl-agent|lfc)/;
@@ -181,17 +184,21 @@ export function log(ctx, count) {
 		if (text == null)
 			return { result: false, error: 'failed to read the system log', lines: [], outputs: {} };
 
-		// Kea logs what it could not read in its configuration, also a password.
-		text = config.mask_known(ctx, text);
 		lines = filter(split(text, '\n'), line => line != '' && match(line, LOG_LINE));
 
 		if (length(lines) >= count)
 			break;
 	}
 
+	lines = map(slice(lines, max(0, length(lines) - count)), parse_log_line);
+
+	// Kea logs what it could not read in its configuration, also a password. Only what it
+	// says is looked at: a password may be a word that is in each line, such as "kea-dhcp4".
+	let said = config.mask_known(ctx, map(lines, line => line.text));
+
 	return {
 		result: true,
-		lines: map(slice(lines, max(0, length(lines) - count)), parse_log_line),
+		lines: map(lines, (line, i) => ({ ...line, text: said[i] })),
 		outputs: log_outputs(ctx)
 	};
 };
@@ -529,9 +536,21 @@ function family_leases(ctx, family) {
 
 	let leases = collect(family, texts, now(ctx));
 
+	let bytes = length(sprintf('%J', reply.subnets));
+
 	reply.count = length(leases);
-	reply.truncated = reply.count > MAX_LEASES;
-	reply.items = reply.truncated ? slice(leases, 0, MAX_LEASES) : leases;
+
+	for (let lease in leases) {
+		// And what mark_reserved() adds
+		bytes += length(sprintf('%J', lease)) + 24;
+
+		if (length(reply.items) >= MAX_LEASES || bytes > MAX_LEASE_BYTES)
+			break;
+
+		push(reply.items, lease);
+	}
+
+	reply.truncated = reply.count > length(reply.items);
 
 	return reply;
 }
