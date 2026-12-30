@@ -181,6 +181,21 @@ codes() {
 	for one_node in $paste_codes; do printf '%s:%s ' "$one_node" "$1"; shift; done
 }
 
+# Whether a session this node has begun with the other one waits at the pipe of
+# test_leave: what the partner sent, the list of its files, is not read.
+held() {
+	ucode -e '
+		import { readfile } from "fs";
+		let unread = () => match(readfile("/proc/net/tcp"), / 01004D0A:10E1 01 [0-9A-F]+:([0-9A-F]+) /)?.[1] ?? "00000000";
+		for (let i = 0; i < 300; i++) {
+			let seen = unread();
+			sleep(100);
+			if (seen != "00000000" && seen == unread())
+				exit(0);
+		}
+		exit(1);'
+}
+
 # until SECONDS COMMAND...: whether the command succeeded in time
 until_true() {
 	limit="$1"; shift
@@ -318,7 +333,7 @@ fail() {
 
 	for node in one two; do
 		echo "    $node: lifetime $(on "$node" lifetime) level $(on "$node" 'status @.level') problems $(on "$node" codes)"
-		on "$node" 'logread | grep -E "kea-pair|owsync" | tail -n 6' | sed 's/^/      /'
+		on "$node" 'logread | grep -E "kea-pair|owsync" | tail -n 40' | sed 's/^/      /'
 	done
 }
 
@@ -493,10 +508,10 @@ test_clock() {
 test_refused() {
 	# A node that lacks something the configuration needs
 	on two 'mv /usr/lib/kea/hooks/libdhcp_lease_cmds.so /tmp/'
-	former="$(on two lifetime)"
+	former="$(on two lifetime)" process="$(on two 'pidof kea-dhcp4')"
 	on one 'edit 3620; apply'
 	check "a node that cannot take the configuration says so" says one 'ha-10-77-0-2:invalid'
-	check "and goes on with its own" on two "[ \"\$(lifetime)\" = $former ] && serves"
+	check "and goes on with its own" on two "[ \"\$(lifetime)\" = $former ] && [ \"\$(pidof kea-dhcp4)\" = \"$process\" ] && until_true 30 serves"
 	on two 'mv /tmp/libdhcp_lease_cmds.so /usr/lib/kea/hooks/; $PAIR retry'
 	check "it takes it when asked again" same 3620
 }
@@ -854,7 +869,22 @@ test_leave() {
 }
 END
 		awk -f /tmp/late.awk /root/ha-cluster.init > /etc/init.d/ha-cluster; grep -q LATE=1 /etc/init.d/ha-cluster'
-	on two 'page_save 3680; [ -s /var/run/luci-app-kea/waiting/dhcp4.was ] && apk del luci-app-kea >/dev/null 2>&1'
+	on two 'page_save 3680; [ -s /var/run/luci-app-kea/waiting/dhcp4.was ]'
+	# The partner changes the shared file in the middle of the session with the last word.
+	# It keeps its own then, and says so in its log only. A pipe in the list of files holds
+	# this session: owsync reads it like a file, when both have greeted each other, and
+	# waits until somebody writes. The service has ended, so this is the session of "leave".
+	on two '/etc/init.d/kea-pair stop; sleep 2
+		mkfifo /etc/config/gate && echo include=gate >> /var/run/ha-cluster/owsync.conf'
+	on one 'logger "the last word"'
+	on two 'apk del luci-app-kea >/dev/null 2>&1' &
+	removal=$!
+	on two held || true
+	on one 'touch -d "@$(($(date +%s) + 2))" /etc/config/kea-pair'
+	on two ': <> /etc/config/gate; rm -f /etc/config/gate'
+	wait "$removal"
+	check "the partner has kept its own file in the session with the last word" on one \
+		'logread | sed "1,/the last word/d" | grep -q "Not replacing .kea-pair."'
 	on two 'sleep 5; cp -p /root/ha-cluster.init /etc/init.d/ha-cluster'
 	check "the partner of a node without the application says so" says one 'ha-10-77-0-2:left'
 	check "Kea goes on there" on two 'pidof kea-dhcp4 >/dev/null'

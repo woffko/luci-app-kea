@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import { test, equal, ok, tmpdir, rm_rf, fixture, done } from './lib.uc';
 import * as config from 'luci.kea.config';
 import * as importer from 'luci.kea.importer';
+import { size as answer_size } from 'luci.kea.answer';
 import { parse, stringify } from 'luci.kea.jsonc';
 
 const rich4 = fs.readfile(fixture('kea-dhcp4-rich.conf'));
@@ -285,6 +286,33 @@ test('DHCPv6 reservations Kea already has are recognized by DUID, in either nota
 	equal(present.status, 'present');
 	equal(added.status, 'update');
 	equal(added.notes, [ 'Kea has a reservation for this client without this address; the import adds it' ]);
+});
+
+test('what Kea has for a client is told as it is, and nothing but a string of it', () => {
+	let own = env();
+	let first = (reservation, name) => {
+		own.dhcp4.Dhcp4.subnet4[0].reservations = [ reservation ];
+
+		return one({ name, mac: '02:00:00:00:00:77', ip: '192.168.1.77' }, own)['h:dhcp4'];
+	};
+
+	// Kea takes a reservation without an address.
+	for (let line in [
+		[ { hostname: 'printer' }, 'Kea has a reservation for this client without an address; the import adds it' ],
+		[ { 'client-classes': [ 'a' ] }, 'Kea has a reservation for this client without an address; the import adds it' ],
+		[ { 'ip-address': '192.168.1.5' }, 'Kea reserves 192.168.1.5 for this client; the import changes it to 192.168.1.77' ],
+		[ { 'ip-address': { password: 'topsecret' } }, 'Kea reserves another address for this client; the import changes it to 192.168.1.77' ]
+	]) {
+		let entry = first({ 'hw-address': '02:00:00:00:00:77', ...line[0] }, 'h');
+
+		equal([ entry.status, entry.notes ], [ 'update', [ line[1] ] ]);
+	}
+
+	// The address is taken by somebody whose identifier is no string.
+	let taken = first({ 'client-id': { password: 'topsecret' }, 'ip-address': '192.168.1.77' }, 'h');
+
+	equal(length(taken.notes), 1);
+	ok(index(taken.notes[0], 'topsecret') < 0, taken.notes[0]);
 });
 
 /* ---- commit -------------------------------------------------------------- */
@@ -880,6 +908,67 @@ test('without a running Kea, or without its lease commands, no lease moves', () 
 
 	equal(importer.move_leases(bare, sprintf('%d 02:00:00:00:00:aa 192.168.1.101 x *', now + 60), now).reason,
 		'the lease commands hook of Kea is not loaded');
+});
+
+// The work is done when the answer is made. One that is too large for ubus would not be
+// sent, and the page would tell of a move or an import that failed.
+test('of thousands that were not taken the first ones are listed, and the others are counted', () => {
+	let lctx = config.context({ root, run_dir: root + '/run', clock: () => now, control: (name, command) =>
+		command == 'status-get' || command.arguments['ip-address'] == '192.168.1.101' ? { result: 0, arguments: {} } : { result: 1, text: 'refused' } });
+	let reply, told;
+
+	// They have run out, are in no subnet, or are refused by Kea.
+	for (let line in [ [ now - 5, '192.168.1.130' ], [ now + 60, '203.0.113.9' ], [ now + 60, '192.168.1.131' ] ]) {
+		reply = importer.move_leases(lctx, join('\n', [ sprintf('%d 02:00:00:00:00:aa 192.168.1.101 laptop *', now + 60),
+			...map(split(sprintf('%8000s', ''), ''), () => sprintf('%d 02:00:00:00:00:cc %s gone *', ...line)) ]), now);
+		told = importer.with_first_skipped(reply);
+
+		equal([ told.result, told.added, length(told.skipped), told.more ], [ true, 1, 200, 7800 ]);
+		equal(told.skipped[199], reply.skipped[199]);
+		ok(answer_size(told) < 100 * 1024);
+
+		// Who runs the command counts them itself.
+		equal([ length(reply.skipped), 'more' in reply ], [ 8000, false ]);
+	}
+
+	equal(importer.with_first_skipped({ result: true, skipped: [ 1 ] }), { result: true, skipped: [ 1 ] });
+
+	reset();
+
+	let keys = map(split(sprintf('%5000s', ''), ''), (all, i) => `gone${i}:dhcp4`);
+
+	reply = importer.with_first_skipped(importer.commit(ctx, hosts, interfaces, [ ...keys, 'printer:dhcp4' ]));
+	equal([ reply.result, reply.imported, reply.skipped, length(reply.skipped_entries), reply.more ], [ true, 1, 5000, 200, 4800 ]);
+});
+
+test('a note names a few of the hosts with the same address, and counts the others', () => {
+	reset();
+
+	let same = map(split(sprintf('%400s', ''), ''), (all, i) => ({ '.name': `h${i}`, name: `h${i}`,
+		mac: sprintf('02:00:00:01:%02x:%02x', i / 256, i % 256), ip: '192.168.1.99' }));
+	let entries = importer.preview(ctx, same, interfaces).entries;
+
+	equal(entries[0].notes, [ 'same address as host h1, h2, h3, h4, h5 and 394 more' ]);
+	equal(entries[3].notes, [ 'same address as host h0, h1, h2, h4, h5 and 394 more' ]);
+	equal(importer.preview(ctx, slice(same, 0, 6), interfaces).entries[0].notes, [ 'same address as host h1, h2, h3, h4, h5' ]);
+});
+
+test('an import that failed at its second file says which one is written', () => {
+	reset();
+
+	// Kea takes both files at first, and refuses the DHCPv6 one when it is saved.
+	let looks = {};
+	let picky = config.context({ root, clock: ctx.clock, validator: (name, file) => {
+		looks[name] = (looks[name] ?? 0) + 1;
+
+		return name == 'dhcp6' && looks[name] > 1 ? { valid: false, output: 'no more' } : { valid: true, output: '' };
+	} });
+	let ready = map(filter(importer.preview(picky, hosts, interfaces).entries, entry => entry.status == 'ready'), entry => entry.key);
+	let reply = importer.commit(picky, hosts, interfaces, ready);
+
+	equal([ reply.result, reply.changed, reply.validation, reply.written, keys(reply.backups) ], [ false, true, 'no more', [ 'dhcp4' ], [ 'dhcp4' ] ]);
+	ok(fs.readfile(file4) != rich4 && fs.readfile(file6) == rich6);
+	reset();
 });
 
 test('of more entries than an answer takes those that can be imported are told first', () => {

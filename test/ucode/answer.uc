@@ -30,4 +30,21 @@ test('an answer that is larger than ubus takes is not sent', () => {
 	equal(length(asked), 2);
 });
 
+test('every string of an answer to a reader is told as it may be seen, and nothing else is', () => {
+	let answer = () => ({ a: 'x', b: [ 'x', 7, null, { x: 'x', c: true } ], d: { e: [ [ 'y' ] ] } });
+	let methods = limited({ reads: { call: answer }, writes: { call: answer }, none: { call: () => null } },
+		[ 'reads', 'none' ], text => text == 'x' ? 'xx' : text);
+
+	equal(methods.reads.call({}), { a: 'xx', b: [ 'xx', 7, null, { x: 'xx', c: true } ], d: { e: [ [ 'y' ] ] } });
+	equal(methods.writes.call({}), answer());
+	equal(methods.none.call({}), null);
+
+	// It is measured as it is sent.
+	let text = sprintf('%1000s', '');
+	let much = () => map(split(sprintf('%600s', ''), ''), () => text);
+
+	methods = limited({ reads: { call: much }, writes: { call: much } }, [ 'reads' ], text => text + text);
+	equal([ methods.reads.call({}), length(methods.writes.call({})) ], [ null, 600 ]);
+});
+
 done();

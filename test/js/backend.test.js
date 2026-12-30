@@ -10,12 +10,19 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
 const { loadPage } = require("./luci-loader.js");
+
+const RESOURCES = path.join(__dirname, "..", "..", "luci-app-kea", "htdocs", "luci-static", "resources");
 
 const TIMEOUT = () => Promise.reject(new Error("XHR request timed out"));
 const DENIED = () => Promise.reject(new Error("RPC call to luci.kea/x failed with error -32002: Access denied"));
-/* ubus ended the call with an error, such as its own timeout */
-const STATUS = Symbol("ubus status 7");
+/* ubus ended the call with an error. LuCI adds where it noticed that. */
+const ubus = (code) => Symbol.for("ubus " + code);
+const STATUS = ubus(7);
+const failed = (text) => new Error(text + "\n  at ClassConstructor.handleCallReply (http://192.0.2.1/luci-static/resources/rpc.js:15:3)");
+const HTTP = (code, text) => () => Promise.reject(failed("RPC call to luci.kea/x failed with error " + code + ": " + text));
 
 /* Text of the nodes that E() made, without the markup */
 function textOf(node) {
@@ -34,13 +41,17 @@ function harness(handlers) {
 	const told = [];
 	const asked = [];
 	const events = [];
+	const halted = [];
 	const reply = (method, args) => {
 		/* Kea accepts every file, unless a test says otherwise. */
 		const handler = method === "getConfigRaw" && !(method in handlers) ? GOOD : handlers[method];
 
 		/* The backend looks itself whether Kea runs, and does nothing otherwise. */
-		if (method === "setInitAction" && args[2] && handlers.runs && !Object.values(handlers.runs()).some((service) => service.running))
+		if (method === "setInitAction" && args[2] && handlers.runs && !Object.values(handlers.runs()).some((service) => service.running)) {
+			halted.push(args[0]);
+
 			return Promise.resolve({ result: false, stopped: true });
+		}
 
 		asked.push(method);
 
@@ -48,11 +59,11 @@ function harness(handlers) {
 	};
 	/* Without "reject" LuCI gives the default of "expect" for a ubus status other than 0. */
 	const declare = (options) => (...args) => reply(options.method, args).then((answer) => {
-		if (answer !== STATUS)
+		if (typeof answer !== "symbol")
 			return answer;
 
 		if (options.reject)
-			throw new Error("RPC call to luci.kea/" + options.method + " failed with ubus code 7: Request timed out");
+			throw failed("RPC call to luci.kea/" + options.method + " failed with ubus code " + Symbol.keyFor(answer).slice(5) + ": Request timeout");
 
 		return Object.values(options.expect)[0];
 	});
@@ -94,7 +105,7 @@ function harness(handlers) {
 	env.backend = loadPage("kea.backend", env);
 
 	return {
-		told, asked, events, env,
+		told, asked, events, env, halted,
 		backend: env.backend,
 		last: () => told[told.length - 1].text,
 		count: (method) => asked.filter((one) => one === method).length
@@ -111,6 +122,24 @@ function servicesPage(handlers, services) {
 	page.view.pendingServices = { dhcp6: false };
 
 	return page;
+}
+
+/* The page Import, and "press" for its button and the yes after it */
+function importPage(page) {
+	const view = loadPage("view.kea.import-dnsmasq", page.env);
+	let ended;
+
+	page.env.dialogs.confirm = (title, message, label, act) => {
+		ended = act();
+	};
+	view.redraw = () => {};
+	view.press = () => {
+		ended = null;
+
+		return Promise.resolve(view.commit()).then(() => ended);
+	};
+
+	return view;
 }
 
 const ON = { enabled: true, running: true };
@@ -353,13 +382,30 @@ test("one switch that is refused, and one without an answer", async () => {
 
 	page.view.pendingServices = { dhcp4: false, dhcp6: false };
 	assert.equal(await page.view.savePendingServices(false), false);
-	assert.match(page.last(), /gave no answer in time/);
+	assert.match(page.last(), /kea-dhcp4: Failed to save.*kea-dhcp6: The router gave no answer in time/);
+	assert.equal(page.told.length, 1);
+
+	/* "Nothing was changed" is said of the one it is true for. */
+	const code = (number) => () => Promise.reject(new Error(`RPC call to luci.kea/setService failed with ubus code ${number}: x`));
+
+	page = servicesPage({ setService: (name) => code(name === "dhcp4" ? 5 : 4)(), getServices: before }, before);
+	page.view.pendingServices = { dhcp4: false, dhcp6: false };
+	assert.equal(await page.view.savePendingServices(false), false);
+	assert.match(page.last(), /^kea-dhcp4: The router has carried this out.*kea-dhcp6: Nothing was changed/);
+
+	/* The same reason is said once for both. */
+	page = servicesPage({ setService: TIMEOUT, getServices: before }, before);
+	page.view.pendingServices = { dhcp4: false, dhcp6: false };
+	assert.equal(await page.view.savePendingServices(false), false);
+	assert.match(page.last(), /^kea-dhcp4, kea-dhcp6: The router gave no answer in time/);
+	assert.equal(page.last().split("gave no answer").length, 2);
 
 	/* The others are saved, and the note at the top has to tell it. */
 	page = servicesPage({ setService: (name) => name === "dhcp4", refresh: [], getServices: before }, before);
 	page.view.pendingServices = { dhcp4: false, dhcp6: false };
 	assert.equal(await page.view.savePendingServices(false), false);
 	assert.equal(page.count("refresh"), 1);
+	assert.match(page.last(), /^kea-dhcp6: Failed to save/, "and which one was not");
 });
 
 test("Save & Apply of the switches does not start a Kea that was stopped meanwhile", async () => {
@@ -491,6 +537,407 @@ test("a call that ubus ended with an error is one without an answer", async () =
 	assert.match(page.last(), /gave no answer in time/);
 });
 
+/* Every call that changes something, as the pages make it: [ METHOD, PRESS, what else is asked ] */
+const WRITES = [
+	[ "saveConfig", (page) => page.backend.saveConfig("dhcp4", "{}", "1") ],
+	[ "restoreBackup", (page) => page.backend.restoreBackup("dhcp4", "20260101T000000Z") ],
+	[ "reserveLease", (page) => page.backend.reserveLease("dhcp4", "00:00:5e:00:53:01", "192.0.2.10", "") ],
+	[ "revertWaiting", (page) => page.backend.revertWaiting([ FILE ]) ],
+	[ "setPair", (page) => page.backend.setPair("start", null).then((reply) => page.backend.notify(reply.error)) ],
+	[ "setupFromDnsmasq", (page) => loadPage("view.kea.setup", page.env).handleWrite(false) ],
+	[ "moveDnsmasqLeases", (page) => loadPage("view.kea.setup", page.env).handleMoveLeases() ],
+	[ "importDnsmasqCommit", (page) => {
+		const view = importPage(page);
+
+		view.setPreview({ entries: [ { key: "a:dhcp4", selectable: true, selected: true } ] });
+
+		return view.press();
+	}, { importDnsmasqDryRun: { entries: [] } } ],
+	[ "setInitAction", (page) => page.view.handleInitAction("stop") ],
+	[ "setInitAction", (page) => page.view.handleInitAction("reload") ],
+	[ "setInitAction", (page) => page.backend.applyConfig("dhcp4", [], true) ],
+	[ "setService", (page) => page.view.savePendingServices(false) ],
+	[ "setConflictAction", (page) => page.view.handleConflictAction("dnsmasq", "restart") ]
+];
+
+test("a call that failed is told as what it is", async () => {
+	const done = /The router has carried this out, but its answer did not come through/;
+	const partly = /met an error while it carried this out \(RPC call to luci\.kea\/\w+ failed with ubus code 9: Request timeout\), and a part of it may be done/;
+	const maybe = /gave no answer in time \([^()]+\)\. It may still carry this out/;
+	const none = /(Nothing was changed|not applied): the router did not take the request \([^()]+\)\./;
+	const expired = Object.assign(failed("Login session is expired"), { name: "SessionError" });
+
+	for (const [ method, press, more ] of WRITES)
+		for (const [ reply, expected ] of [
+			[ ubus(5), done ], [ ubus(9), partly ], [ ubus(7), maybe ], [ ubus(10), maybe ], [ TIMEOUT, maybe ], [ HTTP(-32003, "Timeout"), maybe ],
+			[ ubus(1), none ], [ ubus(2), none ], [ ubus(3), none ], [ ubus(4), none ], [ ubus(6), none ], [ ubus(8), none ],
+			[ HTTP(-32000, "Object not found"), none ], [ HTTP(-32601, "Method not found"), none ], [ HTTP(-32700, "Parse error"), none ],
+			[ DENIED, /(Nothing was changed|not applied): this user has no permission for it\./ ],
+			[ () => Promise.reject(expired), /(Nothing was changed|not applied): the login has expired\./ ]
+		]) {
+			const page = servicesPage({ getServices: { dhcp4: ON }, getWaitingRaw: [], ...more, [method]: reply }, { dhcp4: ON });
+			const label = method + " " + String(typeof reply === "function" ? expected : reply.description);
+
+			await press(page);
+			assert.match(text(page), expected, label);
+			assert.equal([ done, partly, maybe, none ].filter((one) => one.test(text(page))).length, [ done, partly, maybe, none ].includes(expected) ? 1 : 0, label);
+			assert.doesNotMatch(text(page), /handleCallReply|Failed|failed\.|not reserved|were not moved|completed/, label);
+		}
+});
+
+test("every call of a page fails when ubus says that it did", () => {
+	const files = fs.readdirSync(RESOURCES, { recursive: true }).filter((name) => name.endsWith(".js"));
+	let calls = 0;
+
+	for (const file of files)
+		for (const [ declared ] of fs.readFileSync(path.join(RESOURCES, file), "utf8").matchAll(/rpc\.declare\(\{[^]*?\}\)/g)) {
+			calls++;
+			assert.match(declared, /reject: true/, file + ": without it LuCI gives the page an empty answer in place of the error");
+		}
+
+	assert.ok(calls > 30, String(calls));
+});
+
+test("what was saved stays told as saved when it could not be applied", async () => {
+	const DENY = /^kea-dhcp4: configuration saved, but not applied: this user has no permission for it\.$/;
+
+	for (const [ handlers, expected ] of [
+		[ { setInitAction: DENIED }, DENY ],
+		[ { getServices: DENIED }, DENY ],
+		[ { setInitAction: TIMEOUT }, /^kea-dhcp4: configuration saved\. The router gave no answer in time.*may still carry this out/ ],
+		[ { setInitAction: { result: false } }, /^kea-dhcp4: configuration saved, but the reload failed\.$/ ]
+	]) {
+		const page = harness({ getServices: { dhcp4: ON }, getWaitingRaw: [], saveConfig: { result: true, warnings: [] }, ...handlers });
+
+		await page.backend.write("dhcp4", "{}", true, "1");
+		assert.match(text(page), expected);
+	}
+});
+
+test("a page goes on from its own save that got no answer", async () => {
+	for (const [ there, saves, expected ] of [ [ "first", [ "1", "1", "2" ], true ], [ "foreign", [ "1", "1" ], false ] ]) {
+		const bases = [];
+		const page = harness({
+			saveConfig: (name, content, base) => {
+				bases.push(base);
+
+				return bases.length === 1 ? TIMEOUT() : base === "2" ? { result: true } : { result: false, changed: true };
+			},
+			getConfigRaw: { ...GOOD, content: there, revision: "2" }
+		});
+
+		assert.equal(await page.backend.saveConfig("dhcp4", "first", "1"), false);
+		assert.equal(!!(await page.backend.saveConfig("dhcp4", "second", "1")), expected);
+		assert.deepEqual(bases, saves);
+		assert.equal(/changed while this page was open/.test(text(page)), !expected);
+
+		/* It is asked for once only. */
+		assert.equal(await page.backend.saveConfig("dhcp4", "third", "1"), false);
+		assert.deepEqual(bases, [ ...saves, "1" ]);
+	}
+
+	/*
+	 * The router as it is: [ TEXT, BASE, how it answers, how it tells the file ], a text for
+	 * somebody else who writes, or LANDS for a "late" one that is carried out now. And what is
+	 * in the file at last.
+	 */
+	const lost = "lost", never = "never", late = "late", LANDS = {}, THEN_LANDS = "after the look";
+
+	for (const [ label, steps, file, blamed ] of [
+		[ "Kea refuses the next one", [ [ "2", "r1", lost ], [ "BAD", "r1" ], [ "3", "r1" ] ], "3", 0 ],
+		[ "the router does not tell once what is there", [ [ "2", "r1", lost ], [ "3", "r1", null, TIMEOUT ], [ "3", "r1" ] ], "3", 0 ],
+		[ "a later one never arrived", [ [ "2", "r1", lost ], [ "3", "r1", never ], [ "4", "r1" ] ], "4", 0 ],
+		[ "none of two was answered", [ [ "2", "r1", lost ], [ "3", "r1", never ], [ "3", "r1", lost ], [ "4", "r1" ] ], "4", 0 ],
+		[ "one after another", [ [ "2", "r1", lost ], [ "3", "r1", lost ], [ "4", "r1", lost ], [ "5", "r1" ] ], "5", 0 ],
+		[ "a late one", [ [ "2", "r1", late ], LANDS, [ "3", "r1" ] ], "3", 0 ],
+		[ "a late one comes when the page has looked", [ [ "2", "r1", lost ], [ "3", "r1", late ], [ "4", "r1", null, THEN_LANDS ] ], "4", 0 ],
+		[ "a late one comes when the page has loaded the file", [ [ "2", "r1", lost ], [ "3", "r1", late ], LANDS, [ "4", "r2" ] ], "4", 0 ],
+		[ "the lock was taken", [ [ "2", "r1", lost ], [ "3", "r1", "busy" ], [ "3", "r1" ] ], "3", 0 ],
+		[ "it is undone", [ [ "2", "r1", lost ], [ "1", "r1" ] ], "1", 0 ],
+		[ "somebody else wrote since", [ [ "2", "r1", lost ], "5", [ "3", "r1" ] ], "5", 1 ],
+		[ "somebody else wrote between two of them", [ [ "2", "r1", lost ], "5", [ "3", "r3", lost ], [ "4", "r1" ] ], "3", 1 ],
+		[ "somebody put a text back that the page has seen", [ [ "2", "r1", lost ], [ "BAD", "r1" ], "5", "2", [ "6", "r1" ] ], "2", 1 ],
+		[ "the page has seen what came of one, and somebody wrote the text of another",
+			[ [ "2", "r1", lost ], [ "3", "r1", never ], [ "BAD", "r1" ], "3", [ "6", "r1" ] ], "3", 1 ],
+		[ "the page has loaded the file since, and somebody put the text back", [ [ "2", "r1", lost ], "5", "2", [ "6", "r3" ] ], "2", 1 ]
+	]) {
+		let at = 1, there = "1", how, look, coming = null;
+		const write = (content) => {
+			there = content;
+
+			return { result: true, revision: "r" + (++at) };
+		};
+		const land = () => {
+			if (coming && coming.base === "r" + at)
+				write(coming.content);
+			coming = null;
+		};
+		const page = harness({
+			getConfigRaw: () => {
+				const told = { ...GOOD, content: there, revision: "r" + at };
+
+				if (look === THEN_LANDS)
+					land();
+
+				return look === TIMEOUT ? TIMEOUT() : told;
+			},
+			saveConfig: (name, content, base) => {
+				if (how === never)
+					return TIMEOUT();
+
+				if (how === "busy")
+					return { result: false, error: "another change of the Kea configuration is in progress" };
+
+				if (base !== "r" + at)
+					return how === lost ? TIMEOUT() : { result: false, changed: true };
+
+				if (how === late) {
+					coming = { content, base };
+
+					return TIMEOUT();
+				}
+
+				const reply = content === "BAD" ? { result: false, error: "Kea says no" } : write(content);
+
+				return how === lost ? TIMEOUT() : reply;
+			}
+		});
+
+		for (const step of steps) {
+			if (step === LANDS)
+				land();
+			else if (typeof step === "string")
+				write(step);
+			else {
+				[ how, look ] = step.slice(2);
+				await page.backend.saveConfig("dhcp4", step[0], step[1]);
+			}
+		}
+
+		assert.equal(there, file, label);
+		assert.equal(page.told.filter((one) => /changed while this page was open/.test(one.text)).length, blamed, label);
+		assert.equal(/did not tell what is in it \(XHR request timed out\)\. Save again/.test(text(page)), steps.some((step) => step[3] === TIMEOUT), label);
+	}
+
+	/* An answer that has no file is no word of what is in it, but one that is gone is a change. */
+	for (const [ reply, expected ] of [
+		[ { result: false, error: "failed to read the config file" }, /did not tell what is in it \(failed to read the config file\)\. Save again/ ],
+		[ { result: false, missing: true, error: "config file does not exist" }, /by another program, or by this page itself when it got no answer\. Reset the page/ ]
+	]) {
+		const other = harness({ saveConfig: (name, content) => (content === "first" ? TIMEOUT() : { result: false, changed: true }), getConfigRaw: reply });
+
+		await other.backend.saveConfig("dhcp4", "first", "1");
+		assert.equal(await other.backend.saveConfig("dhcp4", "second", "1"), false);
+		assert.match(other.last(), expected);
+	}
+
+	/* A router that refuses the revision it has just told is asked no more. */
+	const odd = harness({ saveConfig: (name, content) => (content === "first" ? TIMEOUT() : { result: false, changed: odd.count("saveConfig") < 9 }),
+		getConfigRaw: { ...GOOD, content: "first", revision: "2" } });
+
+	await odd.backend.saveConfig("dhcp4", "first", "1");
+	assert.equal(await odd.backend.saveConfig("dhcp4", "second", "1"), false);
+	assert.equal(odd.count("saveConfig"), 3);
+
+	/* One that was not begun changed nothing. */
+	const page = harness({ saveConfig: (name, content) => (content === "first" ? DENIED() : { result: false, changed: true }) });
+
+	await page.backend.saveConfig("dhcp4", "first", "1");
+	await page.backend.saveConfig("dhcp4", "second", "1");
+	assert.equal(page.count("getConfigRaw"), 0);
+});
+
+test("what was undone after a save without an answer is saved, and not told as nothing", async () => {
+	for (const lost of [ true, false ]) {
+		const saves = [];
+		const page = await rawEditor({
+			getConfigRaw: { result: true, content: "{ }", revision: "r1" },
+			saveConfig: (name, content) => (saves.push(content), saves.length === 1 ? (lost ? TIMEOUT() : DENIED()) : { result: true, revision: "r2" })
+		});
+
+		page.view.textarea.value = '{ "a": 1 }';
+		await page.view.save(false);
+		page.view.textarea.value = "{ }";
+		await page.view.save(false);
+		assert.deepEqual(saves, lost ? [ '{ "a": 1 }', "{ }" ] : [ '{ "a": 1 }' ]);
+		assert.equal(/There are no changes to save/.test(text(page)), !lost);
+	}
+
+	for (const unsure of [ true, false ]) {
+		const page = harness({ getConfigRaw: { result: true, content: "{}", revision: "r1" }, getStatus: {}, getNetworkInterfaces: {}, nodes: {} });
+		const view = loadPage("kea.editor", { ...page.env, widgets: { notice: () => null }, hatab: {} }).createView("dhcp4").prototype;
+		let written = 0;
+
+		page.backend.isUnsure = (name, revision) => unsure && name === "dhcp4" && revision === "r1";
+		view.setConfig(await page.backend.getConfig("dhcp4"));
+		view.buildConfig = () => view.config;
+		view.write = () => Promise.resolve(written++);
+		await view.saveNow(false);
+		assert.equal(written, unsure ? 1 : 0);
+	}
+});
+
+test("switches that were saved stay told as saved when Kea is not started again", async () => {
+	const saved = /^Kea service settings saved/;
+	const OFF = { name: "dhcp6", kind: "off" };
+
+	for (const method of [ "setInitAction", "getServices", "getWaitingRaw" ])
+		for (const [ reply, expected ] of [
+			[ ubus(4), /^Kea service settings saved, but not applied: the router did not take the request/ ],
+			[ DENIED, /^Kea service settings saved, but not applied: this user has no permission/ ],
+			[ TIMEOUT, /^Kea service settings saved\. The router gave no answer in time/ ]
+		]) {
+			/* Who may not ask that gets what a reader may see. */
+			if (method === "getWaitingRaw" && reply === DENIED)
+				continue;
+
+			/* The page asks what runs once when the switch is saved, and again before the restart. */
+			let asked = -Infinity;
+			const page = servicesPage({
+				getWaitingRaw: [ OFF ], refresh: [ OFF ], getPairDetails: {}, setInitAction: { result: true }, setService: () => (asked = 0, true),
+				...(method === "getServices" ? {} : { [method]: reply }),
+				getServices: () => (method === "getServices" && ++asked > 1 ? (typeof reply === "function" ? reply() : reply) : { dhcp4: ON, dhcp6: ON })
+			}, { dhcp4: ON, dhcp6: ON });
+
+			await page.view.saveAndApply();
+			assert.match(text(page), expected, method);
+			assert.doesNotMatch(text(page), /Nothing was changed/, method);
+		}
+
+	let page = servicesPage({ getWaitingRaw: [ OFF ], refresh: [ OFF ], getPairDetails: {}, setInitAction: { result: false } }, { dhcp4: ON, dhcp6: ON });
+
+	await page.view.saveAndApply();
+	assert.match(text(page), /^Kea service settings saved, but the restart failed\.$/);
+
+	/* The same in the list of what waits, where nothing else may be in it */
+	for (const [ items, reply, expected ] of [
+		[ [ { name: "dhcp6", kind: "on" } ], TIMEOUT, saved ],
+		[ [ OFF ], DENIED, saved ],
+		[ [ OFF ], { result: false }, /^Kea service settings saved, but the reload failed\.$/ ],
+		[ [ FILE, { name: "dhcp6", kind: "on" } ], DENIED, /^kea-dhcp4: configuration saved, but not applied/ ]
+	]) {
+		page = harness({ getServices: { dhcp4: ON, dhcp6: items.some((item) => item.kind === "on") ? IDLE : { enabled: false, running: true } },
+			getWaitingRaw: items, getPairDetails: {}, setInitAction: reply });
+		await page.backend.applyWaiting();
+		assert.match(text(page), expected);
+		assert.equal(page.told.length, 1);
+	}
+});
+
+test("the page is asked for again after a call that failed, and tells the reason in one line", async () => {
+	for (const act of [ (view) => view.handleInitAction("stop"), (view) => view.handleConflictAction("dnsmasq", "restart") ]) {
+		const page = servicesPage({ setInitAction: { result: false }, setConflictAction: false }, { dhcp4: ON });
+
+		await act(page.view);
+		assert.equal(page.count("getServices"), 1);
+	}
+
+	const page = harness({ importDnsmasqCommit: { result: false, error: "x", written: [ "dhcp4" ] }, importDnsmasqDryRun: { entries: [] }, refresh: [] });
+	const view = importPage(page);
+
+	view.setPreview({ entries: [ { key: "a:dhcp4", selectable: true, selected: true } ] });
+	await view.press();
+	assert.ok(page.count("refresh") > 0, "one file is written, and waits");
+
+	/* LuCI puts where it noticed that in the lines below. */
+	let told = harness({ getServices: () => Promise.reject(failed("no line to the router")) });
+
+	await told.backend.settled("Kea");
+	assert.match(told.last(), /no line to the router/);
+	assert.doesNotMatch(told.last(), /handleCallReply/);
+
+	told = harness({ getServices: { dhcp4: ON }, getWaitingRaw: [], getPairDetails: {}, setInitAction: { result: true },
+		getConfigRaw: () => Promise.reject(failed("no line to the router")), ask: (title, nodes) => (told.question = textOf(nodes), false) });
+	await told.backend.reloadKea("reload");
+	assert.match(told.question, /no line to the router/);
+	assert.doesNotMatch(told.question, /handleCallReply/);
+
+	/* The reload was carried out, and the restart that was to follow it was not begun. */
+	told = harness({ getServices: { dhcp4: ON }, getWaitingRaw: [ FILE ], getPairDetails: {}, setInitAction: (action) =>
+		(action === "reload" ? { result: true, left: [ "dhcp4" ] } : DENIED()) });
+	await told.backend.applyConfigs([ "dhcp4" ], null, null);
+	assert.match(text(told), /Kea was not restarted: this user has no permission for it\./);
+});
+
+test("the import tells what it wrote, and sends no more than the router takes", async () => {
+	const page = harness({ importDnsmasqCommit: { result: false, error: "failed to create a backup", written: [ "dhcp4" ] },
+		importDnsmasqDryRun: { entries: [] } });
+
+	const view = importPage(page);
+	const entries = (count) => Array.from({ length: count }, (none, at) => ({ key: "host_in_the_office_" + at + ":dhcp4", selectable: true, selected: true }));
+
+	view.setPreview({ entries: entries(3) });
+	await view.press();
+	assert.match(text(page), /^failed to create a backup {1,2}\| The static leases for kea-dhcp4 were imported before that\.$/);
+
+	view.setPreview({ entries: entries(2700) });
+	await view.press();
+	assert.equal(page.count("importDnsmasqCommit"), 1);
+	assert.match(page.last(), /^Nothing was imported: these are more entries than this page can send at once/);
+
+	view.setPreview({ entries: entries(1800) });
+	await view.press();
+	assert.equal(page.count("importDnsmasqCommit"), 2);
+
+	await view.report({ result: true, imported: 1, skipped: 203, skipped_entries: [ { key: "a:dhcp4", reason: "no such entry" } ], more: 202 });
+	assert.match(page.last(), /Skipped: 203\na:dhcp4: no such entry\n202 more are not listed\.$/);
+});
+
+test("the forms and Setup say what an answer that did not come would have told", async () => {
+	for (const [ status, expected ] of [ [ {}, false ], [ TIMEOUT, true ], [ ubus(5), true ] ]) {
+		const page = harness({ getConfigRaw: { result: true, content: "{}", revision: "1" }, getStatus: status, getNetworkInterfaces: {}, nodes: {} });
+
+		page.env.E = live;
+
+		const view = loadPage("kea.editor", { ...page.env, widgets: { notice: (kind, nodes) => nodes }, hatab: {} }).createView("dhcp4").prototype;
+
+		/* Only the notices are looked at. */
+		view.redraw = view.renderNotices;
+		view.render(await view.load());
+		assert.equal(/no answer in time about its services/.test(textOf(view.noticesNode)), expected);
+	}
+
+	for (const [ silent, expected ] of [ [ null, /none; ha-cluster names no pair/ ], [ true, /did not answer about its nodes/ ] ]) {
+		const page = harness({});
+		const shown = textOf(loadPage("view.kea.setup", page.env).render([ { reason: "dry-run", check: { valid: true } }, {}, {}, silent ]));
+
+		assert.match(shown, expected);
+		assert.equal(/High availability/.test(shown), !silent);
+	}
+});
+
+test("leases that moved in part are told so, and how many are not listed", async () => {
+	for (const [ reply, expected ] of [
+		[ { result: false, reason: "the hook is gone", added: 5, skipped: [] }, /^5 leases of dnsmasq are now leases of Kea, and the others were not moved: the hook is gone$/ ],
+		[ { result: false, reason: "the hook is gone", added: 0, skipped: [] }, /^The leases were not moved: the hook is gone$/ ],
+		[ { result: true, added: 1, skipped: [ { address: "192.0.2.1", reason: "refused" } ], more: 15800 }, /^1 leases of dnsmasq are now leases of Kea\. 192\.0\.2\.1: refused 15800 more are not listed\.$/ ]
+	]) {
+		const page = harness({ moveDnsmasqLeases: reply });
+
+		await loadPage("view.kea.setup", page.env).handleMoveLeases();
+		assert.match(page.last(), expected);
+	}
+});
+
+test("what was taken back is not told as nothing", async () => {
+	for (const [ taken, expected ] of [
+		[ [ "dhcp4" ], /^Not everything was taken back: .* \| Taken back before that: kea-dhcp4\./ ],
+		[ [], /^Nothing was taken back: what waits has changed meanwhile\. Look at the changes again\.$/ ]
+	]) {
+		const page = harness({ revertWaiting: { result: false, changed: true, taken } });
+
+		await page.backend.revertWaiting([ FILE ]);
+		assert.match(text(page), expected);
+	}
+});
+
+test("who may only read is told when nobody says what waits", async () => {
+	const page = harness({ getWaitingRaw: DENIED, refresh: null });
+
+	await loadPage("kea.waiting", page.env).open();
+	assert.match(page.last(), /gave no answer in time/);
+});
+
 test("who may not see the details of a pair gets what everybody may see", async () => {
 	const page = harness({ getPairDetails: DENIED, getPair: { me: "a" } });
 
@@ -500,7 +947,7 @@ test("who may not see the details of a pair gets what everybody may see", async 
 
 test("a call that this user may not do is not told as one without an answer", async () => {
 	const page = servicesPage({ setService: DENIED, setConflictAction: DENIED, setInitAction: DENIED, moveDnsmasqLeases: DENIED,
-		reserveLease: DENIED, getServices: { dhcp4: ON } }, { dhcp4: ON });
+		reserveLease: DENIED, getServices: { dhcp4: ON, dhcp6: ON } }, { dhcp4: ON, dhcp6: ON });
 
 	await page.view.handleConflictAction("dnsmasq", "restart");
 	await page.view.handleInitAction("stop");
@@ -851,7 +1298,7 @@ test("a save says when there was no file to make it from", async () => {
 
 test("a file that is too large to be sent is not sent, and the user is told so", async () => {
 	/* Counted in bytes, and as it is sent: each line break and quote takes two. */
-	for (const [ content, sent ] of [ [ "x".repeat(64000), true ], [ "x".repeat(66000), false ], [ "\n".repeat(33000), false ], [ "\u00e9".repeat(33000), false ] ]) {
+	for (const [ content, sent ] of [ [ "x".repeat(63900), true ], [ "x".repeat(64000), false ], [ "\n".repeat(33000), false ], [ "\u00e9".repeat(33000), false ] ]) {
 		const page = harness({ saveConfig: { result: true } });
 		const saved = await page.backend.saveConfig("dhcp4", content, "1");
 
@@ -2078,6 +2525,8 @@ test("a Kea that is stopped while its files are checked is not started again", a
 
 		await (press ? press(page) : page.view.handleInitAction(action));
 		assert.equal(page.count("setInitAction"), 0, action);
+		/* The page knows it by itself here, and does not have the router find out. */
+		assert.deepEqual(page.halted, [], action);
 		assert.match(text(page), expected, action);
 	}
 
@@ -2128,6 +2577,21 @@ test("a Kea that is stopped while its files are checked is not started again", a
 	await left.backend.applyWaiting();
 	assert.equal(left.count("setInitAction"), 1);
 	assert.match(text(left), /The service is not running; start it/);
+
+	/* Of a switch no configuration was saved */
+	const OFF = { name: "dhcp6", kind: "off" }, SWITCHES = "Kea service settings saved. Start Kea manually when ready.";
+
+	for (const [ items, expected ] of [
+		[ [ OFF ], SWITCHES ],
+		[ [ FILE, OFF ], SWITCHES + " | kea-dhcp4: configuration saved. The service is not running; start it from the Services page." ]
+	]) {
+		let looked = 0;
+		const page = harness({ getServices: () => (looked++ > 1 ? gone : ran), runs: () => (looked > 1 ? gone : ran), getPairDetails: {},
+			getWaitingRaw: items, setInitAction: { result: true } });
+
+		assert.equal(await page.backend.applyWaiting(), false);
+		assert.deepEqual([ page.count("setInitAction"), text(page) ], [ 0, expected ]);
+	}
 
 	/* Of a Kea that did not run nothing is checked, and Start starts it. */
 	for (const action of [ "start", "restart", "reload" ]) {
@@ -2334,13 +2798,17 @@ test("warnings and entries that are not listed are told by their number", async 
 	assert.match(textOf(page.backend.renderWarnings(warnings)),
 		/does not start with it:.*7 more of this kind are not listed\. .*without listening after a boot:.*9 more of this kind are not listed\./);
 
-	for (const [ more, expected ] of [ [ 12, true ], [ 0, false ], [ undefined, false ] ]) {
-		const view = loadPage("view.kea.import-dnsmasq", harness({ importDnsmasqDryRun: { files: {}, entries: [], more } }).env);
+	for (const [ more, selectable, expected ] of [
+		[ 12, true, /12 more entries are not listed\. Those that can be imported are listed first\./ ],
+		[ 12, false, /12 more entries are not listed\. None of them can be imported\./ ], [ 0, true, null ], [ undefined, true, null ]
+	]) {
+		const entries = [ { key: "a:dhcp4", name: "a", family: "dhcp4", status: selectable ? "ready" : "blocked", selectable, notes: [] } ];
+		const view = loadPage("view.kea.import-dnsmasq", harness({ importDnsmasqDryRun: { files: {}, entries, more } }).env);
 
 		view.tableNode = live("div", {}, []);
 		view.setPreview(await view.load());
 		view.renderTable();
-		assert.equal(/12 more entries are not listed\. They appear here when those above were imported\./.test(textOf(view.tableNode)), expected);
+		assert.match(textOf(view.tableNode), expected || /^(?!.*are not listed)/);
 	}
 });
 

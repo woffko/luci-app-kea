@@ -275,6 +275,10 @@ UCODE=/path/to/openwrt-sdk/staging_dir/hostpkg/bin/ucode test/run-ucode-tests.sh
 ```
 
 They use a stand-in for the Kea binary and a temporary directory.
+`test/ucode/reader.uc` runs the plugin of `rpcd` itself, with stand-ins for the
+modules `uci` and `ubus` (`test/ucode/stand-ins/`), and looks into every answer that
+a user gets who may only read. A new read method has to be in `FOR_READERS` of the
+plugin, and the test fails when it is not.
 
 To run the model tests against the configs of an installed Kea package as
 well, copy `kea-dhcp4.conf` and `kea-dhcp6.conf` from a target and point

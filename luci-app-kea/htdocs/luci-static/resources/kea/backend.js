@@ -31,7 +31,8 @@ var callSaveConfig = rpc.declare({
 	object: "luci.kea",
 	method: "saveConfig",
 	params: [ "name", "content", "base" ],
-	expect: { "": {} }
+	expect: { "": {} },
+	reject: true
 });
 
 /* What is saved and not in force, with the texts of the files */
@@ -46,7 +47,8 @@ var callRevertWaiting = rpc.declare({
 	object: "luci.kea",
 	method: "revertWaiting",
 	params: [ "seen" ],
-	expect: { "": {} }
+	expect: { "": {} },
+	reject: true
 });
 
 var callNetworkInterfaces = rpc.declare({
@@ -74,20 +76,23 @@ var callReserveLease = rpc.declare({
 	object: "luci.kea",
 	method: "reserveLease",
 	params: [ "family", "identifier", "address", "hostname" ],
-	expect: { "": {} }
+	expect: { "": {} },
+	reject: true
 });
 
 var callSetup = rpc.declare({
 	object: "luci.kea",
 	method: "setupFromDnsmasq",
 	params: [ "dry_run", "replace", "cluster" ],
-	expect: { "": {} }
+	expect: { "": {} },
+	reject: true
 });
 
 var callMoveLeases = rpc.declare({
 	object: "luci.kea",
 	method: "moveDnsmasqLeases",
-	expect: { "": {} }
+	expect: { "": {} },
+	reject: true
 });
 
 var callLog = rpc.declare({
@@ -130,7 +135,8 @@ var callSetPair = rpc.declare({
 	object: "luci.kea",
 	method: "setPair",
 	params: [ "action", "seen" ],
-	expect: { "": {} }
+	expect: { "": {} },
+	reject: true
 });
 
 /*
@@ -143,14 +149,16 @@ var callSetPair = rpc.declare({
 var callHaNodes = rpc.declare({
 	object: "ha-cluster",
 	method: "nodes",
-	expect: { "": {} }
+	expect: { "": {} },
+	reject: true
 });
 
 var callInitAction = rpc.declare({
 	object: "luci.kea",
 	method: "setInitAction",
 	params: [ "action", "anyway", "running" ],
-	expect: { "": {} }
+	expect: { "": {} },
+	reject: true
 });
 
 /* Why the partner cannot stand in while Kea reads its files. */
@@ -172,7 +180,8 @@ var callRestoreBackup = rpc.declare({
 	object: "luci.kea",
 	method: "restoreBackup",
 	params: [ "name", "id" ],
-	expect: { "": {} }
+	expect: { "": {} },
+	reject: true
 });
 
 /* Daemon names as shown to the user, by backend config name. */
@@ -190,7 +199,7 @@ var RELOAD_SETTLE_MS = 2500;
  * The largest text of a file that a page can send, as JSON and in bytes. uhttpd
  * takes 64 KB in one call, and the rest of the call needs a part of that.
  */
-var REQUEST_MAX = 65000;
+var REQUEST_MAX = 64000;
 
 /* A string goes in as text, not markup: see text() in widgets.js. */
 function notify(message, kind) {
@@ -419,33 +428,50 @@ function notApplied(state) {
 	});
 }
 
-/* That was an answer: this user may not do it. */
-function denied() {
-	return {
-		result: false,
-		unanswered: true,
-		refused: true,
-		error: _("Nothing was changed: this user has no permission for it.")
-	};
+/*
+ * The codes of uhttpd and of ubus for a call that was not begun: the router has no such
+ * object or method now, or takes the request for none.
+ */
+var NOT_BEGUN = [ "-32000", "-32600", "-32601", "-32602", "-32700", "1", "2", "3", "4", "6", "8" ];
+
+/* Why a call failed. LuCI adds where in its own code that was noticed, line by line. */
+function reasonOf(err) {
+	return String((err && err.message) || err).split("\n")[0];
+}
+
+function codeOf(err) {
+	return (/ failed with (?:error|ubus code) (-?[0-9]+):/.exec(reasonOf(err)) || [])[1];
+}
+
+/*
+ * What stands in for the reply of a call that was surely not carried out, or null when
+ * nobody knows. "why" is for a sentence about what was to follow something else.
+ */
+function notBegun(err) {
+	var why = changes.isDenied(err) ? _("this user has no permission for it") :
+		err && err.name === "SessionError" ? _("the login has expired") :
+			NOT_BEGUN.indexOf(codeOf(err)) >= 0 ? _("the router did not take the request (%s)").format(reasonOf(err)) : null;
+
+	return why ? { result: false, unanswered: true, refused: true, why: why, error: _("Nothing was changed: %s.").format(why) } : null;
 }
 
 /*
  * What stands in for the reply of a call that changes something and got none.
  * LuCI waits for 20 seconds, and the router goes on after that. The note at the
  * top of the page comes when it is done with it: it does one call after another.
+ *
+ * Two codes of ubus come from the router when it was done with the call: 5 has no answer
+ * with it, as when that would be too large to be sent, and 9 is for an error on the way.
  */
 function unanswered(err) {
+	var says = {
+		5: _("The router has carried this out, but its answer did not come through. Load the page again to see what it has."),
+		9: _("The router met an error while it carried this out (%s), and a part of it may be done. Load the page again to see what it has, and look in the system log.")
+	}[codeOf(err)] || _("The router gave no answer in time (%s). It may still carry this out: load the page again in a moment to see what it has.");
+
 	changes.refresh();
 
-	if (changes.isDenied(err))
-		return denied();
-
-	return {
-		result: false,
-		unanswered: true,
-		error: _("The router gave no answer in time (%s). It may still carry this out: load the page again in a moment to see what it has.")
-			.format((err && err.message) || err)
-	};
+	return notBegun(err) || { result: false, unanswered: true, error: says.format(reasonOf(err)) };
 }
 
 /*
@@ -456,16 +482,58 @@ function unanswered(err) {
 function untold(err) {
 	changes.refresh();
 
-	if (changes.isDenied(err))
-		return denied();
-
-	return {
+	return notBegun(err) || {
 		result: false,
 		unanswered: true,
 		untold: true,
 		error: _("The router gave no answer in time (%s), so nothing was applied. Try it again in a moment.")
-			.format((err && err.message) || err)
+			.format(reasonOf(err))
 	};
+}
+
+/* What to say of a file that was saved when the call that was to apply it failed, and of switches */
+function onlySaved(reply) {
+	return reply.refused ? _("configuration saved, but not applied: %s.").format(reply.why) :
+		_("configuration saved") + ". " + reply.error;
+}
+
+function onlySwitched(reply) {
+	return reply.refused ? _("Kea service settings saved, but not applied: %s.").format(reply.why) :
+		_("Kea service settings saved") + ". " + reply.error;
+}
+
+/* Whether a page can send this: the router would close the connection, and nobody could tell why. */
+function fits(value) {
+	return new Blob([ JSON.stringify(value) ]).size <= REQUEST_MAX;
+}
+
+/*
+ * The saves of this page that got no answer, by the name of the file: { base, text, made }.
+ * Each may be carried out all the same, now or later, as long as the file is at the revision
+ * it was made from: "base". "made" is the revision that came of it, once the page saw it.
+ */
+var unsure = {};
+
+/*
+ * Those that may have changed the file since "from", each by itself or after another of
+ * them. One that starts anywhere else is none: somebody else wrote before it.
+ */
+function unsureOf(name, from) {
+	var reached = [ from ];
+	var found = [];
+	var more;
+
+	do {
+		more = (unsure[name] || []).filter(function(save) {
+			return found.indexOf(save) < 0 && reached.indexOf(save.base) >= 0;
+		});
+		found = found.concat(more);
+		reached = reached.concat(more.map(function(save) {
+			return save.made;
+		}));
+	} while (more.length);
+
+	return found;
 }
 
 /*
@@ -497,6 +565,8 @@ function holdPage() {
 
 return baseclass.extend({
 	unanswered: unanswered,
+	onlySwitched: onlySwitched,
+	fits: fits,
 
 	/*
 	 * A configuration file as the user may see it. Who may change it gets
@@ -516,7 +586,7 @@ return baseclass.extend({
 				result: false,
 				unanswered: true,
 				error: _("The router gave no answer in time (%s), so the file is not shown. Load the page again in a moment.")
-					.format((err && err.message) || err)
+					.format(reasonOf(err))
 			};
 		});
 	},
@@ -671,7 +741,7 @@ return baseclass.extend({
 		}).catch(function(err) {
 			notify(label + ": " +
 				_("Kea was told to read its files. Whether it runs since is not known, the router gave no answer in time (%s): look at the Services page.")
-					.format((err && err.message) || err), "warning");
+					.format(reasonOf(err)), "warning");
 
 			return null;
 		});
@@ -801,18 +871,66 @@ return baseclass.extend({
 	 */
 	saveConfig: function(name, content, revision) {
 		var self = this;
+		var from = revision || "none";
+		var send = function(base) {
+			return callSaveConfig(name, content, base).then(function(result) {
+				/* The page goes by the revision of this one now. */
+				if (result && result.result)
+					delete unsure[name];
 
-		/* The router would close the connection, and nobody could tell why. */
-		if (new Blob([ JSON.stringify(content) ]).size > REQUEST_MAX) {
+				return result;
+			}, function(err) {
+				var reply = unanswered(err);
+
+				if (!reply.refused)
+					unsure[name] = (unsure[name] || []).concat({ base: base, text: content });
+
+				return reply;
+			}).then(function(result) {
+				if (!result || !result.changed || !unsureOf(name, from).length)
+					return result;
+
+				/* What changed the file may be a save that got no answer: this goes on from that. */
+				return callGetConfigRaw(name).then(function(file) {
+					if (!file || !(file.result || file.missing))
+						throw new Error((file && file.error) || "-");
+
+					var own = unsureOf(name, from).filter(function(save) {
+						return save.made ? save.made === file.revision : save.text === file.content;
+					})[0];
+
+					if (!own || file.revision === base)
+						return result;
+
+					/* The file is at each revision once, so no other save from there was carried out. */
+					own.made = file.revision;
+					unsure[name] = unsure[name].filter(function(save) {
+						return save === own || save.base !== own.base;
+					});
+
+					return file.revision;
+				}).then(function(next) {
+					return next === result ? result : send(next);
+				}, function(err) {
+					return {
+						result: false,
+						error: _("Nothing was saved: the file has changed, maybe by the save before, and the router did not tell what is in it (%s). Save again in a moment.")
+							.format(reasonOf(err))
+					};
+				});
+			});
+		};
+
+		if (!fits(content)) {
 			notify(self.daemonName(name) + ": " +
 				_("nothing was saved. The file is too large to be sent from this page: the web server of the router takes 64 KB at once. Change it on the router itself, in /etc/kea."), "danger");
 			return Promise.resolve(false);
 		}
 
-		return callSaveConfig(name, content, revision || "none").catch(unanswered).then(function(result) {
+		return send(from).then(function(result) {
 			if (result && result.changed) {
 				notify(self.daemonName(name) + ": " +
-					_("nothing was saved. The file was changed while this page was open: by the other node of the pair, on another page or by another program. Reset the page to see the present configuration, then make your change again."), "danger");
+					_("nothing was saved. The file was changed while this page was open: by the other node of the pair, on another page, by another program, or by this page itself when it got no answer. Reset the page to see the present configuration, then make your change again."), "danger");
 				return false;
 			}
 
@@ -823,6 +941,14 @@ return baseclass.extend({
 
 			return result;
 		});
+	},
+
+	/*
+	 * Whether a save from this revision got no answer. Then nobody knows what is in the
+	 * file, also when the page shows what was loaded.
+	 */
+	isUnsure: function(name, revision) {
+		return unsureOf(name, revision || "none").length > 0;
 	},
 
 	/* Tell the user that a file was written that Kea will not start with. */
@@ -1038,7 +1164,7 @@ return baseclass.extend({
 
 					/* What this says of the restart is not true of the reload before it. */
 					if (refused)
-						notify(_("Kea was not restarted: %s.").format(_("this user has no permission for it")), "danger");
+						notify(_("Kea was not restarted: %s.").format(again.why), "danger");
 
 					if (refused || (again && again.later))
 						self.tellLeft(result.left);
@@ -1078,7 +1204,7 @@ return baseclass.extend({
 					if (changes.isDenied(err))
 						throw err;
 
-					files[name] = { error: (err && err.message) || String(err) };
+					files[name] = { error: reasonOf(err) };
 				});
 			});
 		}, Promise.resolve()).then(function() {
@@ -1101,7 +1227,11 @@ return baseclass.extend({
 				return Object.assign({ items: [], full: false }, untold(err));
 
 			return changes.refresh().then(function(items) {
-				return { items: items || [], full: false };
+				return Object.assign({ items: items || [], full: false }, items ? null : {
+					unanswered: true,
+					untold: true,
+					error: _("The router gave no answer in time. Load the page again in a moment.")
+				});
 			});
 		});
 	},
@@ -1194,6 +1324,8 @@ return baseclass.extend({
 		});
 
 		return callRevertWaiting(seen).catch(unanswered).then(function(result) {
+			var taken = (result && result.taken) || [];
+
 			if (result && result.result) {
 				/* What the page shows is what was taken back. */
 				window.location.reload();
@@ -1201,12 +1333,14 @@ return baseclass.extend({
 			}
 
 			if (result && result.changed)
-				notify(_("Nothing was taken back: what waits has changed meanwhile. Look at the changes again."), "danger");
+				notify(taken.length ?
+					_("Not everything was taken back: what waits has changed meanwhile. Look at the changes again.") :
+					_("Nothing was taken back: what waits has changed meanwhile. Look at the changes again."), "danger");
 			else
 				self.notifyFailure(result, _("Failed to take the changes back."));
 
-			if (result && result.taken && result.taken.length)
-				notify(_("Taken back before that: %s. Load the page again to see it.").format(result.taken.map(function(name) {
+			if (taken.length)
+				notify(_("Taken back before that: %s. Load the page again to see it.").format(taken.map(function(name) {
 					return self.daemonName(name);
 				}).join(", ")), "danger");
 
@@ -1246,11 +1380,21 @@ return baseclass.extend({
 				return self.daemonName(name);
 			}).join(", ") || "Kea";
 		};
-		var later = function() {
-			/* Of one that was switched on no configuration was saved, and it does not run. */
-			var files = names.filter(function(name) {
+		/* Of one that was switched on no configuration was saved, and it does not run. */
+		var filesOf = function(names) {
+			return names.filter(function(name) {
 				return (switched || []).indexOf(name) < 0;
 			});
+		};
+		/* "says" is for the files, and "or" when there are only switches. */
+		var tellSaved = function(says, or) {
+			var files = filesOf(names);
+
+			notify(switched && !files.length ? or : label(files) + ": " + says, "danger");
+			return false;
+		};
+		var later = function() {
+			var files = filesOf(names);
 
 			if (files.length)
 				notify(label(files) + ": " + _("configuration saved, not applied. The daemon runs with its previous configuration."));
@@ -1291,10 +1435,8 @@ return baseclass.extend({
 			var ran;
 			var stopped;
 
-			if (services.unanswered) {
-				notify(label(names) + ": " + _("configuration saved") + ". " + services.error, "danger");
-				return false;
-			}
+			if (services.unanswered)
+				return tellSaved(onlySaved(services), onlySwitched(services));
 
 			ran = Object.keys(services).filter(function(name) {
 				return isRunning(services, name);
@@ -1343,14 +1485,18 @@ return baseclass.extend({
 				if (result && result.later)
 					return later();
 
-				if (result && result.stopped)
-					return tellStopped(names);
+				if (result && result.stopped) {
+					if (switched)
+						notify(_("Kea service settings saved. Start Kea manually when ready."));
 
-				if (!result || !result.result) {
-					notify(label(names) + ": " + (result && result.unanswered ? result.error :
-						_("configuration saved, but the reload failed.")), "danger");
-					return false;
+					return switched && !filesOf(names).length ? false : tellStopped(filesOf(names));
 				}
+
+				if (result && result.unanswered)
+					return tellSaved(onlySaved(result), onlySwitched(result));
+
+				if (!result || !result.result)
+					return tellSaved(_("configuration saved, but the reload failed."), _("Kea service settings saved, but the reload failed."));
 
 				/* However the daemons fare: it warns when ha-cluster failed. */
 				note = clusterNote(result);

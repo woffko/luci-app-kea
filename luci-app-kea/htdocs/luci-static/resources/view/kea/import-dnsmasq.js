@@ -26,7 +26,8 @@ var callCommit = rpc.declare({
 	object: "luci.kea",
 	method: "importDnsmasqCommit",
 	params: [ "entries" ],
-	expect: { "": {} }
+	expect: { "": {} },
+	reject: true
 });
 
 var STATUS = {
@@ -109,6 +110,9 @@ return view.extend({
 		if (!keys.length)
 			return;
 
+		if (!backend.fits(keys))
+			return backend.notify(_("Nothing was imported: these are more entries than this page can send at once, since the web server of the router takes 64 KB. Select fewer of them."), "danger");
+
 		dialogs.confirm(_("Import static leases"),
 			_("Write the selected static leases to the Kea configuration as reservations? The current files are backed up first. Kea is not reloaded."),
 			_("Import"),
@@ -127,6 +131,16 @@ return view.extend({
 
 		if (!result || !result.result) {
 			backend.notifyFailure(result, _("The import failed."));
+
+			/* There is a file for each family, and one is written after the other. */
+			if (result && (result.written || []).length) {
+				backend.notify(_("The static leases for %s were imported before that.").format(result.written.map(function(name) {
+					return backend.daemonName(name);
+				}).join(", ")), "danger");
+
+				return changes.refresh();
+			}
+
 			return;
 		}
 
@@ -139,6 +153,9 @@ return view.extend({
 		(result.skipped_entries || []).forEach(function(entry) {
 			lines.push(entry.key + ": " + entry.reason);
 		});
+
+		if (result.more)
+			lines.push(_("%d more are not listed.").format(result.more));
 
 		return changes.refresh().then(function(waiting) {
 			/* Another file may wait, and the entries went into one of a daemon that does not run. */
@@ -239,8 +256,12 @@ return view.extend({
 				return E("th", { "class": "th left" }, title);
 			}))),
 			E("tbody", {}, rows)
-		]), this.more ? E("p", { "class": "alert-message info kea-import-more" },
-			[ _("%d more entries are not listed. They appear here when those above were imported.").format(this.more) ]) : "");
+		]), this.more ? E("p", { "class": "alert-message info kea-import-more" }, [
+			/* The router puts them so: without one above there is none among the others. */
+			this.entries.some(function(entry) { return entry.selectable; }) ?
+				_("%d more entries are not listed. Those that can be imported are listed first.").format(this.more) :
+				_("%d more entries are not listed. None of them can be imported.").format(this.more)
+		]) : "");
 	},
 
 	renderActions: function() {

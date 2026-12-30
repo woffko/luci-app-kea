@@ -37,7 +37,7 @@ export function int_to_ipv4(value) {
 
 // "192.168.1.0/24" -> { first, last } as integers. A bare address is a /32.
 export function parse_cidr(value) {
-	let parts = split(value ?? '', '/');
+	let parts = split(type(value) == 'string' ? value : '', '/');
 	let ip = ipv4_to_int(parts[0]);
 	let prefix = length(parts) > 1 ? parts[1] : '32';
 
@@ -119,7 +119,7 @@ export function ipv6_canonical(addr) {
 
 // "fd00:1::/64" -> { bytes, prefix }, or null.
 export function parse_cidr6(value) {
-	let parts = split(value ?? '', '/');
+	let parts = split(type(value) == 'string' ? value : '', '/');
 	let bytes = ipv6_bytes(parts[0]);
 
 	if (!bytes || length(parts) != 2 || !match_line(parts[1], /^[0-9]+$/) || +parts[1] > 128)

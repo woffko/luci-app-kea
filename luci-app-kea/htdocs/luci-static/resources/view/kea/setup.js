@@ -128,11 +128,13 @@ return view.extend({
 	handleMoveLeases: function() {
 		return backend.moveDnsmasqLeases().then(function(reply) {
 			var skipped = (reply && reply.skipped) || [];
+			var why = (reply && reply.reason) || _("no answer");
 
 			if (!reply || !reply.result) {
-				ui.addNotification(null, E("p", {}, [ reply && reply.unanswered ? reply.error : reply && reply.reason === "kea-not-running" ?
-					_("kea-dhcp4 does not answer: start it first.") :
-					_("The leases were not moved: %s").format((reply && reply.reason) || _("no answer")) ]), "danger");
+				ui.addNotification(null, E("p", {}, [ reply && reply.unanswered ? reply.error : why === "kea-not-running" ?
+					_("kea-dhcp4 does not answer: start it first.") : reply && reply.added ?
+						_("%d leases of dnsmasq are now leases of Kea, and the others were not moved: %s").format(reply.added, why) :
+						_("The leases were not moved: %s").format(why) ]), "danger");
 				return;
 			}
 
@@ -140,7 +142,7 @@ return view.extend({
 				E("p", {}, [ _("%d leases of dnsmasq are now leases of Kea.").format(reply.added) ]),
 				skipped.length ? E("ul", {}, skipped.map(function(item) {
 					return E("li", {}, [ item.address + ": " + item.reason ]);
-				})) : ""
+				}).concat(reply.more ? E("li", {}, [ _("%d more are not listed.").format(reply.more) ]) : [])) : ""
 			]), "info");
 		});
 	},
@@ -184,7 +186,8 @@ return view.extend({
 				].concat(subnets.map(function(subnet) {
 					return cells([ subnet.interface, subnet.device, subnet.subnet, subnet.pool || _("static leases only") ]);
 				}))),
-				E("p", {}, [ reply.ha ?
+				/* Without its answer nobody knows, and that is said above. */
+				silent ? "" : E("p", {}, [ reply.ha ?
 					_("High availability: hot standby, this server %s, peers %s.").format(reply.ha.this, reply.ha.peers.join(", ")) :
 					_("High availability: none; ha-cluster names no pair.") ]),
 				left.length ? E("div", { "class": "kea-setup-left" }, [

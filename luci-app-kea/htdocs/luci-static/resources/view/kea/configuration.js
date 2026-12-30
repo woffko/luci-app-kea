@@ -107,8 +107,11 @@ return view.extend({
 		var content = name && this.textarea.value;
 		var error;
 
-		/* Without a file in the editor there is none that was changed. */
-		if (!name || content === config.content) {
+		/*
+		 * Without a file in the editor there is none that was changed. What was undone in it
+		 * may be in the file, when the save of it got no answer.
+		 */
+		if (!name || (content === config.content && !backend.isUnsure(name, config.revision))) {
 			/* What was saved before may still wait to be applied. */
 			if (apply)
 				return backend.applyWaiting();

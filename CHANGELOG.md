@@ -94,6 +94,19 @@ versions are alpha.
 - The page said that an address was not reserved, or that a file could not be
   saved, when it only got no answer in time, and told a user without the
   permission for something that the router gave no answer.
+- When the router met an error on its way, or could not send its answer, the page said
+  that saving, reloading, importing or moving leases had failed, although it was done or
+  partly done. It tells now what was carried out, what may be, and what was surely not.
+  When a file was saved and could not be applied, it says both.
+- After a save without an answer in time the next one was refused as if somebody else
+  had changed the file, when it was the page itself. And an edit that was undone after
+  such a save was told as no change, while the file had it.
+- An import of thousands of entries at once is more than the web server takes. The page
+  says so now, and sends nothing. When the DHCPv6 file could not be written after the
+  DHCPv4 one, it names the one that was.
+- A user who may only read could see the password in a URL that stands for a name or an
+  identifier in the Kea files: in the preview of the import, in the list of leases, in the state
+  of a pair and in the name of a file to be included.
 - Without an answer in time the Overview page said "No" to everything, Services
   "Missing" and "Stopped", Leases that there are none, and the forms that packages
   are not installed. They say now that no answer came.
@@ -132,7 +145,8 @@ versions are alpha.
   one could count when a clock had been ahead twice before.
 - Taking the application off a router of a pair could go unnoticed on the other
   one, and leave the shared file with the configuration behind, when the two
-  passed files to each other at that very moment.
+  passed files to each other at that very moment, or when the other one changed its
+  file just then. It takes a second longer now.
 - Showing or saving a file with thousands of reservations and a secret takes as
   long as with 0.17.3 again, about half of the time 0.17.4 needed. The Overview
   page needs a fifth of it.

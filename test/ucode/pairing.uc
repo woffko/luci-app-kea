@@ -2298,7 +2298,41 @@ test('the last word is said again when a file of the partner took its place', ()
 	};
 	pairing.leave(two.env, two.memory);
 	step(one);
-	equal([ tries, 'two:left' in map(verdict(one).problems, problem => `${problem.node}:${problem.code}`) ], [ 2, true ]);
+	equal([ tries, 'two:left' in map(verdict(one).problems, problem => `${problem.node}:${problem.code}`) ], [ 3, true ]);
+});
+
+test('the last word is said again when the partner kept its own file', () => {
+	for (let refusals in [ 0, 1, 2 ]) {
+		let nodes = joined(), one = nodes[0], two = nodes[1];
+		let tries = 0;
+
+		// owsync keeps the later of two files. The partner has changed its own since the
+		// session listed it, and does not take the one it asked for. Nothing says so here.
+		two.env.push = () => {
+			let mine = pairing.shared_file(two.ctx), other = pairing.shared_file(one.ctx);
+
+			if (tries++ < refusals) {
+				let state = pair.decode(one.env.sections()).state;
+				let asked = fs.stat(mine).mtime < fs.stat(other).mtime;
+
+				state.retry = now;
+				fs.writefile(other, pair.encode(state));
+				// It was to come here then, and is not sent. This side knows of that.
+				return !asked;
+			}
+
+			if (fs.stat(mine).mtime < fs.stat(other).mtime)
+				carry(one, two);
+			else
+				carry(two, one);
+
+			return true;
+		};
+		pairing.leave(two.env, two.memory);
+		step(one);
+		equal([ tries, 'two:left' in map(verdict(one).problems, problem => `${problem.node}:${problem.code}`) ],
+			[ [ 2, 4, 5 ][refusals], true ]);
+	}
 });
 
 // ---- the eleventh review ----

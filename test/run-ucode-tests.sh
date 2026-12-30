@@ -42,17 +42,29 @@ if [ "$INSTALLED" = 0 ]; then
 	ln -s "$ROOT_DIR/luci-app-kea/ucode" "$TMP/luci"
 fi
 
+# The test of what a reader gets runs the plugin of rpcd, with stand-ins for two modules.
+KEA_PLUGIN=/usr/share/rpcd/ucode/luci.kea
+KEA_ACL=/usr/share/rpcd/acl.d/luci-app-kea.json
+
+if [ "$INSTALLED" = 0 ]; then
+	KEA_PLUGIN="$ROOT_DIR/luci-app-kea/root$KEA_PLUGIN"
+	KEA_ACL="$ROOT_DIR/luci-app-kea/root$KEA_ACL"
+fi
+
+export KEA_PLUGIN KEA_ACL
+
 run() {
 	echo "# $1"
 
-	if [ "$INSTALLED" = 0 ]; then
-		"$UCODE" -L "$TMP/*.uc" "$ROOT_DIR/$1"
-	else
-		"$UCODE" "$ROOT_DIR/$1"
-	fi
+	file="$ROOT_DIR/$1"
+	set --
+	[ "$INSTALLED" = 1 ] || set -- -L "$TMP/*.uc"
+	[ "${file##*/}" != reader.uc ] || set -- "$@" -L "$ROOT_DIR/test/ucode/stand-ins/*.uc"
+
+	"$UCODE" "$@" "$file"
 }
 
-FILES="test/ucode/expr.uc test/ucode/answer.uc test/ucode/net.uc test/ucode/jsonc.uc test/ucode/config.uc test/ucode/pair.uc test/ucode/pairing.uc test/ucode/importer.uc test/ucode/runtime.uc test/ucode/openwrt.uc test/ucode/cluster.uc test/ucode/setup.uc"
+FILES="test/ucode/expr.uc test/ucode/answer.uc test/ucode/net.uc test/ucode/jsonc.uc test/ucode/config.uc test/ucode/pair.uc test/ucode/pairing.uc test/ucode/importer.uc test/ucode/runtime.uc test/ucode/openwrt.uc test/ucode/cluster.uc test/ucode/setup.uc test/ucode/reader.uc"
 
 if [ "$TARGET" = 1 ]; then
 	FILES="$FILES test/ucode/target/config.uc test/ucode/target/service.uc test/ucode/target/import.uc test/ucode/target/runtime.uc test/ucode/target/node.uc test/ucode/target/changes.uc test/ucode/target/answer.uc"

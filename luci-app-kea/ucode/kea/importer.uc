@@ -157,11 +157,12 @@ function holds_address(family, reservation, address) {
 	return false;
 }
 
-// How a reservation is identified, for messages.
+// How a reservation is identified, for messages. Whatever else than a string stands there
+// in a file that Kea refuses is not told: it may be an object with a password in it.
 function identifier_of(reservation) {
 	for (let key in [ 'hw-address', 'duid', 'client-id', 'circuit-id', 'flex-id' ])
-		if (reservation[key] != null)
-			return text(reservation[key]);
+		if (type(reservation[key]) == 'string')
+			return reservation[key];
 
 	return 'another client';
 }
@@ -223,11 +224,13 @@ function compare_existing(entry) {
 
 		entry.existing = reservation;
 
+		let reserved = reservation['ip-address'];
+
 		if (!holds_address(entry.family, reservation, entry.address)) {
 			entry.state = 'update';
-			entry.change = entry.family == 'dhcp4' ?
-				'Kea reserves ' + text(reservation['ip-address']) + ' for this client; the import changes it to ' + entry.address :
-				'Kea has a reservation for this client without this address; the import adds it';
+			entry.change = entry.family == 'dhcp6' ? 'Kea has a reservation for this client without this address; the import adds it' :
+				reserved == null ? 'Kea has a reservation for this client without an address; the import adds it' :
+				'Kea reserves ' + (type(reserved) == 'string' ? reserved : 'another address') + ' for this client; the import changes it to ' + entry.address;
 		}
 		else if (entry.name != '' && text(reservation.hostname) != entry.name) {
 			entry.state = 'update';
@@ -436,6 +439,17 @@ function other_name(entry) {
 	return entry.name != '' ? entry.name : entry.source;
 }
 
+// The names of the other hosts, and how many there are beside the first ones: each of
+// them has such a note, and with all names in it the answer would grow with their square.
+const MAX_NAMED = 5;
+
+function other_names(group, entry) {
+	let others = filter(group, other => other != entry);
+	let named = join(', ', map(slice(others, 0, MAX_NAMED), other_name));
+
+	return length(others) > MAX_NAMED ? `${named} and ${length(others) - MAX_NAMED} more` : named;
+}
+
 // Two hosts cannot share an identifier or an address. Block both: nothing
 // tells which of them is right.
 function block_duplicates(entries) {
@@ -456,13 +470,10 @@ function block_duplicates(entries) {
 			if (length(group) < 2)
 				continue;
 
-			for (let entry in group) {
-				let others = map(filter(group, other => other != entry), other_name);
-
+			for (let entry in group)
 				push(entry.blocked, (field == 'address' ? 'same address as host ' :
 					entry.family == 'dhcp4' ? 'same MAC address as host ' : 'same DUID as host ') +
-					join(', ', others));
-			}
+					other_names(group, entry));
 		}
 	}
 }
@@ -635,6 +646,21 @@ export function shortened(reply) {
 	};
 };
 
+// How many of those that were not taken an answer to a page lists. With all of them it
+// could be too large to be sent, and the page would not know of what was done.
+const MAX_SKIPPED = 200;
+
+// The answer of commit() or move_leases() for a page: "more" counts those that are not listed.
+export function with_first_skipped(reply) {
+	for (let name in [ 'skipped', 'skipped_entries' ])
+		if (type(reply[name]) == 'array' && length(reply[name]) > MAX_SKIPPED) {
+			reply = { ...reply, more: length(reply[name]) - MAX_SKIPPED };
+			reply[name] = slice(reply[name], 0, MAX_SKIPPED);
+		}
+
+	return reply;
+};
+
 function reservation_for(entry) {
 	let reservation = {};
 
@@ -749,12 +775,14 @@ function commit_unlocked(ctx, hosts, interfaces, keys) {
 	}
 
 	let backups = {};
+	let written = () => filter([ 'dhcp4', 'dhcp6' ], name => name in backups);
 
 	for (let name, content in contents) {
 		let saved = config.save(ctx, name, content);
 
+		// The other file may be written by then.
 		if (!saved.result)
-			return saved;
+			return { ...saved, changed: length(backups) > 0, written: written(), backups };
 
 		backups[name] = saved.backup;
 	}
@@ -766,7 +794,7 @@ function commit_unlocked(ctx, hosts, interfaces, keys) {
 		updated,
 		skipped: length(skipped_entries),
 		skipped_entries,
-		written: filter([ 'dhcp4', 'dhcp6' ], name => name in backups),
+		written: written(),
 		backups
 	};
 }
@@ -855,7 +883,8 @@ function left_over(entries, chosen) {
 // keys imported, or that would be), "files", "counts" (entries by status)
 // and "left" (the entries not imported and not already in Kea). "counts"
 // and "left" describe the files as they are after the run. A commit adds
-// what commit() returns. With "result" false nothing was written.
+// what commit() returns. With "result" false nothing was written, unless "written" names
+// a file: the other one could not be saved after that.
 export function run(ctx, hosts, interfaces, options) {
 	let mode = options?.dry_run ? 'dry-run' : 'commit';
 	let wanted = options?.include_review ? [ 'ready', 'review' ] : [ 'ready' ];

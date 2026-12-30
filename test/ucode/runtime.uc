@@ -253,6 +253,14 @@ test('the subnets of a configuration are indexed by their id, with their interfa
 	equal(runtime.subnet_index('dhcp6', { subnet6: [ { id: 2, subnet: 'fd00:1::/64', interface: 'br-lan' } ], subnet4: [ { id: 9 } ] }),
 		{ '2': { subnet: 'fd00:1::/64', interface: 'br-lan' } });
 	equal(runtime.subnet_index('dhcp4', null), {});
+
+	// An empty name is none to Kea, and what is no string is none to a page.
+	equal(runtime.subnet_index('dhcp4', { 'shared-networks': [
+		{ interface: 'br-floor', subnet4: [ { id: 1, subnet: '10.20.0.0/24', interface: '' }, { id: 2, subnet: { password: 'x' }, interface: { password: 'x' } } ] },
+		{ interface: { password: 'x' }, subnet4: [ { id: 3, subnet: '10.22.0.0/24' } ] }
+	] }), {
+		'1': { subnet: '10.20.0.0/24', interface: 'br-floor' }, '2': { subnet: '', interface: 'br-floor' }, '3': { subnet: '10.22.0.0/24', interface: '' }
+	});
 });
 
 test('the files are read in the order Kea loads them', () => {
@@ -290,11 +298,9 @@ test('the lease database settings of the configuration are followed', () => {
 	fs.writefile(config.path(ctx, 'dhcp4'), '{ "Dhcp4": { "lease-database": { "type": "mysql" } } }');
 	equal(runtime.leases(ctx).dhcp4.note, 'no-memfile');
 
-	// The name of another database is no file, and that of a file may look like a URL.
+	// The name of another database is no file.
 	fs.writefile(config.path(ctx, 'dhcp4'), '{ "Dhcp4": { "lease-database": { "type": "postgresql", "name": "postgresql://kea:Real99@192.0.2.1/kea" } } }');
 	equal(runtime.leases(ctx).dhcp4.file, null);
-	fs.writefile(config.path(ctx, 'dhcp4'), '{ "Dhcp4": { "lease-database": { "name": "/tmp/ftp://kea:Real99@h/a.csv" } } }');
-	equal(runtime.leases(ctx).dhcp4.file, root + '/tmp/ftp://kea:********@h/a.csv');
 
 	// A file that cannot be parsed falls back to the default name.
 	fs.writefile(config.path(ctx, 'dhcp4'), '{ broken');

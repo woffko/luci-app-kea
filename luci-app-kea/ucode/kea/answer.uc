@@ -29,15 +29,40 @@ export function size(value, name) {
 	return bytes;
 };
 
+// Every string in a value as "told" gives it, in place. The names of members stay.
+function retell(value, told) {
+	if (!(type(value) in [ 'object', 'array' ]))
+		return;
+
+	for (let name, member in value) {
+		if (type(member) != 'string') {
+			retell(member, told);
+			continue;
+		}
+
+		let instead = told(member);
+
+		if (instead != member)
+			value[name] = instead;
+	}
+}
+
 // The methods of a plugin of rpcd, each with a look at its answer. One that is too large is
 // not sent: the caller gets the error "no data" of ubus, as if none had come. This
 // is the last resort. What can be long is cut before, and the page told so.
-export function limited(methods) {
+//
+// "told" makes of a string what a user may see of it who may only read. The answers of
+// the methods in "readers" have it done to all of their strings.
+export function limited(methods, readers, told) {
 	for (let name, method in methods) {
 		let call = method.call;
+		let masked = name in (readers ?? []);
 
 		method.call = request => {
 			let reply = call(request);
+
+			if (masked)
+				retell(reply, told);
 
 			return size(reply) > LIMIT ? null : reply;
 		};

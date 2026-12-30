@@ -156,6 +156,9 @@ function createView(familyName) {
 			if (!this.interfaces)
 				nodes.push(notice("warning", E("p", _("The router gave no answer in time about its interfaces: one that has no subnet yet is missing here. Load the page again in a moment."))));
 
+			if (!this.told)
+				nodes.push(notice("warning", E("p", _("The router gave no answer in time about its services: whether OpenWrt serves DHCP on these interfaces, too, is not shown here. Load the page again in a moment."))));
+
 			if (this.warnings.length)
 				nodes.push(backend.renderWarnings(this.warnings));
 
@@ -744,7 +747,8 @@ function createView(familyName) {
 			if (!config)
 				return Promise.resolve();
 
-			if (model.deepEqual(config, this.config)) {
+			/* What was undone here may be in the file, when the save of it got no answer. */
+			if (model.deepEqual(config, this.config) && !backend.isUnsure(familyName, this.revision)) {
 				/* What was saved before may still wait to be applied. */
 				if (apply)
 					return backend.applyWaiting();
@@ -786,6 +790,7 @@ function createView(familyName) {
 		render: function(data) {
 			/* null without an answer */
 			this.interfaces = data[1];
+			this.told = !!data[2];
 			this.status = data[2] || {};
 			/* The nodes of a cluster to fill the high availability tab from, if any. */
 			this.cluster = haModel.clusterNodes(data[3]);

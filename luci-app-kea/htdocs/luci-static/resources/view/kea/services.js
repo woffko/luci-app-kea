@@ -32,7 +32,8 @@ var callInitAction = rpc.declare({
 	object: "luci.kea",
 	method: "setInitAction",
 	params: [ "action" ],
-	expect: { "": {} }
+	expect: { "": {} },
+	reject: true
 });
 
 var callConflictAction = rpc.declare({
@@ -294,14 +295,21 @@ return view.extend({
 		return Promise.all(names.map(function(name) {
 			return callSetService(name, boolValue(pending[name])).catch(backend.unanswered);
 		})).then(function(results) {
-			var failed = results.filter(function(result) {
-				return result !== true;
+			/* The daemons by what became of their switch: one may be refused, and another one saved without an answer. */
+			var failed = {};
+
+			names.forEach(function(name, at) {
+				var result = results[at];
+				var says = result && result.unanswered ? result.error : _("Failed to save one or more Kea service settings.");
+
+				if (result !== true)
+					failed[says] = (failed[says] || []).concat(backend.daemonName(name));
 			});
 
-			if (failed.length) {
-				ui.addNotification(null, E("p", {}, [ (failed.filter(function(result) {
-					return result && result.unanswered;
-				})[0] || {}).error || _("Failed to save one or more Kea service settings.") ]), "danger");
+			if (Object.keys(failed).length) {
+				ui.addNotification(null, Object.keys(failed).map(function(says) {
+					return E("p", {}, [ failed[says].join(", ") + ": " + says ]);
+				}), "danger");
 
 				/* The others are saved, and one without an answer may be. */
 				return Promise.all([ changes.refresh(), self.refresh() ]).then(function() {
@@ -434,8 +442,10 @@ return view.extend({
 			}
 
 			if (!result || !result.result) {
-				ui.addNotification(null, E("p", [ result && result.unanswered ? result.error : _("Kea init action failed.") ]), "danger");
-				return;
+				/* The switches were saved right before, and nobody has told that yet. */
+				ui.addNotification(null, E("p", [ result && result.unanswered ? (switches ? backend.onlySwitched(result) : result.error) :
+					switches ? _("Kea service settings saved, but the restart failed.") : _("Kea init action failed.") ]), "danger");
+				return self.refresh();
 			}
 
 			return (reads ? backend.settled("Kea") : Promise.resolve({})).then(function(services) {
@@ -469,7 +479,7 @@ return view.extend({
 		return callConflictAction(name, action).catch(backend.unanswered).then(function(result) {
 			if (result !== true) {
 				ui.addNotification(null, E("p", {}, [ result && result.unanswered ? result.error : _("Service action failed.") ]), "danger");
-				return;
+				return self.refresh();
 			}
 
 			ui.addNotification(null, E("p", _("Service action completed.")), "info");

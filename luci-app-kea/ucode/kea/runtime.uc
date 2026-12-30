@@ -452,7 +452,8 @@ function lease_database(root) {
 
 // The subnets of the configuration by their id: { "<id>": { subnet,
 // interface } }, also those of a shared network, which may name the
-// interface for all of its subnets. A lease names its subnet by the id.
+// interface for all of its subnets. A lease names its subnet by the id. In a file
+// that Kea refuses anything may stand there, and only a string is told.
 export function subnet_index(family, root) {
 	let key = family == 'dhcp4' ? 'subnet4' : 'subnet6';
 	let index = {};
@@ -460,8 +461,8 @@ export function subnet_index(family, root) {
 		for (let subnet in (type(subnets) == 'array' ? subnets : []))
 			if (type(subnet) == 'object' && subnet.id != null)
 				index[`${subnet.id}`] = {
-					subnet: `${subnet.subnet ?? ''}`,
-					interface: `${subnet.interface ?? network?.interface ?? ''}`
+					subnet: word(subnet.subnet),
+					interface: word(subnet.interface) || word(network?.interface)
 				};
 	};
 
@@ -506,7 +507,7 @@ function family_leases(ctx, family) {
 	let file = index(name, '/') == 0 ? ctx.root + name : ctx.lease_dir + '/' + name;
 	// "note" is set when there is nothing to read: "no-memfile",
 	// "no-persist" or "too-large".
-	let reply = { file: config.without_password(file), exists: false, count: 0, active: 0, truncated: false, items: [],
+	let reply = { file, exists: false, count: 0, active: 0, truncated: false, items: [],
 		subnets: subnet_index(family, root) };
 
 	// What another database has for a name is no file, and may be an address with a password.

@@ -526,6 +526,28 @@ written all the same. A question without an answer is no answer either: a page
 does not say of a service that it is stopped, nor ask Kea to read its files,
 when it was not told what runs and what waits.
 
+A call can fail in more ways than one, and LuCI tells them apart by a number only. For
+a call that changes something the page says what became of it:
+
+| What comes back | What the page says |
+|-----------------|--------------------|
+| no answer in 20 seconds, a lost connection, an error of the web server, ubus 7 and 10 | The router may still carry it out. |
+| ubus 5: the method was done, and its answer is missing or too large | It is carried out. |
+| ubus 9: an error in the method | A part of it may be done; look in the log. |
+| no permission, an expired login, or a call the router did not take (ubus 1 to 4, 6 and 8, and the codes of `uhttpd` for a bad request) | Nothing was changed. |
+
+LuCI passes a number of ubus on to the page as an error only when the call is declared
+with `reject: true`. Without it the page gets an empty answer, and until `0.17.5` the
+pages took that for a "no": "Failed to save", for a file that was written. Every
+call has it now, and a test looks for one without. What was saved before stays told as
+saved when the reload after it fails, a file as well as a switch. A page whose save got no
+answer remembers the text and the revision that save was made from. It can be carried out
+later, but only while the file is at that revision, and a file is at each revision once. So
+when a later save is refused because the file was changed, the page looks what is in it, and
+goes on when that came of its own saves alone, one after another from the revision it goes
+by. Anything else was written by somebody else, and it says so. What a page remembers ends
+with the page: one that is loaded again by the browser knows nothing of a save before.
+
 The same goes for a file that did not arrive: the page says so, and shows no
 form. An empty one would replace the whole file at the next **Save**. The other
 pages say "unknown", or that no answer came, and not "No", "Missing" or "no
@@ -1079,10 +1101,17 @@ had the shared one in its list has ended, which takes `procd` a moment after
 the reload of `ha-cluster` (at most ten seconds are waited). Until `0.17.4` they
 were deleted at once. A session in that moment passed the deletion on, the
 partner lost the last word before it had read it, and sent its own copy back.
-Two more things could cost the last word, and are looked after: a file of the
+Three more things could cost the last word, and are looked after: a file of the
 partner that was written in the moment before the session, which takes the place
-of the one with the last word, and the service of this node when it is in the
-middle of a look, and would say in the next one that the node is there. A pattern
+of the one with the last word, the service of this node when it is in the
+middle of a look, and would say in the next one that the node is there, and a file
+of the partner that is written during the session. `owsync` keeps that one, logs
+`Session error: -8` over there and says nothing here: the session ends well on
+this side. So a second one follows a second later, for which the file here gets the
+oldest of dates. It loses to any other file then, and when it is still here after
+that, the partner has the same. A second session at once does not do, since
+the partner refuses it while it is at work on the first. That makes a removal one
+second longer. A pattern
 in the list, such as `kea*`, is somebody's own, and stays. The file does come back
 then, and has to be deleted by hand once the pattern is out.
 Kea and its files stay. A service that was only stopped says nothing: the
@@ -1174,11 +1203,16 @@ sends less than that:
 - of the warnings about a file 50 of each effect are told, and how many more there
   are;
 - of the entries of the import those that can be imported go first and those that
-  Kea has already last, so that there is room for others after an import.
+  Kea has already last, so that there is room for others after an import;
+- of the leases of dnsmasq that Kea did not take, and of the entries that were not
+  imported, a page gets 200, and the number of the others. The command `import-dnsmasq`
+  lists all of them: `ha-cluster` counts them. A note about hosts with one
+  address names five of them. The work is done by the time the answer is made, so a
+  page that does not get it could only say that it does not know.
 
 `answer.uc` works out how large the message is that `rpcd` makes of an answer, and
 looks at each of them last. One that is too large all the same is not sent, and
-the page says that no answer came.
+the page says that no answer came, or for a change that it is carried out.
 
 ### Where the log goes
 
@@ -1338,6 +1372,20 @@ and `0.13.0` showed what that split did not cover; since `0.14.0`:
   one of its lines was. The code uses none of these for a text that may have
   more than one line: `expr.uc` has the functions for it, and the tests run with
   both.
+- A string of a file gets into other answers as well: the identifier of a reservation
+  into the notes of the import, the name of a server into the state of the pair and of
+  high availability, the interface of a subnet or the reserved name of a client into
+  the list of leases. Kea takes a URL for most of these. Up to `0.17.4` each place
+  had to think of that, and six did not. Now every string of the answer to a method for
+  readers goes through one function (`config.for_reader`) as the last thing before it is
+  sent, by a list of these methods, and a test compares that list with the ACL.
+  `getConfig` and `validate` are not on it: they have whole texts, and mask them
+  themselves. A string with a quote in it that tells of a password or a secret is
+  hidden as a whole. It is a piece of a file that Kea refuses, where the JSON reader of
+  ucode sees one string.
+- The name of a file in an include directive may be a URL with a password, and is
+  masked like one in a string, also when it is written with escapes. Kea knows none
+  there, but who reads the text does. Kea names the file when it cannot open it.
 - What a value says in plain words is shown, as in the member `comment` or a
   description in `user-context`: that is data of the server, and nothing marks
   a password in it.

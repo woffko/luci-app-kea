@@ -2830,9 +2830,21 @@ export function leave(env, memory) {
 
 		pair.say_goodbye(memory.state, me);
 
-		if (write_shared(env, pair.encode(memory.state), seen) && env.push(SESSION) &&
-		    (!memory.state.nodes[me] || read_shared(env).state?.nodes?.[me]?.left))
-			return;
+		let said = () => !memory.state.nodes[me] || read_shared(env).state?.nodes?.[me]?.left;
+
+		if (write_shared(env, pair.encode(memory.state), seen) && env.push(SESSION) && said()) {
+			// A partner whose file was changed after the session had listed it keeps that one,
+			// and nothing tells this node. So its file is asked for: with the oldest of dates the
+			// one here loses to any other, and is still here only when the partner has the same.
+			// At once the partner would refuse the session, being still at work on the last one.
+			env.date(shared_file(env.ctx), 1);
+
+			for (let ended = false; !ended && env.mono() < deadline; ended = env.push(SESSION))
+				env.sleep(1000);
+
+			if (said())
+				return;
+		}
 
 		if (env.mono() >= deadline)
 			return;
@@ -3066,7 +3078,7 @@ function read_all(env) {
 	return last_read;
 }
 
-// What the pages show. Nothing of the configuration itself is in it.
+// What the pages show. Nothing of the configuration is in it but the names of the servers.
 export function report(env, details) {
 	let all = read_all(env);
 	let state = all.state;

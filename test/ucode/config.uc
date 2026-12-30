@@ -435,6 +435,10 @@ test('what keeps Kea from starting is found in a text that only Kea can read, to
 
 	// A piece of the setting in a large file, whose comments are none of it
 	let filler = sprintf('/* %05000d "persist": true */ // "x"\n# "y"\n', 0), piece = ctx.conf_dir + '/piece.json';
+	let nested = ctx.conf_dir + '/nested.json', setting = ctx.conf_dir + '/setting.json';
+
+	fs.writefile(nested, '{ "id": 2 } // <?include "/none"?>\n');
+	fs.writefile(setting, '# where the leases are\n"name": "/tmp/x.csv"');
 
 	for (let row in [
 		[ `"lease-database": <?include "${piece}"?>`, '{ "name": "/tmp/x.csv" }', [ 'lease-path' ] ],
@@ -442,6 +446,9 @@ test('what keeps Kea from starting is found in a text that only Kea can read, to
 		[ `"lease-database": { "name": <?include "${piece}"?> }`, '"/tmp/x.csv"', [ 'lease-path' ] ],
 		[ `${bad}, "comment": "<?xml, <?include \\"${piece}\\"?>", "subnet4": <?include "${piece}"?>`, '[]', [ 'lease-path' ] ],
 		[ `${bad}, "subnet4": [ <?include "${piece}"?>, <?include "${piece}"?> ] // <?include "/none"?>`, '{ "id": 1 }', [ 'lease-path' ] ],
+		// The included file includes another one, before and behind something of its own.
+		[ `${bad}, "subnet4": <?include "${piece}"?>`, `[ { "id": 1 }, <?include "${nested}"?>, { "id": 3 } ]`, [ 'lease-path' ] ],
+		[ `"lease-database": <?include "${piece}"?>`, `{ "type": "memfile", <?include "${setting}"?> }`, [ 'lease-path' ] ],
 		// It includes itself, which Kea refuses.
 		[ `${bad}, "subnet4": <?include "${piece}"?>`, `<?include "${piece}"?>`, [] ] ]) {
 		fs.writefile(piece, filler + row[1]);
@@ -1309,6 +1316,7 @@ test('in what Kea says its secrets are masked for a user who may change the file
 		`invalid port ${M}@10.0.0.1 in http://admin:${M}@10.0.0.1:8001/`);
 	equal(config.mask_known(ctx, 'error in LongSecret99 here', content), `error in ${M} here`);
 	equal(config.mask_known(ctx, 'got 12345678', content), `got ${M}`);
+	equal(config.mask_known(ctx, 'no file of UrlPass77 there', '{ "Dhcp4": { <?include "http://u:UrlPass77@h/a.json"?> } }'), `no file of ${M} there`);
 	equal(config.mask_known(ctx, 'http://10.0.0.1:8001/ null', '{ "password": null, "a": "http://10.0.0.1:8001/" }'), 'http://10.0.0.1:8001/ null');
 
 	// In a text that is not in order this is what stands behind the name.
@@ -2156,10 +2164,14 @@ test('a text with thousands of URLs takes no longer than its size', () => {
 	};
 
 	for (let one in [ 'http://a:80/', 'http://a:80/ ', 'http://a:b@ ', 'http://a:80@ ', 'http://[::1]:80/' ]) {
-		let few = took(many(one, 1000) + '@'), more = took(many(one, 8000) + '@');
+		let few = took(many(one, 1000) + '@'), more = 1e9, limit = 24 * max(few, 5);
 
-		// Eight times the size, and sixty-four times the time if each looks at all the others
-		ok(more < 24 * max(few, 5), sprintf('%s: %d ms and %d ms', one, few, more));
+		// Eight times the size, and sixty-four times the time if each looks at all the others.
+		// The clock goes on while a virtual machine stands still, so the best of three counts.
+		for (let i = 0; i < 3 && more >= limit; i++)
+			more = min(more, took(many(one, 8000) + '@'));
+
+		ok(more < limit, sprintf('%s: %d ms and %d ms', one, few, more));
 	}
 });
 

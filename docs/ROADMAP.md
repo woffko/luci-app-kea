@@ -440,6 +440,12 @@ so a difference between the nodes is a fault, not an option. In `0.17.0`.
       with Save & Apply (`0.17.5`).
 - [ ] Save a file that is larger than what the web server takes in one call,
       in pieces. The pages refuse it since `0.17.5`, and say why.
+- [ ] Look the reservations up by their identifiers in the preview of the import. A
+      thousand static leases take some seconds on a PC, and more on a router than a
+      page waits for.
+- [ ] Hold the page during a **Reset**, and do not go on with the former text when the file
+      cannot be loaded after a **Restore** on the Configuration page, or a **Restore** without an
+      answer is carried out later. The next save is refused then, until a **Reset**.
 - [ ] Agree with `ha-cluster` on who lists the shared file in its sync
       groups; the application adds it itself for now.
 

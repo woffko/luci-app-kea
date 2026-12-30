@@ -510,6 +510,22 @@ function tells_of_secrets(content) {
 	return index(plain, '<?') >= 0 || may_have_url(plain) ? null : false;
 }
 
+// A string for a user who may only read, wherever it came from: a name, an address or a
+// path of a file may be a URL. One with a quote in it may be a piece of a file, which the
+// JSON reader took for one string and Kea does not, and goes whole when it tells of secrets.
+export function for_reader(value) {
+	if (type(value) != 'string')
+		return value;
+
+	if (index(value, '"') >= 0 && tells_of_secrets(value))
+		return MASK;
+
+	// Kea quotes a file as it is written, with its escapes.
+	let plain = index(value, '\\') < 0 ? value : unescaped(value);
+
+	return index(plain, '://') >= 0 && url_password(plain) ? without_password(plain) : value;
+};
+
 // A token as it is written. One of an included file has the text of that.
 function written(content, token) {
 	return substr(token.text ?? content, token.start, (token.end ?? token.start + 1) - token.start);
@@ -1098,11 +1114,18 @@ function secret_values(content, list) {
 
 // The strings of a text with a password in a URL, as { start, end, text, value, place }:
 // "value" is what Kea reads, and "place" where the password is in it. One of an
-// included file has the "text" of that.
+// included file has the "text" of that. The name of a file to be included may be one as
+// well: that is a "directive". Kea knows no escapes there, but who reads it does.
 function secret_urls(content, tokens) {
 	let found = [];
 
 	for (let token in tokens) {
+		let name = token.file != null ? unescaped(token.file) : null;
+
+		if (name != null && url_password(name))
+			push(found, { start: token.start, end: token.end, text: token.text, value: name,
+				place: url_password(name), directive: true });
+
 		if (!token.string)
 			continue;
 
@@ -1166,7 +1189,8 @@ function with_secrets(content, tokens) {
 
 // A text and, when it tells of secrets, its tokens, those that Kea reads, the secret
 // values and URLs among them, and whether it is in order. "texts" has those of the files
-// it includes, by their paths. A large file takes a second or more.
+// it includes, by their paths, and "named" says that one of these is a URL with a password.
+// A large file takes a second or more.
 function taken_apart(text) {
 	let tells = tells_of_secrets(text);
 
@@ -1174,19 +1198,23 @@ function taken_apart(text) {
 		return { text };
 
 	let tokens = jsonc.tokens(text);
-	let found = with_secrets(text, read_tokens(text, tokens));
+	let own = read_tokens(text, tokens);
+	let found = with_secrets(text, own);
 	let list = found.list, secrets = found.secrets;
-	let urls = secret_urls(text, list);
+	// The directive of a file that is there is not in what Kea reads, and Kea may name it.
+	let urls = [ ...secret_urls(text, filter(list, token => token.file == null || token.text != null)),
+		...secret_urls(text, filter(own, token => token.file != null)) ];
+	let named = length(filter(keys(found.texts), path => url_password(unescaped(path)))) > 0;
 	let ordered = in_order(text, list) && !length(filter(secrets, place => place.torn));
 
-	if (tells == null && ordered && !length(secrets) && !length(urls) && !length(secret_files(text, list))) {
+	if (tells == null && ordered && !length(secrets) && !length(urls) && !named && !length(secret_files(text, list))) {
 		let comments = map(filter(tokens, token => token.comment), token => unescaped(written(text, token)));
 
 		if (!length(filter(comments, may_have_url)))
 			return { text, texts: found.texts };
 	}
 
-	return { text, texts: found.texts, tokens, list, secrets, urls, ordered };
+	return { text, texts: found.texts, tokens, list, secrets, urls, named, ordered };
 }
 
 // The text of a configuration file as a user may see it who must not know its
@@ -1223,8 +1251,12 @@ export function mask_secrets(content, apart) {
 
 	// Of a secret that is a URL nothing stays.
 	for (let url in apart.urls)
-		if (url.text == null && !whole[url.start])
-			push(places, { ...url, text: sprintf('%J', with_mask(url.value, url.place)) });
+		if (url.text == null && !whole[url.start]) {
+			let told = with_mask(url.value, url.place);
+
+			push(places, { ...url, text: url.directive ? '<?include "' + told + '"?>' +
+				ends_of(substr(text, url.start, url.end - url.start)) : sprintf('%J', told) });
+		}
 
 	for (let token in tokens) {
 		if (!token.comment)
@@ -1351,7 +1383,7 @@ function secret_texts(apart) {
 	}
 
 	for (let url in apart.urls)
-		for (let value in readings(written(content, url))) {
+		for (let value in (url.directive ? [ url.value ] : readings(written(content, url)))) {
 			let place = url_password(value);
 
 			if (place)
@@ -1485,7 +1517,7 @@ function told_to_reader(file, content, check, apart) {
 	let same = content != null && text_of(file) == content &&
 		!length(filter(keys(apart.texts ?? {}), path => text_of(path) != apart.texts[path]));
 
-	if (same && (!apart.tokens || (apart.ordered && !length(apart.secrets) && !length(apart.urls) &&
+	if (same && (!apart.tokens || (apart.ordered && !length(apart.secrets) && !length(apart.urls) && !apart.named &&
 	    !length(secret_files(content, apart.list)))))
 		return text;
 
@@ -1508,7 +1540,7 @@ function warnings_to_reader(found) {
 		let told = {};
 
 		for (let name, value in warning)
-			told[name] = without_password(value);
+			told[name] = for_reader(value);
 
 		return told;
 	});

@@ -186,6 +186,39 @@ landed.
   right before the command, **Reload**, **Restart** and **Start** had all started it
   again, and none does now. The next agent put a **Stop** before each call that a page
   makes, in 749 places, and found nothing but the two exceptions that are meant so.
+- The next audit did not pass: three findings, and each was one case of something
+  wider. So three agents first made a map of each kind.
+  - A page said that an import had failed which the router had done. Its answer was too
+    large to be sent, and LuCI gives the page an empty one then, unless the call says
+    `reject`. Eleven calls did not. All do now, and each kind of failure is told as what
+    it is: done, maybe done, done in part, or not begun.
+  - A user who may only read saw the password in a URL that stood for the identifier of a
+    reservation. Of 92 places in a file 27 got into some answer. The masking had been
+    added place by place. It is the last step of every answer for readers now, and a test
+    runs the plugin of `rpcd` as it is, with marked passwords in every place.
+  - The last word of a node that the application is taken off got lost when the partner
+    wrote its own file during the session. `owsync` tells only the partner that. The node
+    asks for the partner's file now with the oldest of dates on its own, which shows
+    whether both are the same.
+- Four agents looked at the first draft of that, and four others at what they had found.
+  Twelve of 18 points held, four of them important, and three of those four were in the
+  corrections. A switch that was saved was told as "Nothing was changed" when the restart
+  after it failed. A page that went on from its own save without an answer could write over
+  a text that somebody had put back since, and in four other courses it still blamed
+  somebody else for its own save. And the name of an included file was not masked when it was
+  written with escapes. A second look at those corrections found none of them wrong, and
+  three old and small things. Two switches saved at once that fail in different ways are
+  each told by what became of them now, and not both by the first.
+- Random sequences of saves on the pages as they are, with answers that get lost or come
+  late, found five in 6000 where a page blamed somebody else for its own save: one
+  that is carried out after the page has looked, or after it has loaded the file again. It
+  remembers now which revision each was made from. 12,000 more sequences had none.
+- One case of the pair suite failed once: a node that had refused the file of its partner
+  did not serve at that moment. It was not seen again in 15 runs of the same part, nor in 64
+  rounds that aimed at it, so the cause is not shown. The likely one is Kea itself: it needs
+  3.1 seconds to get back to its partner after a restart, and 9.5 when the partner starts
+  again meanwhile (measured), and the test had both read their files shortly before. It
+  waits for that now, and looks that the node did not start Kea again.
 
 ## 2026-12-28: Release `v0.17.4`
 

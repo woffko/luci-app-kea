@@ -182,15 +182,15 @@ const methods = {
 			if (leases.error)
 				return { result: false, reason: leases.error, added: 0, skipped: [] };
 
-			return importer.move_leases(ctx, leases.content ?? '', time());
+			return importer.with_first_skipped(importer.move_leases(ctx, leases.content ?? '', time()));
 		}
 	},
 
 	importDnsmasqCommit: {
 		args: { entries: [] },
 		call: function(request) {
-			return importer.commit(ctx, dhcp_hosts(), service.network_interfaces(ctx),
-				request.args.entries);
+			return importer.with_first_skipped(importer.commit(ctx, dhcp_hosts(),
+				service.network_interfaces(ctx), request.args.entries));
 		}
 	},
 
@@ -245,4 +245,12 @@ const methods = {
 	}
 };
 
-return { 'luci.kea': limited(methods) };
+// Those a user may call who may only read: what comes from a file of Kea may be a URL with
+// a password, whatever it stands for there. getConfig and validate are not among them.
+// They have a text of more than one string, and mask it themselves.
+const FOR_READERS = [
+	'getStatus', 'getServices', 'getDaemonState', 'getNetworkInterfaces', 'getConfigList', 'listBackups',
+	'getLeases', 'getPair', 'getWaiting', 'importDnsmasqDryRun'
+];
+
+return { 'luci.kea': limited(methods, FOR_READERS, config.for_reader) };
