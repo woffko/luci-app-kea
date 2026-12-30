@@ -76,6 +76,11 @@ test('a pool is the same range as a prefix and as two addresses', () => {
 		equal(net.range_text(row[0]), row[1], row[0]);
 });
 
+test('what is no string is no network', () => {
+	for (let value in [ null, 7, true, [ '10.0.0.0/8' ], { subnet: '10.0.0.0/8' } ])
+		equal([ net.parse_cidr(value), net.parse_cidr6(value) ], [ null, null ], sprintf('%J', value));
+});
+
 test('an IPv6 token is combined with the subnet prefix', () => {
 	equal(net.token_address('fd00:1::/64', '23'), 'fd00:1::23');
 	equal(net.token_address('fd00:1::/64', 'AABBCCDDEEFF0011'), 'fd00:1::aabb:ccdd:eeff:11');

@@ -3,6 +3,7 @@
 'use strict';
 
 import * as fs from 'fs';
+import { NUL, match_line, match_start, one_line, without_nul } from 'luci.kea.expr';
 import * as jsonc from 'luci.kea.jsonc';
 
 // Reading, validating, writing, backing up and restoring the Kea
@@ -224,14 +225,19 @@ function run_check(bin, flag, file) {
 	return { valid: rc == 0, output: rtrim(output, '\n') };
 }
 
-// Check a config file with the Kea binary. Returns { valid, output }.
+// The most of what a Kea binary says that is passed on. With thousands of subnets it
+// says something of each, and the answer to a page has a limit, see MAX_SHOWN.
+const MAX_OUTPUT = 32 * 1024;
+
+// Check a config file with the Kea binary. Returns { valid, output }, and "own" when
+// the output is of the application and not of Kea.
 //
 // The DHCP daemons are asked with "-T", which also loads the hook libraries
 // and lets them check their parameters; "-t" does not look at hook
 // parameters at all. The other daemons only know "-t".
 export function validate_file(ctx, name, file) {
 	if (!CONFIGS[name])
-		return { valid: false, output: 'unknown config name' };
+		return { valid: false, output: 'unknown config name', own: true };
 
 	if (ctx.validator)
 		return ctx.validator(name, file);
@@ -239,10 +245,10 @@ export function validate_file(ctx, name, file) {
 	let bin = binary(ctx, name);
 
 	if (!fs.access(bin, 'x'))
-		return { valid: false, output: 'binary is not installed: ' + bin };
+		return { valid: false, output: 'binary is not installed: ' + bin, own: true };
 
 	if (!is_file(file))
-		return { valid: false, output: 'config file does not exist: ' + file };
+		return { valid: false, output: 'config file does not exist: ' + file, own: true };
 
 	ensure_run_dir(ctx);
 
@@ -253,7 +259,7 @@ export function validate_file(ctx, name, file) {
 		check = run_check(bin, '-t', file);
 
 	if (!check)
-		return { valid: false, output: 'failed to run ' + bin };
+		return { valid: false, output: 'failed to run ' + bin, own: true };
 
 	// A hook reports its own error and Kea then only says that a hook
 	// failed to load, so the reason is not the last line. Put it first.
@@ -261,6 +267,9 @@ export function validate_file(ctx, name, file) {
 
 	if (length(errors))
 		check.output = join('\n', errors) + '\n\n' + check.output;
+
+	if (length(check.output) > MAX_OUTPUT)
+		check.output = substr(check.output, 0, MAX_OUTPUT) + '\n[...]';
 
 	return check;
 };
@@ -308,7 +317,7 @@ function ha_peers(root) {
 	let peers = [];
 
 	for (let hook in (type(root['hooks-libraries']) == 'array' ? root['hooks-libraries'] : [])) {
-		if (type(hook) != 'object' || !match(`${hook.library ?? ''}`, /(^|\/)libdhcp_ha\.so$/))
+		if (type(hook) != 'object' || !match_line(hook.library, /(^|\/)libdhcp_ha\.so$/))
 			continue;
 
 		let relations = hook.parameters?.['high-availability'];
@@ -328,121 +337,6 @@ function log_kind(output) {
 
 	return output in [ 'stdout', 'stderr' ] ? 'console' : 'file';
 }
-
-// Settings that the check of the Kea binary accepts, also with "-T", and
-// that keep the daemon from serving. Measured with Kea 3.0.4.
-//
-// With the effect "no-start", the daemon exits when it starts:
-//
-// - "lease-path": a lease file whose directory is not LEASE_DIR. Kea
-//   compares the text before the last slash, so "/var/lib/kea//x" and a
-//   subdirectory are refused as well. A name without a slash is placed in
-//   LEASE_DIR. The name is not looked at when the leases are not written
-//   ("persist").
-// - "log-path": a log file whose directory is not LOG_DIR, by the same
-//   comparison. The entry also names its logger.
-//
-// With the effect "no-listen", the daemon may run without listening:
-//
-// - "socket-retries": interfaces to listen on, and no retries for opening
-//   the sockets. Kea opens its sockets once, when it starts. At boot it is
-//   started while an interface may not be ready, then opens nothing, and
-//   stays that way.
-// - "subnet-interface": a subnet bound to an interface (the "interface" of
-//   the subnet or of its shared network) that interfaces-config does not
-//   list. Kea takes it and answers nobody there. The entry names the
-//   interface.
-//
-// With the effect "no-pair", the servers of a high availability pair
-// cannot reach each other:
-//
-// - "ha-url-port": the URL of a peer without a port, or with port 0. The
-//   hook takes it; a server then listens on a port chosen at random and
-//   connects to port 0 of its partner. Both end up in the state
-//   partner-down, each serving as if alone. The entry names the peer.
-//
-// Only the DHCP daemons are affected: kea-dhcp-ddns and kea-ctrl-agent
-// refuse such a log file in their check and listen on no interface.
-//
-// Returns a list of { code, effect, value, ... }.
-export function warnings(ctx, name, content) {
-	let found = [];
-	let root = CONFIGS[name]?.dhcp ? root_of(name, content) : null;
-
-	if (!root)
-		return found;
-
-	let database = root['lease-database'];
-
-	if (type(database) == 'object' && (database.type ?? 'memfile') == 'memfile' &&
-	    database.persist !== false && type(database.name) == 'string') {
-		let dir = directory(database.name);
-
-		if (dir != null && (dir != LEASE_DIR || substr(database.name, -1) == '/'))
-			push(found, {
-				code: 'lease-path',
-				effect: 'no-start',
-				value: database.name,
-				directory: LEASE_DIR
-			});
-	}
-
-	for (let item in logger_outputs(root)) {
-		let dir = log_kind(item.output) == 'file' ? directory(item.output) : null;
-
-		if (dir != null && dir != LOG_DIR)
-			push(found, {
-				code: 'log-path',
-				effect: 'no-start',
-				value: item.output,
-				logger: item.logger,
-				directory: LOG_DIR
-			});
-	}
-
-	for (let peer in ha_peers(root)) {
-		let m = match(peer.url, /^[a-z]+:\/\/(\[[^\]]*\]|[^\/:]*)(:([0-9]*))?(\/.*)?$/);
-
-		if (m && !(+m[3] > 0))
-			push(found, { code: 'ha-url-port', effect: 'no-pair', value: peer.url, peer: peer.name });
-	}
-
-	let listen = root['interfaces-config'];
-
-	if (type(listen) == 'object' && type(listen.interfaces) == 'array' && length(listen.interfaces) &&
-	    !(+listen['service-sockets-max-retries'] > 0))
-		push(found, {
-			code: 'socket-retries',
-			effect: 'no-listen',
-			value: join(', ', map(listen.interfaces, entry => `${entry}`))
-		});
-
-	// A subnet bound to an interface that Kea does not listen on: Kea takes
-	// it, and nobody on that interface gets an answer. An entry of the list
-	// may be "device" or "device/address"; "*" is every interface.
-	let listed = map(type(listen?.interfaces) == 'array' ? listen.interfaces : [], entry => split(`${entry}`, '/')[0]);
-
-	if (!('*' in listed)) {
-		let bound = [];
-		let subnets_key = name == 'dhcp4' ? 'subnet4' : 'subnet6';
-
-		for (let subnet in (type(root[subnets_key]) == 'array' ? root[subnets_key] : []))
-			push(bound, [ subnet, null ]);
-
-		for (let network in (type(root['shared-networks']) == 'array' ? root['shared-networks'] : []))
-			for (let subnet in (type(network?.[subnets_key]) == 'array' ? network[subnets_key] : []))
-				push(bound, [ subnet, network ]);
-
-		for (let pair in bound) {
-			let device = pair[0]?.interface ?? pair[1]?.interface;
-
-			if (type(device) == 'string' && device != '' && !(device in listed))
-				push(found, { code: 'subnet-interface', effect: 'no-listen', value: `${pair[0]?.subnet ?? ''}`, interface: device });
-		}
-	}
-
-	return found;
-};
 
 // The path of the control socket a daemon is configured with, or null.
 // Kea takes one "control-socket" or a list "control-sockets"; a name
@@ -512,756 +406,133 @@ export function log_outputs(ctx, name, content) {
 
 // ---- what a reader sees, and what a writer may write ------------------------
 
-// The value that stands for a secret in what a user with read access gets.
+// The value that stands for a secret in what a user with read access gets, and
+// the text that stands for a comment.
 export const MASK = '********';
+export const HIDDEN = '[hidden]';
 
-// Members whose value is a secret: "password", "secret" and any name that
-// ends in "-password" or "-secret" (the TSIG keys of kea-dhcp-ddns, the
-// clients of the control agent, the peers of high availability, database
-// connections). A name ending in "-file" is a path and stays. Kea knows
-// neither "_password" nor "Password", and quotes them when it says so.
-// The last letter comes first: a large file has ten thousands of names.
+// Members whose value is a secret: all with "password" or "secret" in the name
+// (the TSIG keys of kea-dhcp-ddns, the clients of the control agent, the peers of
+// high availability, database connections). A name ending in "-file" is a path and
+// stays. Kea knows neither "_password" nor "Password", and quotes them when it says so.
 function secret_member(name) {
-	return substr(name, -1) in [ 'd', 't', 'D', 'T' ] && match(name, /(^|[-_])(password|secret)$/i) != null;
+	name = one_line(name);
+
+	return match(name, /password|secret/i) != null && !match(name, /-file$/i);
 }
 
-// The password in a URL. Kea takes none there and quotes the URL when it
-// refuses it. Without a limit a long line of letters takes seconds.
-const URL_PASSWORD = /([A-Za-z][A-Za-z0-9+.-]{0,30}:\/\/[^\/ \t\r\n:@"]*:)([^\/ \t\r\n@"]+)@/g;
-
-// The name of a member as Kea reads it, from what is between its quotes
-function decoded(name) {
-	try {
-		return index(name, '\\') < 0 ? name : `${json(`"${name}"`)}`;
-	}
-	catch (e) {
-		return name;
-	}
-}
-
-// What stands for no secret: a value that is no string, and a remark on it
-const NO_STRING = /^(null|true|false)[ \t]*((\/\/|#|\/\*).*)?$/;
-
-// The place behind the blanks from "at" on
-function skip_blanks(content, at) {
-	while (ord(content, at) in [ 32, 9, 10, 13 ])
-		at++;
-
-	return at;
-}
-
-// The place behind the blanks and comments from "at" on. There may be quotes
-// in a comment. One that has no end is none. "known" holds what was found from
-// a place on before: thousands of names may stand in front of the same ones.
-function skip_comments(content, at, known) {
-	let passed = [];
-
-	while (true) {
-		at = skip_blanks(content, at);
-
-		if (known[at] != null) {
-			at = known[at];
-			break;
-		}
-
-		let two = substr(content, at, 2);
-		let line = substr(two, 0, 1) == '#' || two == '//';
-
-		if (!line && (two != '/*' || known.open))
-			break;
-
-		let sign = substr(two, 0, 1) == '#' ? 1 : 2;
-		let size = index(substr(content, at + sign), line ? '\n' : '*/');
-
-		if (size < 0 && !line) {
-			known.open = true;
-			break;
-		}
-
-		push(passed, at);
-		at = size < 0 ? length(content) : at + sign + size + (line ? 1 : 2);
-	}
-
-	for (let place in passed)
-		known[place] = at;
-
-	return at;
-}
-
-// The place behind the string that begins at "at", or 0 when it does not end
-// in its line
-function string_end(content, at) {
-	at++;
-
-	while (at < length(content) && !(ord(content, at) in [ 34, 10, 13 ]))
-		at += ord(content, at) == 92 ? 2 : 1;
-
-	return ord(content, at) == 34 ? at + 1 : 0;
-}
-
-// Whether a string is the name of the next member: it has a colon behind it.
-function is_name(content, end) {
-	return end > 0 && ord(content, skip_blanks(content, end)) == 58;
-}
-
-// The place of the value in a broken text, where signs too many may stand in
-// front of it: another colon, or quotes with nothing between them but a comma
-// or a comment. Behind such quotes there has to be a string that is no name.
-function skip_strays(content, at, known) {
-	while (true) {
-		if (ord(content, at) in [ 58, 61 ]) {
-			at = skip_comments(content, at + 1, known);
-			continue;
-		}
-
-		let quotes = match(substr(content, at, 100), /^(",?"|"[ \t]*(\/\/|#|\/\*|[\r\n]))/);
-
-		if (!quotes)
-			return at;
-
-		let next = skip_comments(content, at + (quotes[2] ? 1 : length(quotes[0])), known);
-		let end = ord(content, next) == 34 ? string_end(content, next) : 0;
-
-		if (!end || is_name(content, end))
-			return at;
-
-		at = next;
-	}
-}
-
-// The places where "pattern" is found in a text: [ { at, end, found } ]
-function places_of(content, pattern) {
-	let all = match(content, pattern) ?? [];
-	let result = [];
+// Where the password is in a string with a URL: { at, size }, or null. Kea takes none
+// there and quotes the URL when it refuses it. There may be anything in one that
+// somebody wrote, so it is all from the colon behind the first user to the last "@" of
+// the string, whatever that is. No URL has a password when a port and a slash follow
+// the colon. An address in brackets is no user when a port at most stands between it
+// and a slash, or when there is no colon behind it.
+function url_password(value) {
+	let text = one_line(value);
+	let parts = split(text, '://');
+	let last = rindex(text, '@');
 	let at = 0;
 
-	for (let i, part in length(all) ? split(content, pattern) : []) {
-		at += length(part);
+	for (let i = 1; i < length(parts); i++) {
+		at += length(parts[i - 1]) + 3;
 
-		if (all[i]) {
-			push(result, { at, end: at + length(all[i][0]), found: all[i] });
-			at += length(all[i][0]);
-		}
-	}
-
-	return result;
-}
-
-// All in a text that looks like a comment, also between quotes. With one quote
-// too many or too few nobody can tell what is between them.
-function comments_like(content) {
-	let found = [];
-	let done = 0;
-
-	for (let sign in places_of(content, /\/\*|\/\/|#/g)) {
-		if (sign.at < done)
-			continue;
-
-		let block = sign.found[0] == '/*';
-		let size = index(substr(content, sign.end), block ? '*/' : '\n');
-
-		done = size < 0 ? length(content) : sign.end + size + (block ? 2 : 0);
-		push(found, { start: sign.at, end: done });
-	}
-
-	return found;
-}
-
-// What is written in the comments of a text: { start, text, parts } for those
-// with nothing but blanks between them. A piece of a file is often commented out
-// line by line, and goes on in the next one. The text has a blank for each sign
-// that makes it a comment, so that every place in it is one in the file.
-// "parts" are the places [ from, to ] of what is in each of the comments.
-function commented(content, comments) {
-	let found = [];
-	let last = null;
-
-	for (let token in comments) {
-		let all = substr(content, token.start, token.end - token.start);
-		let block = substr(all, 0, 2) == '/*';
-		let open = substr(all, 0, 1) == '#' ? 1 : 2;
-		let closed = block && length(all) > 3 && substr(all, -2) == '*/' ? 2 : 0;
-		let text = substr(all, open, length(all) - open - closed);
-
-		// Stars in front of a line and at the end belong to the looks of the
-		// comment, but for those that stand for a secret, also right behind one or
-		// two such stars.
-		if (block)
-			text = replace(replace(text, /(^|\n[ \t]*)(\*+)/g, (all, lead, stars) =>
-				length(stars) in [ 8, 9, 10 ] ? lead + substr('  ', 0, length(stars) - 8) + MASK :
-				lead + replace(stars, /\*/g, ' ')), /([ \t])(\*+)$/, (all, lead, stars) =>
-				stars == MASK ? all : lead + replace(stars, /\*/g, ' '));
-
-		// Nothing in it goes on behind its end.
-		text = substr('  ', 0, open) + text + substr('\n ', 0, closed);
-
-		if (last && skip_blanks(content, last.end) == token.start)
-			push(last.text, substr(content, last.end, token.start - last.end), text);
-		else
-			push(found, last = { start: token.start, text: [ text ], parts: [] });
-
-		push(last.parts, [ token.start + open, token.end - closed ]);
-		last.end = token.end;
-	}
-
-	return map(found, piece => ({ ...piece, text: join('', piece.text) }));
-}
-
-// A string, and what it is the name of
-const STRING = /"((\\.|[^"\\\r\n])*)"([ \t]*:[ \t]*("(\\.|[^"\\\r\n])*")?)?/g;
-
-// The strings between "from" and "to" that are neither the name of a member nor
-// its value, unless the member is a secret one
-function strings_in(content, from, to) {
-	return map(filter(places_of(substr(content, from, to - from), STRING), place => (place.found[3] ?? '') == ''),
-		place => ({ start: from + place.at, value: from + place.at, end: from + place.end, remark: true }));
-}
-
-// The end of the line that has "at" in it
-function line_end(content, at) {
-	let size = index(substr(content, at), '\n');
-
-	return size < 0 ? length(content) : at + size;
-}
-
-// The strings in the remarks on the member whose name ends in front of "at": in
-// front of its value and behind it in the same line. It may be what the value was
-// before. A remark in words stays, nobody can tell what is in it. "seen" is what
-// was looked at already. "behind" gets the place of the comment that is next to the
-// value or below it, for the lines there: see strings_below().
-function remarked(content, at, seen, behind) {
-	let found = [];
-	let colon = false;
-	let valued = false;
-	let lines = false;
-	let comma = false;
-	let last = -1;
-
-	while (true) {
-		let from = at;
-
-		at = skip_blanks(content, at);
-		lines = lines || (comma && index(substr(content, from, at - from), '\n') >= 0);
-
-		let two = substr(content, at, 2);
-		let first = substr(two, 0, 1);
-
-		if (first == '#' || two == '//' || two == '/*') {
-			let sign = first == '#' ? 1 : 2;
-			let size = index(substr(content, at + sign), two == '/*' ? '*/' : '\n');
-			let end = size < 0 ? length(content) : at + sign + size;
-
-			// One that follows another is in the same piece.
-			if (valued && behind && (last < 0 || skip_blanks(content, last) != at))
-				push(behind, at);
-
-			if (lines || (!valued && seen.at[at]))
-				break;
-
-			if (!valued)
-				seen.at[at] = true;
-
-			if (at >= seen.to)
-				push(found, ...strings_in(content, at, end));
-
-			seen.to = max(seen.to, end);
-			at = end + (two == '/*' && size >= 0 ? 2 : 0);
-			last = valued ? at : -1;
-		}
-		else if (!valued && first == ':') {
-			colon = true;
-			at++;
-		}
-		else if (valued && !comma && first == ',') {
-			comma = true;
-			at++;
-		}
-		else if (first == '"') {
-			let end = string_end(content, at);
-
-			if (!end || is_name(content, end) || valued)
-				break;
-
-			valued = true;
-			at = end;
-		}
-		else {
-			let plain = valued || !colon ? null : match(substr(content, at, 100), /^('[^'\r\n]*'|[^] \t\r\n,{}["\/#]+)/);
-
-			if (!plain)
-				break;
-
-			valued = true;
-			at += length(plain[0]);
-		}
-	}
-
-	return found;
-}
-
-// The strings in a comment from "at" on, line by line, as far as they may be
-// about the secret member in front of it: up to a line that begins with a member
-// or with a bracket.
-function strings_below(text, at) {
-	let found = [];
-
-	while (at < length(text)) {
-		let end = line_end(text, at);
-
-		if (match(substr(text, at, min(end - at, 400)), /^[ \t,]*([][{}]|"(\\.|[^"\\\r\n])*"[ \t]*:)/))
+		if (at > last)
 			break;
 
-		push(found, ...strings_in(text, at, end));
-		at = end + 1;
-	}
+		// The colon behind the name may be the one of the next "://".
+		let part = parts[i] + (i + 1 < length(parts) ? ':' : '');
+		let user = match(part, /^[^\/:]*:/)?.[0];
 
-	return found;
-}
-
-// The value of a member whose name ends in front of "at", or null when it has
-// none: { start, value, end }. Without quotes it is all up to the end of the
-// line or of the member, and "start" is that of the comments in front of it.
-// In a "broken" text quotes may be anywhere. With "colonless" the colon may be
-// missing as well.
-function loose_value(content, at, known, broken, colonless) {
-	let start = skip_comments(content, at, known);
-
-	if (ord(content, start) == 58 || (broken && ord(content, start) == 61))
-		start = skip_blanks(content, start + 1);
-	else if (!colonless)
-		return null;
-
-	if (match(substr(content, start, 1), /^([],{}[]|$)/))
-		return null;
-
-	let value = skip_comments(content, start, known);
-
-	// Of a text that is in order this is a number or a list, or a string that
-	// was found before.
-	if (!broken) {
-		let plain = match(substr(content, value, 100), /^[^] \t\r\n,:"\/#{}[]+/);
-
-		return plain ? { start, value, end: value + length(plain[0]) } : null;
-	}
-
-	value = skip_strays(content, value, known);
-
-	let first = ord(content, value);
-	let end = first == 34 ? string_end(content, value) : 0;
-
-	// What is a name is the next one, and a list or an object is no secret. Then
-	// what looks like comments in front of it may be the value: #x is one to Kea.
-	if (is_name(content, end) || match(substr(content, value, 1), /^([],{}[]|$)/)) {
-		end = value;
-
-		while (end > start && ord(content, end - 1) in [ 32, 9, 10, 13 ])
-			end--;
-
-		return end > start ? { start, value: start, end } : null;
-	}
-
-	// What is in front of a string may be the value of a member in a comment.
-	if (end && !match(substr(content, end, 100), end - value == 2 ? /^[ \t]*[^] \t\r\n,}]/ :
-	    /^[ \t]*[^] \t\r\n,}\/#]/))
-		return { start, value, end };
-
-	// Nobody knows where one ends that has a quote too few or too many.
-	let stops = ord(content, value) == 34 ? [ 10, 13 ] : [ 10, 13, 44, 123, 125 ];
-
-	end = value;
-
-	while (end < length(content) && !(ord(content, end) in stops))
-		end++;
-
-	return { start, value, end };
-}
-
-// What the name of a secret member ends with, also with escapes in it
-const SECRET_WORD = /password|secret/ig;
-const ESCAPED_WORD = /(p|\\u00[57]0)(a|\\u00[46]1)(s|\\u00[57]3)(s|\\u00[57]3)(w|\\u00[57]7)(o|\\u00[46]f)(r|\\u00[57]2)(d|\\u00[46]4)|(s|\\u00[57]3)(e|\\u00[46]5)(c|\\u00[46]3)(r|\\u00[57]2)(e|\\u00[46]5)(t|\\u00[57]4)/ig;
-
-// A member in a comment that is written out as one is: from behind its name, a
-// colon and one value, with the end of the line, of the member or a remark next
-const PLAIN_VALUE = /^([ \t]*[:=][ \t]*)("(\\.|[^"\\\r\n])*"|\*{8}|[^] \t\r\n,{}["'\/#:*]+)[ \t\r]*([],}\n]|\/\/|#|\/\*|$)/;
-const PLAIN_LIMIT = 4000;
-
-// The same outside of comments, where a value without quotes may have blanks in it
-const PLAIN_WORDS = /^([ \t]*[:=][ \t]*)([^] \t\r\n,{}["'\/#:*]([^],{}["\/#:\r\n]*[^] \t\r\n,{}["\/#:])?)[ \t\r]*([],}\n]|$)/;
-
-// The name of a member at the beginning of a line, behind the signs that may be there
-const FIRST_MEMBER = /^[] \t,{}[]*"((\\.|[^"\\\r\n])*)"[ \t]*:/;
-
-// A colon with nothing in front of it but comments and their signs, in whatever way
-// one reads those
-const FIRST_COLON = /^[ \t\r*\/#]*([^*]*\*+\/[ \t\r*\/#]*)*[:=]/;
-
-// Whether a value or the colon in front of it is at that place of a comment
-function value_at(text, at) {
-	return ord(text, at) in [ 34, 39, 58, 61 ] || substr(text, at, 8) == MASK;
-}
-
-// The place behind all from "at" on that may stand in front of a colon or a value
-// in a comment: blanks, comments, and the signs of some that are none
-function skip_signs(text, at, known) {
-	while (true) {
-		let next = skip_comments(text, at, known);
-
-		if (!(ord(text, next) in [ 42, 47 ]) || value_at(text, next))
-			return next;
-
-		at = next + 1;
-	}
-}
-
-// The place of a colon that comes first in the line from "at" on, or -1
-function first_colon(line, at) {
-	let found = match(line, FIRST_COLON);
-
-	return found ? at + length(found[0]) - 1 : -1;
-}
-
-// What to go by in a piece of commented text: the lines that begin with a colon,
-// whatever comments are in front of it, and those that begin with the name of a
-// member that is no secret, as lists of places
-function landmarks(piece) {
-	let marks = { colons: [], members: [] };
-	let at = 0;
-
-	while (at <= length(piece.text)) {
-		let end = line_end(piece.text, at);
-		let line = substr(piece.text, at, min(end - at, 400));
-		let colon = first_colon(line, at);
-		let name = match(line, FIRST_MEMBER)?.[1];
-
-		if (colon >= 0)
-			push(marks.colons, colon);
-
-		if (name != null && !secret_member(decoded(name)))
-			push(marks.members, at);
-
-		at = end + 1;
-	}
-
-	return marks;
-}
-
-// How far the value of a secret member may go in a commented piece that is not
-// written out plainly, with the name ending in front of "at": the place where all
-// is hidden to, or 0 when the name is only mentioned. That is up to the first line
-// that begins with another member and has a value in front of it. Comments in
-// comments may hold anything: what may be read in two ways counts as the secret.
-function hidden_to(piece, at, known) {
-	let text = piece.text;
-
-	piece.marks ??= landmarks(piece);
-
-	let colons = piece.marks.colons, members = piece.marks.members;
-
-	while (length(colons) && colons[0] < at)
-		shift(colons);
-
-	while (length(members) && members[0] < at)
-		shift(members);
-
-	let value = at + length(match(substr(text, at, PLAIN_LIMIT), /^[ \t\r\n\/#]*/)[0]);
-
-	if (!value_at(text, value))
-		value = first_colon(substr(text, at, min(line_end(text, at) - at, 400)), at);
-
-	if (value < 0)
-		value = skip_signs(text, at, known);
-
-	if (!value_at(text, value) && (!length(colons) || (length(members) && members[0] < colons[0])))
-		return 0;
-
-	let closed = at;
-
-	// The next member is no value, not even of one that has none.
-	for (let member in members) {
-		// A comment in it that goes on over that line holds that member.
-		while (closed < member) {
-			let open = index(substr(text, closed, member - closed), '/*');
-
-			if (open < 0)
-				break;
-
-			let size = index(substr(text, closed + open + 2), '*/');
-
-			if (size < 0)
-				return length(text);
-
-			closed += open + size + 4;
-		}
-
-		if (closed <= member)
-			return member;
-	}
-
-	return length(text);
-}
-
-// The places of what is secret in a piece of commented text: the values, what may
-// be one, and the remarks on them. "remark" is as replace_loose() passes it on.
-function secrets_in(piece, word) {
-	let text = piece.text;
-	let found = [];
-	let hidden = [];
-	let known = {};
-	let seen = { to: 0, at: {} };
-
-	for (let name in places_of(text, word)) {
-		let behind = substr(text, name.end, 100);
-
-		if (match(behind, /^[A-Za-z0-9._-]/))
+		if (user == null || match(part, /^\[[0-9A-Fa-f:.]*(%[^]\/@]*)?\]((:[0-9]+)?(\/|$)|[ \t\r][^:]*$)/) ||
+		    match(substr(part, length(user)), /^[0-9]+\//))
 			continue;
 
-		let at = name.end + length(match(behind, /^[\\"']*/)[0]);
+		let start = at + length(user);
 
-		// This is no member of a configuration, or its name has lost a quote.
-		if (at == name.end && !match(substr(text, max(0, at - 100), min(at, 100)), /(^|[^\\A-Za-z0-9._-])"[A-Za-z0-9._\\-]*$/)) {
-			let value = loose_value(text, at, known, true, false);
-			let alone = value ? substr(text, value.value, value.end - value.value) : '';
-
-			// A remark stays in front of a value in quotes.
-			if (value && match(alone, /^"(\\.|[^"\\])*"$/))
-				value.start = value.value;
-
-			if (value && !match(alone, NO_STRING))
-				push(found, { ...value, remark: true });
-
-			push(found, ...remarked(text, at, seen));
-
-			// In words: what is in quotes in the rest of the line may be it. That goes
-			// for a word outside of quotes only.
-			let line = rindex(substr(text, 0, at), '\n') + 1;
-
-			if (length(split(substr(text, line, at - line), '"')) % 2)
-				push(found, ...strings_in(text, at, line_end(text, at)));
-
-			continue;
-		}
-
-		let ahead = substr(text, at, PLAIN_LIMIT);
-		let plain = match(ahead, PLAIN_VALUE) ?? (piece.live ? match(ahead, PLAIN_WORDS) : null);
-
-		if (plain && (length(plain[0]) < PLAIN_LIMIT || at + PLAIN_LIMIT >= length(text))) {
-			let start = at + length(plain[1]);
-			let end = start + length(plain[2]);
-
-			if (!match(plain[2], NO_STRING))
-				push(found, { start, value: start, end });
-
-			// Nothing but a remark in the rest of its line
-			if (match(substr(text, end, 100), /^[ \t\r,]*([\n#]|\/\/|\/\*|$)/)) {
-				let below = line_end(text, end);
-
-				push(found, ...strings_in(text, end, below), ...strings_below(text, below + 1));
-			}
-
-			continue;
-		}
-
-		let to = hidden_to(piece, at, known);
-
-		if (!to)
-			continue;
-
-		let from = at + length(match(substr(text, at, 100), /^[ \t]*[:=]?/)[0]);
-
-		if (length(hidden) && hidden[-1].to >= from)
-			hidden[-1].to = max(hidden[-1].to, to);
-		else
-			push(hidden, { from, to });
+		return last > start ? { at: start, size: last - start } : null;
 	}
 
-	for (let part in hidden) {
-		// Kea quotes the value. That is one of the strings, and nobody knows which
-		// of them, or what is there without quotes, surely so when there is none.
-		// One or two characters are in every message, and so are addresses, but an
-		// address that stands there alone is the value.
-		let strings = strings_in(text, part.from, part.to);
-
-		for (let place in strings) {
-			let alone = substr(text, place.start, place.end - place.start);
-
-			let common = length(alone) < 5 || (length(strings) > 1 && match(alone, /:\/\/|^"[0-9]+[.:][0-9.:\/ -]*"$/));
-
-			push(found, { ...place, remark: common ? true : piece.live ? 'words' : false });
-		}
-
-		for (let at = part.from; at < part.to; ) {
-			let end = min(line_end(text, at), part.to);
-			let start = at + length(match(substr(text, at, min(end - at, 400)), /^[ \t\r]*([:=][ \t\r]*)?/)[0]);
-			let line = end + 1;
-
-			while (end > start && ord(text, end - 1) in (piece.live ? [ 32, 9, 13, 44, 93, 125 ] : [ 32, 9, 13, 44 ]))
-				end--;
-
-			if (start < end && match(substr(text, start, end - start), /[^] \t,{}[]/))
-				push(found, { start, value: start, end, remark: piece.live || length(strings) ? 'words' : false });
-
-			at = line;
-		}
-	}
-
-	return found;
+	return null;
 }
 
-// The places in the file of those in a piece of its comments. Each part is in one
-// comment, with the signs of the comments left alone.
-function in_comments(content, piece, places) {
-	let found = [];
-	let next = 0;
-
-	for (let place in sort(places, (a, b) => a.start - b.start)) {
-		while (piece.parts[next] && piece.parts[next][1] <= piece.start + place.start)
-			next++;
-
-		for (let i = next; i < length(piece.parts) && piece.parts[i][0] < piece.start + place.end; i++) {
-			let start = skip_blanks(content, max(piece.parts[i][0], piece.start + place.start));
-			let end = min(piece.parts[i][1], piece.start + place.end);
-
-			while (end > start && ord(content, end - 1) in [ 32, 9, 10, 13 ])
-				end--;
-
-			if (start < end)
-				push(found, { start, value: start, end, remark: place.remark });
-		}
-	}
-
-	return found;
+// A string with MASK in this place
+function with_mask(value, place) {
+	return place ? substr(value, 0, place.at) + MASK + substr(value, place.at + place.size) : value;
 }
 
-// The text with what "change" makes of the value of each secret member that
-// secret_values() does not find, because somebody forgot to quote it, or a
-// quote is missing or too many elsewhere, or because it is in a comment.
-// "change" gets the value, with the comments in front of one that has no quotes,
-// the value alone, and what it is when nobody can tell: a remark (true), a line in
-// which some word may be the value ("words"), or the value (false).
-//
-// Every piece between two quotes is taken for a name. When the text is no JSON
-// at all, nobody can tell what is in quotes, and every word with a colon or a
-// quote behind it is taken for a name: what is hidden in vain does less harm
-// there than what is not. So it is in a comment, which may hold anything. Only
-// those who may not change a file get to see such a text.
-function replace_loose(content, change) {
-	let broken = jsonc.parse(content).error != null;
-	let comments = null;
-	let next = 0;
-	let known = {};
-	let seen = { to: 0, at: {} };
-	let behind = [];
-	let found = [];
-	let parts = split(content, '"');
-	let at = length(parts[0]);
-	let word = index(content, '\\u') < 0 ? SECRET_WORD : ESCAPED_WORD;
-	let words = places_of(content, word);
+// A value with the password of the URL masked that it may be, for a path or an address
+// that is told apart from its file
+export function without_password(value) {
+	return type(value) == 'string' ? with_mask(value, url_password(value)) : value;
+};
 
-	if (length(words))
-		comments = filter(jsonc.tokens(content), token => token.comment);
-
-	// "at" is the place of the quote in front of the piece
-	for (let i = 1; comments && i + 1 < length(parts); i++) {
-		at += length(parts[i]) + 1;
-
-		if (!secret_member(decoded(parts[i])))
-			continue;
-
-		while (next < length(comments) && comments[next].end <= at)
-			next++;
-
-		if (next < length(comments) && comments[next].start < at)
-			continue;
-
-		push(found, loose_value(content, at + 1, known, broken, broken));
-
-		if (ord(content, skip_comments(content, at + 1, known)) == 58)
-			push(found, ...remarked(content, at + 1, seen, behind));
-	}
-
-	for (let place in broken ? words : []) {
-		if (match(substr(content, place.end, 1), /[A-Za-z0-9._-]/))
-			continue;
-
-		let quoted = ord(content, place.end) == 34;
-		let from = place.end + length(match(substr(content, place.end, 100), /^[",]*/)[0]);
-		let next = quoted ? skip_comments(content, from, known) : from;
-
-		// A comma in place of the colon
-		if (quoted && ord(content, next) == 44)
-			from = next + length(match(substr(content, next, 100), /^[", \t\r\n]*/)[0]);
-
-		push(found, loose_value(content, from, known, broken, quoted));
-	}
-
-	// Nobody can tell what is what in a broken text either.
-	if (broken && comments) {
-		let whole = { start: 0, text: content, parts: [ [ 0, length(content) ] ], live: true };
-
-		push(found, ...in_comments(content, whole, secrets_in(whole, word)));
-	}
-
-	let lists = comments ? [ commented(content, comments) ] : [];
-
-	if (broken && comments)
-		push(lists, commented(content, comments_like(content)));
-
-	for (let pieces in lists) {
-		let next = 0;
-
-		for (let at in behind) {
-			while (pieces[next] && pieces[next].start + length(pieces[next].text) <= at)
-				next++;
-
-			if (pieces[next] && pieces[next].start <= at)
-				push(found, ...in_comments(content, pieces[next], strings_below(pieces[next].text, at - pieces[next].start)));
-		}
-
-		for (let piece in pieces)
-			push(found, ...in_comments(content, piece, secrets_in(piece, word)));
-	}
-
-	let out = [];
-	let done = 0;
-
-	for (let place in sort(filter(found, place => place != null), (a, b) => a.start - b.start || b.end - a.end)) {
-		let alone = substr(content, place.value, place.end - place.value);
-
-		if (place.end <= done || match(trim(alone), NO_STRING))
-			continue;
-
-		let all = substr(content, place.start, place.end - place.start);
-		let made = change(all, alone, place.remark);
-
-		// There may be another one in the comments in front of it.
-		if (made == all)
-			continue;
-
-		// In front of a slash the stars would end the comment they are in.
-		if (ord(made, length(made) - 1) == 42 && ord(content, place.end) == 47)
-			made += ' ';
-
-		// One that begins in what was replaced goes along with it.
-		if (place.start >= done)
-			push(out, substr(content, done, place.start - done), made);
-
-		done = place.end;
-	}
-
-	push(out, substr(content, done));
-
-	return join('', out);
+// A text that is no string of JSON with the passwords of its URLs masked. Nobody can
+// tell where a URL ends in it but by a blank or a quote.
+function mask_urls(text) {
+	return replace(without_nul(text), /[^ \t\r\n"]*:\/\/[^ \t\r\n"]*@/g, word => with_mask(word, url_password(word)));
 }
 
-// The text between its quotes, when it has any
-function unquoted(value) {
-	return match(value, /^"(.*)"$/)?.[1] ?? replace(value, /^"/, '');
+// The text with every "\uXXXX" escape decoded, for a search in a text that
+// is not JSON, so that an escape cannot hide a name. One of a line break is no line
+// break: the string goes on in the same line.
+function unescape(content) {
+	let text = without_nul(content);
+
+	return index(text, '\\u') < 0 ? text :
+		replace(text, /\\u([0-9A-Fa-f]{4})/g, (all, code) => hex(code) < 32 ? NUL : chr(hex(code)));
 }
 
-// What Kea reads from a string token of the text: its escapes decoded.
-function string_value(content, token) {
-	let literal = substr(content, token.start, token.end - token.start);
+// The same with every "\/" as the slash it is, to look for a URL
+function unescaped(content) {
+	return replace(unescape(content), /\\\//g, '/');
+}
 
+// Whether there may be a URL with a password in a text: behind a "://" stands a colon,
+// and an "@" behind that, be it lines below. A string goes on over the end of its line
+// when its quote is missing.
+function may_have_url(plain) {
+	let at = index(plain, '://');
+	let behind = at < 0 ? '' : substr(plain, at + 3);
+	let colon = index(behind, ':');
+
+	return colon >= 0 && rindex(behind, '@') > colon;
+}
+
+// Whether there may be a secret in a text at all: something in it is called one,
+// wherever that stands. null when only its tokens tell, see taken_apart(): a URL may
+// have a password, by an "@" behind it, or the name of a secret stands in another file.
+function tells_of_secrets(content) {
+	let plain = unescaped(content);
+
+	if (match(plain, /password|secret/i))
+		return true;
+
+	return index(plain, '<?') >= 0 || may_have_url(plain) ? null : false;
+}
+
+// A string for a user who may only read, wherever it came from: a name, an address or a
+// path of a file may be a URL. One with a quote in it may be a piece of a file, which the
+// JSON reader took for one string and Kea does not, and goes whole when it tells of secrets.
+export function for_reader(value) {
+	if (type(value) != 'string')
+		return value;
+
+	if (index(value, '"') >= 0 && tells_of_secrets(value))
+		return MASK;
+
+	// Kea quotes a file as it is written, with its escapes.
+	let plain = index(value, '\\') < 0 ? value : unescaped(value);
+
+	return index(plain, '://') >= 0 && url_password(plain) ? without_password(plain) : value;
+};
+
+// A token as it is written. One of an included file has the text of that.
+function written(content, token) {
+	return substr(token.text ?? content, token.start, (token.end ?? token.start + 1) - token.start);
+}
+
+// What Kea reads from a string with its quotes: its escapes decoded
+function decoded(literal) {
 	try {
 		return `${json(literal)}`;
 	}
@@ -1270,222 +541,909 @@ function string_value(content, token) {
 	}
 }
 
-// The secrets of a configuration file, as the places of their values in
-// its text: a string token whose value names a secret, ":" and a string
-// token, with only blanks and comments between them, as Kea's lexer reads
-// them. A name written with escapes ("\u0070assword") is a secret too.
-// "tokens" is what jsonc.tokens() made of the text. A string over more than one
-// line has no closing quote in fact: see replace_loose().
-function secret_values(content, tokens) {
-	let list = filter(tokens, token => !token.comment);
-	let found = [];
+const DIGITS = [ '0', '1', '2', '3', '4', '5', '6', '7', '8', '9' ];
 
-	for (let i = 0; i + 2 < length(list); i++)
-		if (list[i].string && list[i + 1].char == 58 && list[i + 2].string &&
-		    secret_member(string_value(content, list[i])) &&
-		    index(substr(content, list[i + 2].start, list[i + 2].end - list[i + 2].start), '\n') < 0)
-			push(found, list[i + 2]);
+// "<?include "FILE"?>", which has Kea read another file at this place
+const DIRECTIVE = /^<\?[ \t\r\n]*include[ \t\r\n]*"([^"\n]*)"[ \t\r\n]*\?>/;
 
-	return found;
-}
+// The tokens of a text that say something to Kea, without the comments, and every
+// include directive as one: { start, end, file }. What looks like one and is not known
+// here stays a "<", which is nowhere in order.
+function read_tokens(content, tokens) {
+	let list = [];
 
-// A member written out in a comment: its name, the space around the colon,
-// the value, and the colon that says that this is the name of the next one.
-const COMMENTED_MEMBER = /"([^"\r\n]+)"([ \t\r\n]*):([ \t\r\n]*)"((\\.|[^"\\\r\n])*)"([ \t\r\n\/*#]*[:=])?/g;
+	for (let i = 0; i < length(tokens); i++) {
+		let token = tokens[i];
 
-// The comments of a configuration file that write out a secret member, as
-// { start, end, text, held }: "text" is the comment with the value of each
-// such member replaced by MASK, "held" whether one of them is MASK already.
-function secret_comments(content, tokens) {
-	let found = [];
-
-	for (let token in tokens) {
-		if (!token.comment)
+		if (token.comment)
 			continue;
 
-		let secrets = 0;
-		let held = false;
-		let text = replace(substr(content, token.start, token.end - token.start), COMMENTED_MEMBER,
-			(all, name, before, after, value, last, colon) => {
-				// The value is further on then: replace_loose() looks there.
-				if (colon || !secret_member(decoded(name)))
-					return all;
+		let directive = token.char == 60 ? match_start(substr(content, token.start, 4096), DIRECTIVE) : null;
+		let end = directive ? token.start + length(directive[0]) : 0;
+		let last = i;
 
-				secrets++;
+		while (last + 1 < length(tokens) && tokens[last + 1].start < end)
+			last++;
 
-				if (value == MASK)
-					held = true;
+		// Kea knows no escapes in the name of the file: to it the name ends at a quote
+		// with a backslash in front of it, and here the string goes on.
+		if (!directive || (tokens[last].end ?? 0) > end) {
+			push(list, token);
+			continue;
+		}
 
-				return sprintf('"%s"%s:%s"%s"', name, before, after, MASK);
+		push(list, { start: token.start, end, file: directive[1] });
+		i = last;
+	}
+
+	return list;
+}
+
+// Kea goes eleven files deep. The others are limits of this application.
+const MAX_DEPTH = 11, MAX_FILES = 1000, MAX_INCLUDED = 8 * 1024 * 1024;
+
+// A file from this size on is not split into its tokens when it need not be: that
+// takes a second for half a megabyte, and a list of reservations may be as long.
+const LARGE = 4096;
+
+// Whether the strings in these lines are some to Kea as well. The JSON reader of ucode
+// also takes one in single quotes, and one with a control character in it, such as the
+// end of the line. There is no other comment in the lines than one with "//".
+function plain_strings(lines) {
+	for (let line in lines) {
+		if (index(line, '"') < 0 && index(line, "'") < 0)
+			continue;
+
+		// Every other piece between the quotes is inside of a string.
+		let pieces = split(index(line, '\\') < 0 ? line : replace(line, /\\./g, ''), '"');
+		let commented = false;
+
+		for (let i, piece in pieces) {
+			if (i % 2) {
+				if (match(piece, /[[:cntrl:]]/))
+					return false;
+
+				continue;
+			}
+
+			let comment = index(piece, '//');
+
+			if (index(comment < 0 ? piece : substr(piece, 0, comment), "'") >= 0)
+				return false;
+
+			if (comment >= 0) {
+				commented = true;
+				break;
+			}
+		}
+
+		if (!commented && length(pieces) % 2 == 0)
+			return false;
+	}
+
+	return true;
+}
+
+// What a large text without the name of a secret is as a whole, in a few tokens: a
+// value, or the inside of a list or an object. null when that has to be looked at. This
+// is not for a text that is a secret itself, by a name in the file that includes it.
+function outline(text) {
+	if (length(text) < LARGE || tells_of_secrets(text) !== false || index(text, '/*') >= 0 || index(text, '\0') >= 0)
+		return null;
+
+	// The JSON reader knows no "#".
+	let lines = filter(split(text, '\n'), line => substr(ltrim(line), 0, 1) != '#');
+
+	if (!plain_strings(lines))
+		return null;
+
+	let plain = join('\n', lines);
+
+	let reads = whole => {
+		try {
+			json(whole);
+			return true;
+		}
+		catch (e) {
+			return false;
+		}
+	};
+
+	if (reads(plain))
+		return '0';
+
+	// Something behind it goes only behind a comma, or when there is nothing in it.
+	let members = reads(`{${plain}\n"name": 0}`), items = reads(`[${plain}\n0]`);
+
+	if (members || items)
+		return members && items ? '' : (members ? '"name": 0,' : '0,');
+
+	if (reads(`{${plain}\n}`))
+		return '"name": 0';
+
+	if (reads(`[${plain}\n]`))
+		return '0';
+
+	return null;
+}
+
+// The tokens that Kea reads: those of an included file stand in the place of the
+// directive, each with the "text" it is of. A piece of a file may make a password of what
+// stands behind the directive, and nothing in the text itself tells. The directive
+// of a file that is not there stays. Kea refuses the whole then. A token of an outline()
+// has the name of the file as "outline", and there is none for those in "whole". "texts"
+// gets the text of each file that was read, or null for one that is not there.
+function joined(list, whole, texts, within) {
+	if (!length(filter(list, token => token.file != null)))
+		return list;
+
+	let out = [];
+
+	within ??= { depth: 0, files: 0, read: {} };
+
+	for (let token in list) {
+		let there = token.file != null && fs.stat(token.file)?.type == 'file';
+
+		if (!there) {
+			push(out, token);
+
+			if (token.file != null)
+				texts[token.file] ??= null;
+
+			continue;
+		}
+
+		if (within.depth >= MAX_DEPTH || ++within.files > MAX_FILES || fs.stat(token.file).size > MAX_INCLUDED) {
+			push(out, { char: 60, start: 0, text: '<' });
+			continue;
+		}
+
+		let inside = within.read[token.file];
+
+		if (!inside) {
+			let text = texts[token.file] ??= fs.readfile(token.file) ?? '';
+			let short = whole?.[token.file] ? null : outline(text);
+
+			text = short ?? text;
+			inside = within.read[token.file] = read_tokens(text, jsonc.tokens(text));
+
+			for (let inner in inside) {
+				inner.text = text;
+				inner.outline = short != null ? token.file : null;
+			}
+		}
+
+		within.depth++;
+		push(out, ...joined(inside, whole, texts, within));
+
+		within.depth--;
+	}
+
+	return out;
+}
+
+// Whether a token ends what is around it: ",", "]" or "}", or the text
+function ends(token) {
+	return !token || token.char in [ 44, 93, 125 ];
+}
+
+// What Kea reads, as { value }, or null when it is not JSON with comments in just the way
+// its tokens split it. When it is, nobody can take a string or a comment for something
+// else. The JSON reader of ucode alone does not tell: it takes a string in single quotes,
+// and one that goes on over the end of the line. On the other hand Kea takes more than
+// it: an include directive, several commas in a row, ".5" and "+.5". A file to be
+// included may be the inside of a list or an object.
+function value_of(content, list) {
+	let out = [];
+	let last = null;
+
+	for (let i, token in list) {
+		// Of a file that is not there: a value, members, or nothing. The text around it is
+		// looked at as if it were not there.
+		if (token.file != null) {
+			if (last == ':' && ends(list[i + 1]))
+				push(out, last = '0');
+
+			continue;
+		}
+
+		if (!token.string) {
+			let sign = chr(token.char);
+
+			if (index('{}[]:,0123456789+-.eEtrufalsn', sign) < 0)
+				return null;
+
+			if (sign == ',' && last in [ ',', '{', '[', null ])
+				continue;
+
+			if (sign == '+' && last in [ ':', ',', '[', null ])
+				continue;
+
+			if (sign == '.' && !(last in DIGITS))
+				push(out, '0');
+
+			push(out, last = sign);
+			continue;
+		}
+
+		let literal = written(content, token);
+
+		if (match(without_nul(literal), /[\r\n]/))
+			return null;
+
+		push(out, literal);
+		last = '"';
+	}
+
+	if (last == ',')
+		pop(out);
+
+	let text = join('', out);
+
+	for (let whole in [ text, `{${text}}`, `[${text}]` ]) {
+		try {
+			return { value: json(whole) };
+		}
+		catch (e) {
+			continue;
+		}
+	}
+
+	return null;
+}
+
+function in_order(content, list) {
+	return value_of(content, list) != null;
+}
+
+// The text that Kea reads, without its comments and with those of the files it includes
+// in the place of the directives, or null when one of them cannot be had. This is for a
+// text that Kea takes, where "<?include" and a quote stand nowhere else.
+function spliced(content, within) {
+	within ??= { depth: 0, files: 0, size: 0, read: {} };
+
+	let pieces = split(within.depth ? content : jsonc.strip_comments(content), '<?');
+	let out = [ shift(pieces) ];
+
+	for (let piece in pieces) {
+		let directive = match_start('<?' + substr(piece, 0, 4096), DIRECTIVE);
+
+		// In a string
+		if (!directive) {
+			push(out, '<?', piece);
+			continue;
+		}
+
+		let file = directive[1], there = fs.stat(file);
+
+		within.size += there?.size ?? 0;
+
+		if (there?.type != 'file' || within.depth >= MAX_DEPTH || ++within.files > MAX_FILES || within.size > MAX_INCLUDED)
+			return null;
+
+		let inside = within.read[file] ??= jsonc.strip_comments(fs.readfile(file) ?? '');
+
+		within.depth++;
+		inside = spliced(inside, within);
+		within.depth--;
+
+		if (inside == null)
+			return null;
+
+		push(out, inside, substr(piece, length(directive[0]) - 2));
+	}
+
+	return join('', out);
+}
+
+// The same text without what Kea takes and the JSON reader does not: several commas in a
+// row, and a number such as ".5" or "+5". There are no comments in it.
+function tidied(text) {
+	let out = [];
+	let in_string = false;
+
+	for (let piece in split(text, '"')) {
+		if (in_string) {
+			// A quote after an odd number of these belongs to the string.
+			let slashes = match(piece, /\\+$/);
+
+			in_string = slashes != null && length(slashes[0]) % 2 == 1;
+		}
+		else {
+			if (match(piece, /[,.+]/)) {
+				piece = replace(piece, /,[ \t\r\n,]*,/g, ',');
+				piece = replace(piece, /(^|[^0-9eE])\+/g, (all, before) => before);
+				piece = replace(piece, /(^|[^0-9])\./g, (all, before) => before + '0.');
+			}
+
+			in_string = true;
+		}
+
+		push(out, piece);
+	}
+
+	return join('"', out);
+}
+
+// The same as root_of() for a text that Kea takes and the JSON reader does not: one with
+// an include directive or with what tidied() takes away.
+function root_as_read(name, content) {
+	let text = spliced(content);
+	let root = null;
+
+	if (text == null)
+		return null;
+
+	try {
+		root = json(text);
+	}
+	catch (e) {
+		try {
+			root = json(tidied(text));
+		}
+		catch (e) {
+			return null;
+		}
+	}
+
+	root = type(root) == 'object' ? root[CONFIGS[name].root] : null;
+
+	return type(root) == 'object' ? root : null;
+}
+
+// Settings that the check of the Kea binary accepts, also with "-T", and
+// that keep the daemon from serving. Measured with Kea 3.0.4.
+//
+// With the effect "no-start", the daemon exits when it starts:
+//
+// - "lease-path": a lease file whose directory is not LEASE_DIR. Kea
+//   compares the text before the last slash, so "/var/lib/kea//x" and a
+//   subdirectory are refused as well. A name without a slash is placed in
+//   LEASE_DIR. The name is not looked at when the leases are not written
+//   ("persist").
+// - "log-path": a log file whose directory is not LOG_DIR, by the same
+//   comparison. The entry also names its logger.
+//
+// With the effect "no-listen", the daemon may run without listening:
+//
+// - "socket-retries": interfaces to listen on, and no retries for opening
+//   the sockets. Kea opens its sockets once, when it starts. At boot it is
+//   started while an interface may not be ready, then opens nothing, and
+//   stays that way.
+// - "subnet-interface": a subnet bound to an interface (the "interface" of
+//   the subnet or of its shared network) that interfaces-config does not
+//   list. Kea takes it and answers nobody there. The entry names the
+//   interface.
+//
+// With the effect "no-pair", the servers of a high availability pair
+// cannot reach each other:
+//
+// - "ha-url-port": the URL of a peer without a port, or with port 0. The
+//   hook takes it; a server then listens on a port chosen at random and
+//   connects to port 0 of its partner. Both end up in the state
+//   partner-down, each serving as if alone. The entry names the peer.
+//
+// Only the DHCP daemons are affected: kea-dhcp-ddns and kea-ctrl-agent
+// refuse such a log file in their check and listen on no interface.
+//
+// Returns a list of { code, effect, value, ... }.
+function all_warnings(name, content, quick) {
+	let found = [];
+	let plain = CONFIGS[name]?.dhcp ? root_of(name, content) : null;
+	let root = plain ?? (CONFIGS[name]?.dhcp && !quick ? root_as_read(name, content ?? '') : null);
+
+	if (!root)
+		return found;
+
+	let database = root['lease-database'];
+
+	if (type(database) == 'object' && (database.type ?? 'memfile') == 'memfile' &&
+	    database.persist !== false && type(database.name) == 'string') {
+		let dir = directory(database.name);
+
+		if (dir != null && (dir != LEASE_DIR || substr(database.name, -1) == '/'))
+			push(found, {
+				code: 'lease-path',
+				effect: 'no-start',
+				value: database.name,
+				directory: LEASE_DIR
 			});
+	}
 
-		if (secrets > 0)
-			push(found, { start: token.start, end: token.end, text, held });
+	for (let item in logger_outputs(root)) {
+		let dir = log_kind(item.output) == 'file' ? directory(item.output) : null;
+
+		if (dir != null && dir != LOG_DIR)
+			push(found, {
+				code: 'log-path',
+				effect: 'no-start',
+				value: item.output,
+				logger: item.logger,
+				directory: LOG_DIR
+			});
+	}
+
+	// Of a text that only Kea can read no more is told than what keeps the daemon from
+	// starting.
+	if (!plain)
+		return found;
+
+	for (let peer in ha_peers(root)) {
+		let m = match_line(peer.url, /^[a-z]+:\/\/(\[[^\]]*\]|[^\/:]*)(:([0-9]*))?(\/.*)?$/);
+
+		if (m && !(+m[3] > 0))
+			push(found, { code: 'ha-url-port', effect: 'no-pair', value: peer.url, peer: peer.name });
+	}
+
+	let listen = root['interfaces-config'];
+
+	if (type(listen) == 'object' && type(listen.interfaces) == 'array' && length(listen.interfaces) &&
+	    !(+listen['service-sockets-max-retries'] > 0))
+		push(found, {
+			code: 'socket-retries',
+			effect: 'no-listen',
+			value: join(', ', map(listen.interfaces, entry => `${entry}`))
+		});
+
+	// A subnet bound to an interface that Kea does not listen on: Kea takes
+	// it, and nobody on that interface gets an answer. An entry of the list
+	// may be "device" or "device/address"; "*" is every interface.
+	let listed = map(type(listen?.interfaces) == 'array' ? listen.interfaces : [], entry => split(`${entry}`, '/')[0]);
+
+	if (!('*' in listed)) {
+		let bound = [];
+		let subnets_key = name == 'dhcp4' ? 'subnet4' : 'subnet6';
+
+		for (let subnet in (type(root[subnets_key]) == 'array' ? root[subnets_key] : []))
+			push(bound, [ subnet, null ]);
+
+		for (let network in (type(root['shared-networks']) == 'array' ? root['shared-networks'] : []))
+			for (let subnet in (type(network?.[subnets_key]) == 'array' ? network[subnets_key] : []))
+				push(bound, [ subnet, network ]);
+
+		for (let pair in bound) {
+			let device = pair[0]?.interface ?? pair[1]?.interface;
+
+			if (type(device) == 'string' && device != '' && !(device in listed))
+				push(found, { code: 'subnet-interface', effect: 'no-listen', value: `${pair[0]?.subnet ?? ''}`, interface: device });
+		}
 	}
 
 	return found;
 }
 
-// The text of a configuration file with the value of every secret member
-// replaced by MASK: { content, masked }, "masked" counting the values. The
-// text keeps its comments and layout; only string values are replaced,
-// also those of secret members written out in comments.
-export function mask_secrets(content) {
-	let text = `${content ?? ''}`;
+// So many of each effect are told: there may be one for each of thousands of subnets.
+const MAX_WARNINGS = 50;
+
+// The same, with { code: "more", effect, value } for how many of an effect are left out.
+// With "quick" a text that the JSON reader does not take has none: for one that Kea has
+// not checked, as it may be broken, and is asked for again and again.
+export function warnings(ctx, name, content, quick) {
+	let counts = {};
+	let found = filter(all_warnings(name, content, quick), warning =>
+		(counts[warning.effect] = (counts[warning.effect] ?? 0) + 1) <= MAX_WARNINGS);
+
+	for (let effect, count in counts)
+		if (count > MAX_WARNINGS)
+			push(found, { code: 'more', effect, value: count - MAX_WARNINGS });
+
+	return found;
+};
+
+// The values of the secret members of a text, as Kea's lexer reads it: { first, last },
+// their tokens in the list of joined(), and { start, end } in the text itself. When
+// all of one stands in an included file it is "elsewhere", and one that begins in one
+// text and ends in another is "torn".
+//
+// A comment may be between the name, its colon and the value, and the name may be
+// written with escapes. With the directive of a file that is not there next to them the
+// name may be another one in truth, so that counts as one. A list or an object counts as
+// a whole, and nothing in it is looked at again. null, true and false are none.
+function secret_values(content, list) {
+	let found = [];
+	let names = {};
+
+	for (let i = 0; i + 2 < length(list); i++) {
+		if (!list[i].string)
+			continue;
+
+		let next = i + 1;
+
+		while (list[next]?.file != null)
+			next++;
+
+		if (list[next]?.char != 58)
+			continue;
+
+		next++;
+
+		while (list[next]?.file != null)
+			next++;
+
+		if (ends(list[next]))
+			continue;
+
+		// A large file has ten thousands of names, and few different ones.
+		let literal = written(content, list[i]);
+
+		if (!(names[without_nul(literal)] ??= secret_member(decoded(literal))) && next == i + 2)
+			continue;
+
+		let last = next;
+		let depth = 0;
+
+		// Up to the end of the list or the object, or of the bare word
+		while (!list[next].string && last < length(list)) {
+			let char = list[last].char;
+
+			if (char in [ 91, 123 ])
+				depth++;
+			else if (char in [ 93, 125 ])
+				depth--;
+
+			if (depth < 0 || (!depth && char == 44)) {
+				last--;
+				break;
+			}
+
+			if ((!depth && char in [ 93, 125 ]) || last + 1 == length(list))
+				break;
+
+			last++;
+		}
+
+		if (last - next < 5 && join('', map(slice(list, next, last + 1), token => written(content, token))) in [ 'null', 'true', 'false' ])
+			continue;
+
+		let place = { first: next, last };
+		let of_file = filter([ list[next], list[last] ], token => token.text != null);
+
+		if (!length(of_file))
+			place = { ...place, start: list[next].start, end: list[last].end ?? list[last].start + 1 };
+		else if (length(filter(slice(list, next, last + 1), token => token.text == null)))
+			place.torn = true;
+		else
+			place.elsewhere = true;
+
+		push(found, place);
+		i = last;
+	}
+
+	return found;
+}
+
+// The strings of a text with a password in a URL, as { start, end, text, value, place }:
+// "value" is what Kea reads, and "place" where the password is in it. One of an
+// included file has the "text" of that. The name of a file to be included may be one as
+// well: that is a "directive". Kea knows no escapes there, but who reads it does.
+function secret_urls(content, tokens) {
+	let found = [];
+
+	for (let token in tokens) {
+		let name = token.file != null ? unescaped(token.file) : null;
+
+		if (name != null && url_password(name))
+			push(found, { start: token.start, end: token.end, text: token.text, value: name,
+				place: url_password(name), directive: true });
+
+		if (!token.string)
+			continue;
+
+		let literal = written(content, token);
+
+		if (index(literal, '@') < 0 && index(literal, '\\u') < 0)
+			continue;
+
+		let value = decoded(literal);
+		let place = url_password(value);
+
+		if (place)
+			push(found, { start: token.start, end: token.end, text: token.text, value, place });
+	}
+
+	return found;
+}
+
+// The first tokens of what a configuration has for the file of a TSIG key
+function secret_file_values(content, list) {
+	let found = [];
+
+	for (let i = 0; i + 2 < length(list); i++)
+		if (list[i].string && list[i + 1].char == 58 && decoded(written(content, list[i])) == 'secret-file')
+			push(found, list[i + 2]);
+
+	return found;
+}
+
+// The files that a configuration names for the key of a TSIG key
+function secret_files(content, list) {
+	return map(filter(secret_file_values(content, list), token => token.string), token => decoded(written(content, token)));
+}
+
+// The tokens that Kea reads, and the secret values among them. A large file that stands
+// where a secret does has to be looked at, whatever it says itself, and so has one with
+// a colon behind it.
+function with_secrets(content, tokens) {
+	let whole = {}, texts = {};
+
+	while (true) {
+		let list = joined(tokens, whole, texts);
+		let secrets = secret_values(content, list);
+		let more = secret_file_values(content, list);
+
+		for (let place in secrets)
+			push(more, ...slice(list, place.first, place.last + 1));
+
+		// One that ends with the name of a member
+		push(more, ...filter(list, (token, i) => token.outline != null && list[i + 1]?.char == 58 && !list[i + 1].outline));
+
+		more = filter(more, token => token.outline != null);
+
+		if (!length(more))
+			return { list, secrets, texts };
+
+		for (let token in more)
+			whole[token.outline] = true;
+	}
+}
+
+// A text and, when it tells of secrets, its tokens, those that Kea reads, the secret
+// values and URLs among them, and whether it is in order. "texts" has those of the files
+// it includes, by their paths, and "named" says that one of these is a URL with a password.
+// A large file takes a second or more.
+function taken_apart(text) {
+	let tells = tells_of_secrets(text);
+
+	if (tells === false)
+		return { text };
+
 	let tokens = jsonc.tokens(text);
-	let values = secret_values(text, tokens);
-	let places = secret_comments(text, tokens);
+	let own = read_tokens(text, tokens);
+	let found = with_secrets(text, own);
+	let list = found.list, secrets = found.secrets;
+	// The directive of a file that is there is not in what Kea reads, and Kea may name it.
+	let urls = [ ...secret_urls(text, filter(list, token => token.file == null || token.text != null)),
+		...secret_urls(text, filter(own, token => token.file != null)) ];
+	let named = length(filter(keys(found.texts), path => url_password(unescaped(path)))) > 0;
+	let ordered = in_order(text, list) && !length(filter(secrets, place => place.torn));
+
+	if (tells == null && ordered && !length(secrets) && !length(urls) && !named && !length(secret_files(text, list))) {
+		let comments = map(filter(tokens, token => token.comment), token => unescaped(written(text, token)));
+
+		if (!length(filter(comments, may_have_url)))
+			return { text, texts: found.texts };
+	}
+
+	return { text, texts: found.texts, tokens, list, secrets, urls, named, ordered };
+}
+
+// The text of a configuration file as a user may see it who must not know its
+// secrets: { content, masked, withheld }. "masked" counts what was replaced.
+//
+// The value of every secret member is replaced by MASK. A comment may hold
+// anything, such as the password of before, and no rule tells which word of it
+// that is: when a file has a secret, HIDDEN stands for every comment in it, one
+// for one, so that each line keeps its number. When such a text is not in order,
+// nobody can tell where its values are, and none of it is returned ("withheld").
+// Only who may change the file can put it right, and gets to see it.
+//
+// "apart" is what taken_apart() gave for the text, if that was asked before.
+export function mask_secrets(content, apart) {
+	let text = `${content ?? ''}`;
+
+	apart ??= taken_apart(text);
+
+	if (!apart.tokens)
+		return { content: text, masked: 0, withheld: false };
+
+	if (!apart.ordered)
+		return { content: '', masked: 0, withheld: true };
+
+	let tokens = apart.tokens;
+	// The ends of the lines that go, so that each line keeps its number
+	let ends_of = piece => replace(without_nul(piece), /[^\n]+/g, '');
+	let places = map(filter(apart.secrets, place => place.start != null), place => ({ ...place,
+		text: '"' + MASK + '"' + ends_of(substr(text, place.start, place.end - place.start)) }));
+	let whole = {};
+
+	for (let place in places)
+		whole[place.start] = true;
+
+	// Of a secret that is a URL nothing stays.
+	for (let url in apart.urls)
+		if (url.text == null && !whole[url.start]) {
+			let told = with_mask(url.value, url.place);
+
+			push(places, { ...url, text: url.directive ? '<?include "' + told + '"?>' +
+				ends_of(substr(text, url.start, url.end - url.start)) : sprintf('%J', told) });
+		}
+
+	for (let token in tokens) {
+		if (!token.comment)
+			continue;
+
+		let comment = substr(text, token.start, token.end - token.start);
+
+		if (substr(comment, 0, 2) == '/*')
+			push(places, { ...token, text: '/* ' + HIDDEN + ' ' + ends_of(comment) + '*/' });
+		else
+			push(places, { ...token, text: (substr(comment, 0, 1) == '#' ? '# ' : '// ') + HIDDEN });
+	}
+
 	let out = [];
 	let at = 0;
-
-	for (let token in values)
-		push(places, { start: token.start, end: token.end, text: '"' + MASK + '"' });
+	let masked = 0;
 
 	for (let place in sort(places, (a, b) => a.start - b.start)) {
+		// In a list or an object that went as a whole
+		if (place.start < at)
+			continue;
+
+		if (substr(text, place.start, place.end - place.start) != place.text)
+			masked++;
+
 		push(out, substr(text, at, place.start - at), place.text);
 		at = place.end;
 	}
 
 	push(out, substr(text, at));
 
-	let result = join('', out);
-	let urls = length(match(result, URL_PASSWORD) ?? []);
-	let bare = 0;
-
-	if (urls)
-		result = replace(result, URL_PASSWORD, '$1' + MASK + '@');
-
-	result = replace_loose(result, (all, value) => {
-		if (trim(unquoted(value)) == MASK)
-			return all;
-
-		bare++;
-
-		return match(value, /^".*"$/) ? '"' + MASK + '"' : MASK + (match(substr(value, -20), /[ \t]+$/)?.[0] ?? '');
-	});
-
-	return { content: result, masked: length(values) + urls + bare };
+	return { content: join('', out), masked, withheld: false };
 };
 
-// Whether a secret member of the text, also one written out in a comment,
-// has MASK as its value.
+// Whether a text is one that mask_secrets() made: a secret member or the
+// password of a URL is MASK, or a comment is HIDDEN and nothing else.
 function holds_mask(content) {
+	if (index(content, MASK) < 0 && index(content, HIDDEN) < 0)
+		return false;
+
 	let tokens = jsonc.tokens(content);
+	let list = joined(read_tokens(content, tokens), null, {});
 
-	for (let token in secret_values(content, tokens))
-		if (string_value(content, token) == MASK)
+	for (let place in secret_values(content, list))
+		if (list[place.first].string && place.start != null && decoded(written(content, list[place.first])) == MASK)
 			return true;
 
-	for (let comment in secret_comments(content, tokens))
-		if (comment.held)
+	for (let url in secret_urls(content, tokens))
+		if (substr(url.value, url.place.at, url.place.size) == MASK)
 			return true;
 
-	for (let found in (match(content, URL_PASSWORD) ?? []))
-		if (found[2] == MASK)
+	for (let token in tokens)
+		if (token.comment && match(one_line(written(content, token)), /^(#|\/\/|\/\*)[ \t]*\[hidden\][ \t\r]*(\*\/)?$/))
 			return true;
 
-	// In a comment this is no error of the syntax
-	let held = false;
-
-	replace_loose(content, (all, value) => {
-		held = held || trim(unquoted(value)) == MASK;
-
-		return all;
-	});
-
-	if (held || index(content, MASK) < 0)
-		return held;
-
-	// The name of a secret can be gone as well, but never the first one of the
-	// comments that belong together. Stars beside a slash are the frame of a comment.
-	let word = index(content, '\\u') < 0 ? SECRET_WORD : ESCAPED_WORD;
-
-	return length(filter(commented(content, filter(tokens, token => token.comment)), piece => {
-		let first = filter(places_of(piece.text, word), name => ord(piece.text, name.end) == 34)[0];
-
-		return first && match(substr(content, piece.start + first.end, length(piece.text) - first.end), /[^*\/]\*{8}([^*\/]|$)/);
-	})) > 0;
+	return false;
 }
 
-// The values of the secrets of a configuration text, as written between
-// their quotes and as Kea reads them. An error of Kea's lexer quotes a
-// string as it is written ("Bad escape in ..."), other messages as read.
-function secret_texts(content) {
+// What stands in quotes behind each name of a secret, in a text of which nobody can
+// tell more, and the first word of that: the quote at its end may be the one that is
+// missing.
+function guessed_secrets(content) {
 	let found = [];
 
-	for (let token in secret_values(content, jsonc.tokens(content))) {
-		push(found, substr(content, token.start + 1, max(0, token.end - token.start - 2)));
-		push(found, string_value(content, token));
-
-		// Without its closing quote it goes on into the next members.
-		push(found, match(substr(content, token.start + 1, 200), /^[^" \t\r\n,{}]*/)[0]);
-	}
-
-	// Whether a word can hardly be one of a language, or of what Kea says of itself
-	let made_up = word => match(word, /[0-9]|.[A-Z]/) && !match(word, /:\/\/|^[0-9.]{1,5}$/);
-
-	replace_loose(content, (all, value, remark) => {
-		// Kea does not quote what somebody noted.
-		if (remark === true)
-			return all;
-
-		let quoted = substr(value, 0, 1) == '"';
-
-		value = trim(unquoted(value));
-
-		if (!remark || made_up(value) || (quoted && length(value) > 2 && index(value, '://') < 0))
-			push(found, value);
-
-		// It may be more than the value, or begin before it: so each word of
-		// it, too. A short one may be any word of the text to hide it in.
-		let words = remark == null ? replace(value, /[ \t](\/\/|#).*$/, '') :
-			remark ? replace(value, /[A-Za-z]+:\/\/[^ \t"]*/g, ' ') : value;
-
-		words = filter(split(words, remark === false ? /[ \t",:={}\/]+/ : /[ \t",:={}]+/), word => word != '');
-
-		for (let i, word in words) {
-			let plain = match(word, /[A-Za-z0-9_.-]+/)?.[0];
-
-			if (plain != null && (!i || length(plain) > 3) && !secret_member(plain) &&
-			    (!remark || made_up(plain)) && !match(plain, /^(null|true|false|https?)$/))
-				push(found, word, plain);
-		}
-
-		return all;
-	});
-
-	for (let url in (match(content, URL_PASSWORD) ?? []))
-		push(found, url[2]);
+	for (let guess in (match(without_nul(content), /(password|secret)[^"'\n]*["'][ \t]*:[ \t]*("[^"\n]*|'[^'\n]*)/ig) ?? []))
+		push(found, substr(guess[2], 1), split(substr(guess[2], 1), ' ')[0]);
 
 	return found;
 }
 
-// A text from Kea, its check or its log, with every value of a secret of
-// the files Kea may read (those in the configuration directory that can be
-// included) replaced by MASK. What Kea quotes there, a user with read
-// access must not see either. "content" is a configuration the text is
-// about and that is in none of the files.
-export function mask_known(ctx, text, content) {
-	if (type(text) != 'string' || text == '')
-		return text;
+// What Kea may read from a string with its quotes: to Kea "\u0080" to "\u00ff" are one
+// byte each, and two to the JSON reader of ucode.
+function readings(literal) {
+	return uniq([ decoded(literal), decoded(replace(literal, /\\(\\|u00([89A-Fa-f][0-9A-Fa-f]))/g,
+		(all, what, code) => code ? chr(hex(code)) : all)) ]);
+}
 
-	text = replace(text, URL_PASSWORD, '$1' + MASK + '@');
+// The first word of a file as C++ reads it, of any length a key may have. A NUL byte is
+// a sign of it like others, with NUL in its place.
+function first_word(file) {
+	let text = fs.stat(file)?.type == 'file' ? fs.readfile(file, 65536) : null;
 
-	let secrets = secret_texts(content ?? '');
+	return match_start(ltrim(without_nul(text ?? ''), ' \t\r\n\v\f'), /^[^ \t\r\n\v\f]+/)?.[0] ?? '';
+}
+
+// A secret and what may be left of it in a line of the log: what is in front of a NUL
+// byte and in its first line, and the parts of it between these signs. Kea splits a key
+// at its colons, and takes a part of the password in a URL for a port.
+function in_parts(secret, sign) {
+	let start = trim(split(split(secret, '\0')[0], '\n')[0]);
+	let parts = sign ? split(start, sign, 8) : [];
+
+	return [ secret, start, ...parts, ...map(parts, (part, i) => join(sign, slice(parts, i))) ];
+}
+
+// The secrets of a text that are taken out of what Kea says, as written between their
+// quotes and as Kea reads them. "apart" is what taken_apart() gave.
+//
+// Those who get this may read the files as well. So it only has to keep a secret out of
+// a log that somebody passes on, and must not spoil the log: a secret of a few signs or
+// a short number may be in any line, and stays.
+function secret_texts(apart) {
+	let content = apart.text, list = apart.list;
+	let found = [];
+
+	for (let place in apart.secrets) {
+		let named = list[place.first - 2];
+		// The secret of a TSIG key
+		let sign = !named?.string || decoded(written(content, named)) == 'secret' ? ':' : null;
+
+		for (let i = place.first; i <= place.last; i++) {
+			let literal = list[i].string ? written(content, list[i]) : null;
+
+			// A name in an object is none.
+			if (literal != null && list[i + 1]?.char != 58)
+				push(found, substr(literal, 1, max(0, length(literal) - 2)), ...map(readings(literal), value => in_parts(value, sign)));
+		}
+
+		// A number, or a word in a text that is not in order
+		let bare = join('', map(slice(list, place.first, min(place.last + 1, place.first + 64)), token => written(content, token)));
+
+		if (match(bare, /^[^]["{}]+$/) && (length(bare) >= 8 || !match(bare, /^[0-9.eE+-]+$/)))
+			push(found, bare);
+	}
+
+	for (let url in apart.urls)
+		for (let value in (url.directive ? [ url.value ] : readings(written(content, url)))) {
+			let place = url_password(value);
+
+			if (place)
+				push(found, in_parts(substr(value, place.at, place.size), '/'));
+		}
+
+	// Kea quotes the first word of such a file when it is no key.
+	for (let file in secret_files(content, list))
+		for (let word in split(first_word(file), NUL))
+			push(found, in_parts(word, ':'));
+
+	if (!apart.ordered)
+		push(found, ...guessed_secrets(content));
+
+	let texts = [];
+
+	for (let secret in found)
+		push(texts, ...(type(secret) == 'array' ? secret : [ secret ]));
+
+	return filter(texts, secret => length(trim(secret)) >= 4 && !(secret in [ 'null', 'true', 'false' ]));
+}
+
+// The files Kea may read: those in the configuration directory that can be
+// included, as { PATH: TEXT }. One that is a link counts as well, since the texts
+// only serve to find what to mask.
+function known_files(ctx) {
+	let texts = {};
 
 	for (let entry in (fs.lsdir(ctx.conf_dir) ?? [])) {
 		let file = ctx.conf_dir + '/' + entry;
 
-		if (match(entry, /\.(json|conf)$/) && fs.lstat(file)?.type == 'file')
-			for (let secret in secret_texts(fs.readfile(file) ?? ''))
-				push(secrets, secret);
+		if (match_line(entry, /\.(json|conf)$/) && fs.stat(file)?.type == 'file')
+			texts[file] = fs.readfile(file) ?? '';
 	}
 
-	// The longest first, so that a secret that holds another one goes whole.
-	// What was replaced is not looked at again: a secret may be "*".
+	return texts;
+}
+
+// The secrets that Kea may quote of the files it reads, the longest first, so that one
+// that holds another one goes whole. "content" is a configuration that is in none of
+// the files.
+function known_secrets(ctx, content) {
+	let secrets = [];
+
+	for (let text in uniq([ content ?? '', ...values(known_files(ctx)) ])) {
+		let apart = taken_apart(text);
+
+		if (apart.tokens)
+			push(secrets, ...secret_texts(apart));
+	}
+
+	return sort(uniq(filter(secrets, secret => secret != MASK)), (a, b) => length(b) - length(a));
+}
+
+// A text from Kea with these secrets replaced by MASK. What was replaced is not
+// looked at again: a secret may be "*".
+function without_secrets(text, secrets) {
 	let parts = [ text ];
 
-	for (let secret in sort(uniq(filter(secrets, s => s != '' && s != MASK)), (a, b) => length(b) - length(a))) {
+	for (let secret in secrets) {
 		let next = [];
 
 		for (let part in parts) {
@@ -1501,8 +1459,92 @@ export function mask_known(ctx, text, content) {
 		parts = next;
 	}
 
-	return join('', map(parts, part => part ?? MASK));
+	return join(' ', split(mask_urls(join('', map(parts, part => part ?? MASK))), NUL));
+}
+
+// A text from Kea, its check or its log, for a user who may change the files: with the
+// secrets of the files Kea may read replaced by MASK. "content" is a configuration the
+// text is about and that is in none of the files. See secret_texts() for what stays.
+// A list of lines gives a list of as many.
+export function mask_known(ctx, text, content) {
+	if (type(text) == 'array')
+		return length(text) ? split(without_secrets(join('\n', text),
+			filter(known_secrets(ctx, content), secret => index(secret, '\n') < 0)), '\n') : [];
+
+	return type(text) == 'string' && text != '' ? without_secrets(text, known_secrets(ctx, content)) : text;
 };
+
+// The text of a file, or null for what is none
+function text_of(path) {
+	return is_file(path) ? fs.readfile(path) : null;
+}
+
+// The first place in one of these files that Kea names in a message: { at, path, place },
+// "at" being where it stands. It may name another one behind it, as that of an entry of before.
+function place_of(text, files) {
+	let found = null;
+
+	for (let path in uniq(files)) {
+		let at = 0;
+
+		for (let i, piece in split(text, path + ':')) {
+			let place = i ? match_start(substr(piece, 0, 64), /^([0-9]+[.:][0-9]+(-[0-9.]+)?)( \(near [0-9]+\))?[:)]/)?.[1] : null;
+
+			if (place && (!found || at < found.at))
+				found = { at, path, place };
+
+			at += length(piece) + length(path) + 1;
+		}
+	}
+
+	return found;
+}
+
+// What a user who may only read gets of a check of Kea. It quotes what it does not
+// take, as written, as read or in parts, and nobody can tell in which. So when the file
+// has a secret, or nobody can tell, only the place of the error is left. "content" is
+// the text that was checked, and "apart" what taken_apart() gave for it: before the
+// check when it includes other files.
+function told_to_reader(file, content, check, apart) {
+	let text = check.output;
+
+	if (check.own || type(text) != 'string' || text == '')
+		return text;
+
+	apart ??= taken_apart(content ?? '');
+
+	// Kea may have read another text than the one that was looked at.
+	let same = content != null && text_of(file) == content &&
+		!length(filter(keys(apart.texts ?? {}), path => text_of(path) != apart.texts[path]));
+
+	if (same && (!apart.tokens || (apart.ordered && !length(apart.secrets) && !length(apart.urls) && !apart.named &&
+	    !length(secret_files(content, apart.list)))))
+		return text;
+
+	if (check.valid)
+		return '';
+
+	// Of what it takes with a warning, such as one comma too many, Kea names the place as well.
+	let errors = filter(split(text, '\n'), line => !match(line, /^[0-9-]+ [0-9:.]+ +WARN /));
+	let found = place_of(join('\n', errors), [ file, ...keys(apart.texts ?? {}) ]);
+
+	if (!found)
+		return 'the file has an error ' + HIDDEN;
+
+	return `error ${found.path == file ? '' : 'in an included file '}at ${found.place} ${HIDDEN}`;
+}
+
+// The warnings() for a user who may only read: a path or an address may be a URL.
+function warnings_to_reader(found) {
+	return map(found, warning => {
+		let told = {};
+
+		for (let name, value in warning)
+			told[name] = for_reader(value);
+
+		return told;
+	});
+}
 
 // ---- checking and reading the files -----------------------------------------
 
@@ -1514,18 +1556,19 @@ export function validate_all(ctx) {
 		let bin = binary(ctx, name);
 		let installed = !!fs.access(bin, 'x');
 		let exists = is_file(file);
-		let check = (installed && exists) ?
-			validate_file(ctx, name, file) :
-			{ valid: false, output: 'binary or config file is missing' };
+		let content = installed && exists ? fs.readfile(file) : null;
+		// Of a file alone it can be asked later, and only when Kea says something.
+		let apart = index(content ?? '', '<?') >= 0 ? taken_apart(content) : null;
+		let check = installed && exists ? validate_file(ctx, name, file) : null;
 
-		// A method for readers: what Kea quotes from the files is masked.
+		// A method for readers
 		result[name] = {
 			config: file,
 			installed,
 			exists,
-			valid: check.valid,
-			output: mask_known(ctx, check.output),
-			warnings: check.valid ? warnings(ctx, name, fs.readfile(file)) : []
+			valid: check?.valid ?? false,
+			output: check ? told_to_reader(file, content, check, apart) : 'binary or config file is missing',
+			warnings: check?.valid ? warnings_to_reader(warnings(ctx, name, content)) : []
 		};
 	}
 
@@ -1547,14 +1590,26 @@ export function list(ctx) {
 	});
 };
 
-export function read(ctx, name) {
+// The most of the texts of files that goes into an answer. ubus takes 1 MB, and what Kea
+// says of the file goes with it, see MAX_OUTPUT.
+export const MAX_SHOWN = 768 * 1024;
+const TOO_LARGE = 'the file is too large to be shown';
+
+// The reply of read(). For a user who may only read, "reader" says so: then it has
+// "check" and "apart" as well, the latter from before Kea looked at the file.
+function read_file(ctx, name, reader) {
 	if (!CONFIGS[name])
 		return { result: false, error: 'invalid config name' };
 
 	let file = path(ctx, name);
 
+	// The one refusal that a page may take for an empty configuration
 	if (!is_file(file))
-		return { result: false, error: 'config file does not exist', path: file };
+		return { result: false, error: 'config file does not exist', missing: true, path: file };
+
+	// rpcd ends when an answer is larger than ubus takes, and with it every session.
+	if (fs.stat(file).size > MAX_SHOWN)
+		return { result: false, error: TOO_LARGE, path: file };
 
 	// Taken before the text: at worst it is too old, and a save is refused
 	// that would have been good.
@@ -1564,9 +1619,9 @@ export function read(ctx, name) {
 	if (content == null || !base)
 		return { result: false, error: 'failed to read the config file', path: file };
 
+	let apart = reader ? taken_apart(content) : null;
 	let check = validate_file(ctx, name, file);
-
-	return {
+	let reply = {
 		result: true,
 		name,
 		path: file,
@@ -1576,26 +1631,44 @@ export function read(ctx, name) {
 		validation: check.output,
 		warnings: check.valid ? warnings(ctx, name, content) : []
 	};
+
+	return reader ? { ...reply, check, apart } : reply;
+}
+
+export function read(ctx, name) {
+	return read_file(ctx, name, false);
 };
 
 // What read() returns to a user who may read the Kea pages but not change
 // them: the same, with the secrets masked, also in the output of Kea's
 // check.
 export function read_masked(ctx, name) {
-	let reply = read(ctx, name);
+	let reply = read_file(ctx, name, true);
 
 	if (reply.result) {
-		let masked = mask_secrets(reply.content);
+		let masked = mask_secrets(reply.content, reply.apart);
+
+		// What stands for a short comment is longer than that.
+		if (length(masked.content) > MAX_SHOWN)
+			return { result: false, error: TOO_LARGE, path: reply.path };
+
+		reply.validation = told_to_reader(reply.path, reply.content, reply.check, reply.apart);
+		reply.warnings = warnings_to_reader(reply.warnings);
+		delete reply.check;
+		delete reply.apart;
 
 		reply.content = masked.content;
 		reply.masked = masked.masked;
+		reply.withheld = masked.withheld;
 		// A reader must not get a digest of the original secret values.
 		delete reply.revision;
-		reply.validation = mask_known(ctx, reply.validation);
 	}
 
 	return reply;
 };
+
+// For "own" of save(): the text is the one the other node of a pair has, or a backup.
+export const SHARED = 'shared';
 
 // Why a text must not be written, or null. Checked before Kea sees the
 // text, because Kea's own check runs as root and reports what it found:
@@ -1608,33 +1681,29 @@ export function read_masked(ctx, name) {
 // - The run_script hook looks at the file it is given before it checks the
 //   directory, so its error says whether a path exists. Only a script in
 //   ctx.scripts_dir is passed on.
+// - kea-dhcp-ddns quotes the first word of the "secret-file" of a key when that is no
+//   key. Only a file directly in the configuration directory may be named, and not the
+//   one with Kea's API password, or one that the file on the router names already. With "shared" the text is that of the other node
+//   of a pair, where this was looked at when it was saved, and any file may be named.
 // - A secret that a reader got masked must not be written back as MASK.
 //
 // Kea's lexer takes "<?" for the start of a directive and allows blanks and
 // line ends around "include" and the file name: "<? include \"x\" ?>". Every
 // "<?" of the text is checked as one, also within a string or a comment,
 // so that no way of writing a directive is missed.
-const DIRECTIVE = /^<\?[ \t\r\n]*include[ \t\r\n]*"([^"\n]*)"[ \t\r\n]*\?>/;
-
-// The text with every "\uXXXX" escape decoded, for a search in a text that
-// is not JSON, so that an escape cannot hide a name.
-function unescape(content) {
-	return replace(content, /\\u([0-9A-Fa-f]{4})/g, (all, code) => chr(hex(code)));
-}
-
-export function forbidden(ctx, name, content) {
+export function forbidden(ctx, name, content, shared) {
 	let at = 0;
 
 	for (let start = index(content, '<?'); start >= 0; start = index(substr(content, at), '<?')) {
 		start += at;
 
-		let directive = match(substr(content, start), DIRECTIVE);
+		let directive = match_start(substr(content, start), DIRECTIVE);
 		let file = directive?.[1];
 
 		if (!file)
 			return 'an include directive that the application cannot read';
 
-		let base = match(file, /^\/(.*)\/([A-Za-z0-9_][A-Za-z0-9._-]*\.(json|conf))$/);
+		let base = match_line(file, /^\/(.*)\/([A-Za-z0-9_][A-Za-z0-9._-]*\.(json|conf))$/);
 
 		let kind = fs.lstat(file)?.type;
 
@@ -1652,15 +1721,41 @@ export function forbidden(ctx, name, content) {
 
 	for (let hook in (type(root?.['hooks-libraries']) == 'array' ? root['hooks-libraries'] : [])) {
 		// Kea trims blanks, tabs and line ends off the path of a library
-		// (PathChecker::validatePath()), and so does this check.
-		if (type(hook) != 'object' || !match(trim(`${hook.library ?? ''}`, ' \t\r\n'), /(^|\/)libdhcp_run_script\.so$/))
+		// (PathChecker::validatePath()), and so does this check. The path ends at a
+		// NUL byte when the library is opened.
+		let library = one_line(trim(split(`${hook?.library ?? ''}`, '\0')[0], ' \t\r\n'));
+
+		if (type(hook) != 'object' || !match(library, /(^|\/)libdhcp_run_script\.so$/))
 			continue;
 
 		let script = hook.parameters?.name;
 
 		if (type(script) != 'string' || index(script, ctx.scripts_dir + '/') != 0 ||
-		    match(script, /(^|\/)\.\.?(\/|$)/) || index(substr(script, length(ctx.scripts_dir) + 1), '/') >= 0)
+		    match(one_line(script), /(^|\/)\.\.?(\/|$)/) || index(substr(script, length(ctx.scripts_dir) + 1), '/') >= 0)
 			return sprintf('the script of the run_script hook: Kea runs scripts from %s only', ctx.scripts_dir);
+	}
+
+	// What the file names already is no news to who writes it.
+	if (!shared && (index(unescape(content), 'secret-file') >= 0 || index(content, '<?') >= 0)) {
+		let known = null;
+
+		for (let key_file in secret_files(content, taken_apart(content).list ?? [])) {
+			// To Kea a name ends at a NUL byte. One with that, or a line end, is refused.
+			let base = match_line(key_file, /^\/(.*)\/([^\/]+)$/);
+			let kind = fs.lstat(key_file)?.type;
+
+			if (base && '/' + base[1] == ctx.conf_dir && base[2] != fs.basename(ctx.api_password) && (kind == null || kind == 'file'))
+				continue;
+
+			if (!known) {
+				let now = fs.readfile(path(ctx, name)) ?? '';
+
+				known = secret_files(now, taken_apart(now).list ?? []);
+			}
+
+			if (!(key_file in known))
+				return sprintf('the secret-file %s: only a file directly in %s can be named there, and not the one with the API password', key_file, ctx.conf_dir);
+		}
 	}
 
 	if (holds_mask(content))
@@ -1677,7 +1772,7 @@ export function forbidden(ctx, name, content) {
 const BACKUP_ID = /^([0-9]{8}T[0-9]{6}Z)(_([0-9]+))?$/;
 
 export function valid_backup_id(id) {
-	return type(id) == 'string' && match(id, BACKUP_ID) != null;
+	return type(id) == 'string' && match_line(id, BACKUP_ID) != null;
 };
 
 function backup_base(name) {
@@ -1696,8 +1791,8 @@ function timestamp(ctx) {
 
 // Newest first: by timestamp, then by the sequence number within a second.
 function newest_first(a, b) {
-	let ma = match(a, BACKUP_ID);
-	let mb = match(b, BACKUP_ID);
+	let ma = match_line(a, BACKUP_ID);
+	let mb = match_line(b, BACKUP_ID);
 
 	if (ma[1] != mb[1])
 		return ma[1] < mb[1] ? 1 : -1;
@@ -1783,7 +1878,7 @@ export function keep_text(ctx, name, content) {
 	let last = 0;
 
 	for (let existing in backup_ids(ctx, name)) {
-		let m = match(existing, BACKUP_ID);
+		let m = match_line(existing, BACKUP_ID);
 
 		if (m[1] == stamp)
 			last = max(last, +(m[3] ?? 1));
@@ -1944,14 +2039,14 @@ export function check(ctx, name, content) {
 	return done.valid == null ? { valid: false, output: done.error } : done;
 };
 
-function save_unlocked(ctx, name, content, base, prepare) {
+function save_unlocked(ctx, name, content, base, prepare, own) {
 	if (!CONFIGS[name])
 		return { result: false, error: 'invalid config name' };
 
 	if (type(content) != 'string')
 		return { result: false, error: 'invalid config content' };
 
-	let refused = forbidden(ctx, name, content);
+	let refused = own && own != SHARED ? null : forbidden(ctx, name, content, own == SHARED);
 
 	if (refused)
 		return { result: false, error: 'refused: ' + refused };
@@ -1994,10 +2089,16 @@ function save_unlocked(ctx, name, content, base, prepare) {
 		return { result: false, error: 'the file was changed meanwhile', changed: true };
 	}
 
+	let before = ctx.changed ? { text: fs.readfile(file), revision: revision(file), changed: fs.stat(file)?.ctime,
+		daemon: ctx.changing?.(name) } : null;
+
 	if (!fs.rename(tmp, file)) {
 		fs.unlink(tmp);
 		return { result: false, error: 'failed to replace config' };
 	}
+
+	if (ctx.changed)
+		ctx.changed(name, before);
 
 	return {
 		result: true,
@@ -2009,23 +2110,42 @@ function save_unlocked(ctx, name, content, base, prepare) {
 	};
 }
 
+// What a page has instead of the revision of a file that was not there
+const NO_FILE = 'none';
+
 // Validate new content, back up the current file and replace it. The file
 // is never replaced by content the Kea binary rejects.
 //
 // "base" is the revision of the file the content was made from, as read()
 // gave it. When the file is another one by now, nothing is saved: on a node
 // of a pair an edit of the partner may have come in while a page was open,
-// and the content would undo it. Without a base that is not looked at.
-export function save(ctx, name, content, base, prepare) {
+// and the content would undo it. NO_FILE says that there was no file. Without a
+// base that is not looked at.
+//
+// "own" is for a text that was in this file before and goes back into it:
+// what forbidden() looks for came from here then, and is no way in. SHARED in its
+// place is for one of the other node of a pair, and for a backup a user puts back: only
+// its secret-file is let through.
+export function save(ctx, name, content, base, prepare, own) {
 	return locked(ctx, () => {
-		if (type(base) == 'string' && base != '' && CONFIGS[name] && revision(path(ctx, name)) != base)
-			return { result: false, error: 'the file was changed meanwhile', changed: true };
+		if (CONFIGS[name] && type(base) == 'string' && base != '') {
+			// '' without a file, and null for one that nobody could read just now
+			let now = revision(path(ctx, name));
 
-		return save_unlocked(ctx, name, content, base != '' || prepare ? base : null, prepare);
+			if ((now === '' ? NO_FILE : now) != base)
+				return { result: false, error: 'the file was changed meanwhile', changed: true };
+		}
+
+		if (base == NO_FILE)
+			base = '';
+		else if (base == '' && !prepare)
+			base = null;
+
+		return save_unlocked(ctx, name, content, base, prepare, own);
 	});
 };
 
-function restore_unlocked(ctx, name, id, base, prepare) {
+function restore_unlocked(ctx, name, id, base, prepare, own) {
 	if (!CONFIGS[name])
 		return { result: false, error: 'invalid config name' };
 
@@ -2044,7 +2164,7 @@ function restore_unlocked(ctx, name, id, base, prepare) {
 
 	// save() validates the content and backs up the current file first, so
 	// a restore can itself be undone.
-	let saved = save(ctx, name, content, base, prepare);
+	let saved = save(ctx, name, content, base, prepare, own);
 
 	if (!saved.result) {
 		if (saved.error == 'validation failed')
@@ -2062,6 +2182,6 @@ function restore_unlocked(ctx, name, id, base, prepare) {
 	};
 }
 
-export function restore(ctx, name, id, base, prepare) {
-	return locked(ctx, () => restore_unlocked(ctx, name, id, base, prepare));
+export function restore(ctx, name, id, base, prepare, own) {
+	return locked(ctx, () => restore_unlocked(ctx, name, id, base, prepare, own));
 };

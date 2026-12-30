@@ -231,12 +231,36 @@ main(async (page) => {
 		assert.deepEqual(said, [ false, false, true ]);
 		ok("where the partner cannot stand in the page asks, and does what the user says");
 
+		/* LuCI has one dialog: what it shows itself takes the place of the question. */
+		for (const instead of [ true, false ]) {
+			said.length = 0;
+			await applyAnyway(instead ? "607" : "608");
+			await alone.waitFor();
+			await page.evaluate((show) => document.defaultView.L.require("ui").then((ui) => show ? ui.showModal("Another dialog", []) : ui.hideModal()), instead);
+			await expectNotification(page, "configuration saved, not applied");
+			await page.waitForFunction(() => !document.getElementById("view").inert);
+			assert.deepEqual(said, [ false ]);
+			assert.equal(await page.locator(".modal", { hasText: "Another dialog" }).count(), instead ? 1 : 0);
+			await page.evaluate(() => document.defaultView.L.require("ui").then((ui) => ui.hideModal()));
+		}
+
+		ok("a question that another dialog replaces, or that is hidden, is a no, and the page takes input again");
+
 		/* A restart reaches every daemon, whether its file changed or not. */
 		await openPage(page, "services", "Kea Services");
 		said.length = 0;
 
 		const restart = page.locator("#view .cbi-section", { hasText: "Init Service" }).locator("button", { hasText: /^Restart$/ });
 
+		/* The file is still the one that Kea does not start with, and nobody was told of it here. */
+		await restart.click();
+		await page.locator(".modal", { hasText: "kea-dhcp4 is running, and it is expected to stop" }).waitFor();
+		await page.locator(".modal button", { hasText: /^Cancel$/ }).click();
+		await page.locator(".modal").waitFor({ state: "hidden" });
+		assert.deepEqual(said, []);
+
+		await writeRawConfig(page, "dhcp4", FIXTURE);
+		await openPage(page, "services", "Kea Services");
 		await restart.click();
 		await alone.waitFor();
 		await alone.locator("button", { hasText: /^Cancel$/ }).click();
@@ -351,6 +375,216 @@ main(async (page) => {
 		state.running = false;
 		state.replies = {};
 
+		/* ---- a file of which a user who may only read is shown nothing ---- */
+
+		state.replies = { getConfigRaw: {
+			result: true, name: "dhcp4", path: "/etc/kea/kea-dhcp4.conf", content: "", withheld: true, masked: true,
+			revision: "1", valid: false, validation: "error at 3.5-12 [hidden]", warnings: []
+		} };
+
+		await openPage(page, "configuration", "Kea Configuration");
+		await page.locator("#view .kea-withheld").waitFor();
+		assert.match(await page.locator("#view .kea-withheld").textContent(), /Only a user who may change the file gets to see it/);
+		assert.equal(await page.locator("#view textarea").inputValue(), "");
+		await openPage(page, "dhcp4", "Kea DHCPv4");
+		await page.locator("#view .alert-message", { hasText: "error at 3.5-12 [hidden]" }).first().waitFor();
+		assert.equal(await page.locator("#view .cbi-section input").count(), 0);
+		await screenshot(page, "warnings-withheld");
+		ok("a file with a secret and an error is told as such, and not as an empty one");
+		state.replies = {};
+
+		/* ---- a change that waits on top of one nobody knows of ---- */
+
+		const item = { name: "dhcp4", kind: "file" };
+
+		state.replies = {
+			getWaiting: { waiting: [ item ] },
+			getWaitingRaw: { waiting: [ { ...item, path: "/etc/kea/kea-dhcp4.conf", was: "{ }", now: "{ 1 }", revision: "1", warnings: [], unsure: true } ] }
+		};
+
+		await openPage(page, "services", "Kea Services");
+		await page.locator('#indicators [data-indicator="kea-changes"]').click();
+		await page.locator(".modal .kea-unsure").waitFor();
+		await waitForModal(page);
+		assert.deepEqual(await page.locator(".modal button").allInnerTexts(), [ "Close", "Save & Apply" ]);
+		await page.locator(".modal button", { hasText: /^Close$/ }).click();
+		ok("the dialog says when Kea runs with a still older file, and offers no way back to what it does not have");
+
+		/* A user who may only read: the call for the texts is refused. */
+		state.denied = [ "getWaitingRaw" ];
+		await page.locator('#indicators [data-indicator="kea-changes"]').click();
+		await page.locator(".modal .kea-waiting").waitFor();
+		await waitForModal(page);
+		assert.deepEqual(await page.locator(".modal button").allInnerTexts(), [ "Close" ]);
+		await page.locator(".modal button", { hasText: /^Close$/ }).click();
+		state.denied = [];
+		ok("a user who may only read gets no buttons there");
+
+		/* ---- the router is away for a moment ---- */
+
+		state.lost = [ "getWaiting", "getWaitingRaw" ];
+		await footerButton(page, "Save & Apply").click();
+		await expectNotification(page, "The router gave no answer in time");
+		await page.locator('#indicators [data-indicator="kea-changes"]').click();
+		await expectNotification(page, "The router gave no answer in time");
+		assert.equal(await page.locator('#indicators [data-indicator="kea-changes"]').count(), 1);
+		state.lost = [];
+		ok("without an answer nobody is told that nothing waits, and the note stays");
+
+		state.running = true;
+		state.blocked = [];
+		await openPage(page, "dhcp4", "Kea DHCPv4");
+		state.lost = [ "getServices" ];
+		await footerButton(page, "Save & Apply").click();
+		await expectNotification(page, "so nothing was applied");
+		assert.equal(await page.locator(".alert-message", { hasText: "not running" }).count(), 0);
+		assert.deepEqual(state.blocked, []);
+		await openPage(page, "services", "Kea Services");
+		await page.locator("#view .kea-unanswered").waitFor();
+
+		for (const [ route, heading, method, guess ] of [
+			[ "services", "Kea Services", "getStatus", /Missing|Unavailable/ ],
+			[ "configuration", "Kea Configuration", "getConfigList", /No Kea config files were found/ ],
+			[ "leases", "Kea Leases", "getLeases", /No lease file yet|No leases/ ],
+			[ "import-dnsmasq", "Import dnsmasq Static Leases", "importDnsmasqDryRun", /No static leases were found/ ],
+			[ "overview", "Kea DHCP", "getLeases", /Kea keeps no leases yet/ ]
+		]) {
+			state.lost = [ method ];
+			await openPage(page, route, heading);
+			await page.locator("#view .kea-unanswered").first().waitFor();
+			assert.doesNotMatch(await page.locator("#view").textContent(), guess);
+		}
+
+		state.lost = [];
+		await openPage(page, "services", "Kea Services");
+		assert.equal(await page.locator("#view .kea-unanswered").count(), 0);
+		state.running = false;
+		ok("nor that a service is stopped of which nobody knows");
+
+		/* ---- a daemon that was switched off on a node of a pair ---- */
+
+		const mine = { me: "0123456789abcdef", problems: [ { node: "0123456789abcdef", item: "services", code: "not-applied", level: "wait" } ] };
+
+		state.running = true;
+		state.blocked = [];
+		state.actions = { setInitAction: { result: true } };
+		state.replies = {
+			getWaiting: { waiting: [ { name: "dhcp6", kind: "off" } ] },
+			getWaitingRaw: { waiting: [ { name: "dhcp6", kind: "off" } ] },
+			getPair: mine,
+			getPairDetails: mine
+		};
+		await openPage(page, "services", "Kea Services");
+		await footerButton(page, "Save & Apply").click();
+		await expectNotification(page, "Kea: configuration saved and applied.");
+		assert.deepEqual(state.blocked, [ "setInitAction" ]);
+		assert.equal(await page.locator(".alert-message", { hasText: "services:" }).count(), 0);
+		ok("a daemon that was switched off on a node of a pair is applied, and no daemon is called services");
+
+		/* ---- a reload is for all daemons ---- */
+
+		const doomed = { name: "dhcp6", kind: "file", path: "/etc/kea/kea-dhcp6.conf", was: "{ }", now: "{ 1 }", revision: "1", unsure: false,
+			warnings: [ { code: "lease-path", effect: "no-start", detail: "/tmp/other.leases" } ] };
+
+		state.replies = { getWaiting: { waiting: [ item, doomed ] }, getWaitingRaw: { waiting: [ { ...doomed, name: "dhcp4", warnings: [] }, doomed ] } };
+
+		/* One that is switched off is to stop, and nobody is asked about it. */
+		state.on = [];
+		state.blocked = [];
+		await openPage(page, "dhcp4", "Kea DHCPv4");
+		await footerButton(page, "Save & Apply").click();
+		await page.waitForTimeout(2000);
+		assert.equal(await page.locator(".modal").isVisible(), false);
+		assert.deepEqual(state.blocked, [ "setInitAction" ]);
+		state.on = [ "dhcp6" ];
+
+		for (const press of [
+			async () => {
+				await openPage(page, "dhcp4", "Kea DHCPv4");
+				await footerButton(page, "Save & Apply").click();
+			},
+			async () => {
+				await openPage(page, "services", "Kea Services");
+				await page.locator("#view button", { hasText: /^Restart$/ }).first().click();
+			}
+		]) {
+			state.blocked = [];
+			await press();
+			await waitForModal(page);
+			assert.match(await page.locator(".modal").textContent(), /kea-dhcp6 is running, and it is expected to stop/);
+			assert.doesNotMatch(await page.locator(".modal").textContent(), /kea-dhcp4 is running/);
+			await page.locator(".modal button", { hasText: /^Cancel$/ }).click();
+			await page.locator(".modal").waitFor({ state: "hidden" });
+			assert.deepEqual(state.blocked, []);
+		}
+
+		state.on = [];
+		ok("before a reload or a restart stops another daemon the user is asked, too");
+
+		/* Somebody broke a file by hand, and no note tells of that one. */
+		state.replies = {
+			getWaiting: { waiting: [ { name: "dhcp_ddns", kind: "on" } ] }, getWaitingRaw: { waiting: [ { name: "dhcp_ddns", kind: "on" } ] },
+			getPairDetails: { problems: [] },
+			getConfigRaw: {
+				result: true, name: "dhcp4", path: "/etc/kea/kea-dhcp4.conf", content: "{ \"Dhcp4\": {", revision: "1",
+				valid: false, validation: "kea-dhcp4.conf:1.12: syntax error, unexpected end of file", warnings: []
+			}
+		};
+		state.blocked = [];
+		await openPage(page, "dhcp4", "Kea DHCPv4");
+		await page.locator("#view .alert-message", { hasText: "cannot be parsed" }).first().waitFor();
+		await footerButton(page, "Save & Apply").click();
+		await waitForModal(page);
+		assert.match(await page.locator(".modal").textContent(),
+			/kea-dhcp4 is running, and its configuration file does not pass the check of Kea.*unexpected end of file/s);
+		await screenshot(page, "warnings-refused");
+		await page.locator(".modal button", { hasText: /^Cancel$/ }).click();
+		await page.locator(".modal").waitFor({ state: "hidden" });
+		assert.deepEqual(state.blocked, []);
+		ok("and before it stops one whose file somebody broke by hand");
+		state.replies = {};
+		state.actions = {};
+		state.running = false;
+
+		/* ---- a router that takes longer than LuCI waits ---- */
+
+		state.lost = [ "saveConfig" ];
+		await openRawEditor(page, "dhcp4");
+		await page.locator("#view textarea").fill("{ \"Dhcp4\": { } }\n");
+		await footerButton(page, "Save").click();
+		await expectNotification(page, "The router gave no answer in time");
+		state.lost = [];
+		ok("a save that gets no answer is told, and not passed over");
+
+		/* The form of an empty file, saved, would replace the whole configuration. */
+		state.lost = [ "getConfigRaw" ];
+		await openPage(page, "dhcp4", "Kea DHCPv4");
+		await page.locator("#view .alert-message", { hasText: "so the file is not shown" }).waitFor();
+		assert.equal(await page.locator("#view .cbi-tabmenu li").count(), 0);
+		assert.equal(await page.locator("#view input[type=text]").count(), 0);
+		assert.doesNotMatch(await page.locator("#view").textContent(), /cannot be parsed/);
+		state.blocked = [];
+		await footerButton(page, "Save & Apply").click();
+		await page.waitForTimeout(1000);
+		assert.deepEqual(state.blocked, []);
+		state.lost = [];
+		await footerButton(page, "Reset").click();
+		await page.locator("#view .cbi-tabmenu li").first().waitFor();
+		assert.equal(await page.locator("#view .alert-message", { hasText: "so the file is not shown" }).count(), 0);
+		ok("a file that the router did not send is told, and there is no empty form to be saved");
+
+		await openRawEditor(page, "dhcp4");
+
+		const shown = await page.locator("#view textarea").inputValue();
+		const chosen = page.locator("#view select").first();
+
+		state.lost = [ "getConfigRaw" ];
+		await chosen.selectOption("dhcp6");
+		await expectNotification(page, "so the file is not shown");
+		assert.deepEqual([ await chosen.inputValue(), await page.locator("#view textarea").inputValue() ], [ "dhcp4", shown ]);
+		state.lost = [];
+		ok("and the text on the Configuration page is that of the file it names");
+
 		/* ---- the Services page ---- */
 
 		await openPage(page, "services", "Kea Services");
@@ -374,6 +608,8 @@ main(async (page) => {
 	finally {
 		state.running = false;
 		state.replies = {};
+		state.lost = [];
+		state.denied = [];
 
 		if (await readRawConfig(page, "dhcp4") !== original)
 			await writeRawConfig(page, "dhcp4", original);

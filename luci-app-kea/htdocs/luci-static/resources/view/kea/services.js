@@ -3,39 +3,45 @@
 "require view";
 "require ui";
 "require kea.backend as backend";
+"require kea.changes as changes";
 "require kea.pairbox as pairbox";
 
 var callStatus = rpc.declare({
 	object: "luci.kea",
 	method: "getStatus",
-	expect: { status: {} }
+	expect: { status: {} },
+	reject: true
 });
 
 var callServices = rpc.declare({
 	object: "luci.kea",
 	method: "getServices",
-	expect: { services: {} }
+	expect: { services: {} },
+	reject: true
 });
 
 var callSetService = rpc.declare({
 	object: "luci.kea",
 	method: "setService",
 	params: [ "name", "enabled" ],
-	expect: { result: false }
+	expect: { result: false },
+	reject: true
 });
 
 var callInitAction = rpc.declare({
 	object: "luci.kea",
 	method: "setInitAction",
 	params: [ "action" ],
-	expect: { "": {} }
+	expect: { "": {} },
+	reject: true
 });
 
 var callConflictAction = rpc.declare({
 	object: "luci.kea",
 	method: "setConflictAction",
 	params: [ "name", "action" ],
-	expect: { result: false }
+	expect: { result: false },
+	reject: true
 });
 
 var SERVICE_ORDER = [
@@ -91,6 +97,11 @@ function badge(active, text, mutedText) {
 	}, active ? text : mutedText);
 }
 
+/* The same for what the router told, and "unknown" for what it did not. */
+function knownBadge(known, active, text, mutedText) {
+	return known ? badge(active, text, mutedText) : neutralBadge(_("unknown"));
+}
+
 function neutralBadge(text) {
 	return E("span", {
 		"style": "display:inline-block; min-width:6.5em; text-align:center; padding:.15rem .45rem; border-radius:.35rem; color:#555; background:#eee; font-weight:600"
@@ -100,10 +111,9 @@ function neutralBadge(text) {
 function actionButton(title, action, buttonClass, handler) {
 	return E("button", {
 		"class": "btn cbi-button " + buttonClass,
-		"click": function(ev) {
-			ev.preventDefault();
+		"click": ui.createHandlerFn(null, function() {
 			return handler(action);
-		}
+		})
 	}, title);
 }
 
@@ -152,10 +162,11 @@ function hasAnyRunningService(services) {
 	return false;
 }
 
+/* "services" and "status" are null as long as the router did not tell them. */
 function serviceRow(serviceDef, services, status, self) {
-	var service = services[serviceDef.name] || {};
-	var binaries = status.binaries || {};
-	var configs = status.configs || {};
+	var service = (services || {})[serviceDef.name] || {};
+	var binaries = (status || {}).binaries || {};
+	var configs = (status || {}).configs || {};
 	var binary = binaries[serviceDef.binary] || {};
 	var config = configs[serviceDef.config] || {};
 	var configured = service.section ? true : false;
@@ -164,7 +175,7 @@ function serviceRow(serviceDef, services, status, self) {
 	var running = boolValue(service.running);
 	var state = running ? (self.daemons || {})[serviceDef.name] : null;
 	var described = state ? backend.describeDaemon(state) : null;
-	var runtime = [ running ? badge(true, _("Running"), _("Stopped")) : badge(false, _("Running"), _("Stopped")) ];
+	var runtime = [ knownBadge(services, running, _("Running"), _("Stopped")) ];
 	var checkbox;
 
 	/* "Running" is what procd knows. Whether its sockets are open, only the daemon knows. */
@@ -195,14 +206,14 @@ function serviceRow(serviceDef, services, status, self) {
 			E("br"),
 			E("small", {}, [ serviceDef.process ])
 		]),
-		E("td", { "class": "td left" }, binary.installed ? badge(true, _("Installed"), _("Missing")) : badge(false, _("Installed"), _("Missing"))),
-		E("td", { "class": "td left" }, config.exists ? badge(true, _("Present"), _("Missing")) : badge(false, _("Present"), _("Missing"))),
+		E("td", { "class": "td left" }, knownBadge(status, binary.installed, _("Installed"), _("Missing"))),
+		E("td", { "class": "td left" }, knownBadge(status, config.exists, _("Present"), _("Missing"))),
 		E("td", { "class": "td left" }, configured ? E("label", {}, [
 			checkbox,
 			" ",
 			enabled ? _("Enabled") : _("Disabled"),
 			changed ? E("em", { "style": "margin-left:.35rem" }, _("pending")) : ""
-		]) : neutralBadge(_("Not configured"))),
+		]) : neutralBadge(services ? _("Not configured") : _("unknown"))),
 		E("td", { "class": "td left" }, runtime),
 		E("td", { "class": "td left" }, [ service.section || "-" ])
 	]);
@@ -211,8 +222,8 @@ function serviceRow(serviceDef, services, status, self) {
 return view.extend({
 	load: function() {
 		return Promise.all([
-			L.resolveDefault(callStatus(), {}),
-			L.resolveDefault(callServices(), {}),
+			L.resolveDefault(callStatus(), null),
+			L.resolveDefault(callServices(), null),
 			backend.getDaemonState()
 		]);
 	},
@@ -221,13 +232,23 @@ return view.extend({
 		var self = this;
 
 		return Promise.all([
-			L.resolveDefault(callStatus(), {}),
-			L.resolveDefault(callServices(), {}),
+			L.resolveDefault(callStatus(), null),
+			L.resolveDefault(callServices(), null),
 			backend.getDaemonState()
 		]).then(function(data) {
-			self.status = data[0] || {};
-			self.services = data[1] || {};
-			self.daemons = data[2] || {};
+			/* Without an answer all stays as it was: "Stopped" or "Missing" would be a guess. */
+			self.answered = !!data[1];
+			self.unanswered = !data[0] || !data[1] || !data[2];
+			self.status = data[0] || self.status;
+			self.services = data[1] || self.services;
+			self.daemons = data[1] && data[2] || self.daemons;
+
+			/* What the router has by now is no change any more. */
+			Object.keys(data[1] ? self.pendingServices || {} : {}).forEach(function(name) {
+				if (boolValue(self.pendingServices[name]) === boolValue((self.services[name] || {}).enabled))
+					delete self.pendingServices[name];
+			});
+
 			self.renderContent();
 		});
 	},
@@ -262,7 +283,7 @@ return view.extend({
 
 	savePendingServices: function(silent) {
 		var self = this;
-		var pending = this.pendingServices || {};
+		var pending = Object.assign({}, this.pendingServices);
 		var names = Object.keys(pending);
 
 		if (!names.length) {
@@ -272,47 +293,120 @@ return view.extend({
 		}
 
 		return Promise.all(names.map(function(name) {
-			return L.resolveDefault(callSetService(name, boolValue(pending[name])), false);
+			return callSetService(name, boolValue(pending[name])).catch(backend.unanswered);
 		})).then(function(results) {
-			var i;
+			/* The daemons by what became of their switch: one may be refused, and another one saved without an answer. */
+			var failed = {};
 
-			for (i = 0; i < results.length; i++) {
-				if (!results[i]) {
-					ui.addNotification(null, E("p", _("Failed to save one or more Kea service settings.")), "danger");
+			names.forEach(function(name, at) {
+				var result = results[at];
+				var says = result && result.unanswered ? result.error : _("Failed to save one or more Kea service settings.");
+
+				if (result !== true)
+					failed[says] = (failed[says] || []).concat(backend.daemonName(name));
+			});
+
+			if (Object.keys(failed).length) {
+				ui.addNotification(null, Object.keys(failed).map(function(says) {
+					return E("p", {}, [ failed[says].join(", ") + ": " + says ]);
+				}), "danger");
+
+				/* The others are saved, and one without an answer may be. */
+				return Promise.all([ changes.refresh(), self.refresh() ]).then(function() {
 					return false;
-				}
+				});
 			}
 
-			self.pendingServices = {};
-			if (!silent)
-				ui.addNotification(null, E("p", _("Kea service settings saved. Restart Kea to apply changed components.")), "info");
+			/* Not one that was set again since. */
+			names.forEach(function(name) {
+				if (self.pendingServices[name] === pending[name])
+					delete self.pendingServices[name];
+			});
 
-			return self.refresh().then(function() {
+			return Promise.all([ changes.refresh(), self.refresh() ]).then(function(data) {
+				self.waiting = data[0];
+
+				if (!silent)
+					ui.addNotification(null, E("p", {}, [ self.toldOfSwitches(data[0]) ]), "info");
+
 				return true;
 			});
 		});
 	},
 
+	/*
+	 * What the switches that were saved need to come into force. "waiting" is what
+	 * changes.refresh() gave: null without an answer.
+	 */
+	toldOfSwitches: function(waiting) {
+		if (!waiting || waiting.some(function(item) {
+			return item.kind !== "file";
+		}))
+			return _("Kea service settings saved, not applied yet. Apply them with Save & Apply, or with Unsaved Changes at the top of the page.");
+
+		/* Every switch is as it was when Kea was started, or Kea is stopped and its next start goes by them. */
+		if (!this.answered)
+			return _("Kea service settings saved.");
+
+		if (!hasAnyRunningService(this.services))
+			return _("Kea service settings saved. Start Kea manually when ready.");
+
+		/* One that ended by itself waits for nothing, and a reload does not start it. */
+		return backend.idleServices(this.services) ?
+			_("Kea service settings saved. %s is switched on and does not run: restart Kea to start it.").format(backend.idleServices(this.services)) :
+			_("Kea service settings saved. Kea runs with them already.");
+	},
+
 	handleSave: function() {
-		return this.savePendingServices(false);
+		return backend.saveOnce(this, false, this.savePendingServices.bind(this, false));
 	},
 
 	handleSaveApply: function() {
+		return backend.saveOnce(this, true, this.saveAndApply.bind(this));
+	},
+
+	saveAndApply: function() {
 		var self = this;
-		var wasRunning = hasAnyRunningService(this.services || {});
+
+		/* What was saved before may still wait to be applied. */
+		if (!Object.keys(this.pendingServices || {}).length)
+			return backend.applyWaiting().then(function() {
+				return self.refresh();
+			});
 
 		return this.savePendingServices(true).then(function(saved) {
-			if (!saved) {
-				ui.addNotification(null, E("p", _("No Kea service setting changes to apply.")), "info");
+			/* The reason was told. */
+			if (!saved)
+				return;
+
+			/* As it is now: a restart would start a Kea that was stopped meanwhile. */
+			if (!self.answered || !hasAnyRunningService(self.services)) {
+				ui.addNotification(null, E("p", {}, [ self.toldOfSwitches(self.answered ? [] : null) ]), "info");
 				return;
 			}
 
-			if (!wasRunning) {
-				ui.addNotification(null, E("p", _("Kea service settings saved. Start Kea manually when ready.")), "info");
-				return self.refresh();
-			}
+			return self.nothingWaits().then(function(nothing) {
+				if (!nothing)
+					return self.handleInitAction("restart", true);
 
-			return self.handleInitAction("restart", _("Kea service settings saved. Restart Kea to apply changed components."));
+				ui.addNotification(null, E("p", {}, [ self.toldOfSwitches([]) ]), "info");
+			});
+		});
+	},
+
+	/*
+	 * Whether the switches were set back to what Kea runs with, and nothing else
+	 * waits: a restart would be for nothing. Without an answer nobody knows.
+	 */
+	nothingWaits: function() {
+		if (!this.waiting || this.waiting.length || backend.idleServices(this.services))
+			return Promise.resolve(false);
+
+		/* On a node of a pair the service may know of a change nobody made on a page. */
+		return backend.askPair().then(function(state) {
+			return !backend.notApplied(state).length;
+		}, function() {
+			return false;
 		});
 	},
 
@@ -321,36 +415,71 @@ return view.extend({
 		return this.refresh();
 	},
 
-	/* "later" is what to say when the user does not want it done now. */
-	handleInitAction: function(action, later) {
+	/* "switches" says that this is to apply the switches that were just saved. */
+	handleInitAction: function(action, switches) {
 		var self = this;
-		var asks = action === "reload" || action === "restart";
+		/* Only these have Kea read its files, and there is nothing to ask before the others. */
+		var reads = [ "start", "reload", "restart" ].indexOf(action) >= 0;
 
-		return (asks ? backend.reloadKea(action === "restart") : callInitAction(action)).then(function(result) {
+		return (reads ? backend.reloadKea(action, null, switches) :
+			callInitAction(action).catch(backend.unanswered)).then(function(result) {
+			var listed = changes.refresh();
+
+			/* The switches may be as Kea runs all the same, when it was to be started for something else. */
 			if (result && result.later) {
-				if (typeof later === "string")
-					ui.addNotification(null, E("p", later), "info");
+				return Promise.all([ listed, self.refresh() ]).then(function(data) {
+					if (switches)
+						backend.notify(self.toldOfSwitches(data[0]));
+				});
+			}
 
-				return self.refresh();
+			/* Somebody stopped Kea while the user was asked. */
+			if (result && result.stopped) {
+				return self.refresh().then(function() {
+					backend.notify(switches ? self.toldOfSwitches(self.answered ? [] : null) :
+						_("The service is not running; start it from the Services page."));
+				});
 			}
 
 			if (!result || !result.result) {
-				ui.addNotification(null, E("p", _("Kea init action failed.")), "danger");
-				return;
+				/* The switches were saved right before, and nobody has told that yet. */
+				ui.addNotification(null, E("p", [ result && result.unanswered ? (switches ? backend.onlySwitched(result) : result.error) :
+					switches ? _("Kea service settings saved, but the restart failed.") : _("Kea init action failed.") ]), "danger");
+				return self.refresh();
 			}
 
-			ui.addNotification(null, E("p", [ _("Kea init action completed.") + backend.clusterNote(result) ]), "info");
-			return self.refresh();
+			return (reads ? backend.settled("Kea") : Promise.resolve({})).then(function(services) {
+				var left = (result.left || []).length > 0;
+				var idle = backend.idle(services);
+				var says = backend.clusterNote(result);
+
+				/* It is not completed for one that does not run, nor when nobody knows. */
+				if (idle.length)
+					backend.tellIdle(idle, action);
+
+				/* After a reload the user was told already which daemons go on as before. */
+				else if (services && (action !== "reload" || !left))
+					says = _("Kea init action completed.") + says;
+
+				if (says)
+					ui.addNotification(null, E("p", [ says.trim() ]), "info");
+
+				/* No restart follows a Start. */
+				if (action === "start" && left)
+					backend.tellLeft(result.left);
+
+				return self.refresh();
+			});
 		});
 	},
 
 	handleConflictAction: function(name, action) {
 		var self = this;
 
-		return callConflictAction(name, action).then(function(result) {
-			if (!result) {
-				ui.addNotification(null, E("p", _("Service action failed.")), "danger");
-				return;
+		return callConflictAction(name, action).catch(backend.unanswered).then(function(result) {
+			if (result !== true) {
+				ui.addNotification(null, E("p", {}, [ result && result.unanswered ? result.error : _("Service action failed.") ]), "danger");
+				return self.refresh();
 			}
 
 			ui.addNotification(null, E("p", _("Service action completed.")), "info");
@@ -359,11 +488,11 @@ return view.extend({
 	},
 
 	renderInitSection: function() {
-		var status = this.status || {};
-		var services = this.services || {};
+		var known = this.status;
+		var status = known || {};
 		var initInstalled = boolValue(status.init_installed);
 		var initEnabled = boolValue(status.init_enabled);
-		var anyRunning = hasAnyRunningService(services);
+		var anyRunning = hasAnyRunningService(this.services || {});
 		var actions;
 
 		actions = [
@@ -381,6 +510,8 @@ return view.extend({
 		];
 
 		return E("div", { "class": "cbi-section" }, [
+			!this.unanswered ? "" : E("p", { "class": "alert-message warning kea-unanswered" },
+				_("The router gave no answer in time. What is shown here of the services may not be so: load the page again in a moment.")),
 			E("h3", _("Init Service")),
 			E("table", { "class": "table" }, [
 				E("tr", { "class": "tr table-titles" }, [
@@ -396,10 +527,10 @@ return view.extend({
 						E("br"),
 						E("small", {}, "/etc/init.d/kea")
 					]),
-					E("td", { "class": "td left" }, initInstalled ? badge(true, _("Installed"), _("Missing")) : badge(false, _("Installed"), _("Missing"))),
-					E("td", { "class": "td left" }, initEnabled ? badge(true, _("Enabled"), _("Disabled")) : badge(false, _("Enabled"), _("Disabled"))),
-					E("td", { "class": "td left" }, anyRunning ? badge(true, _("Running"), _("Stopped")) : badge(false, _("Running"), _("Stopped"))),
-					E("td", { "class": "td left" }, initInstalled ? actions : neutralBadge(_("Unavailable")))
+					E("td", { "class": "td left" }, knownBadge(known, initInstalled, _("Installed"), _("Missing"))),
+					E("td", { "class": "td left" }, knownBadge(known, initEnabled, _("Enabled"), _("Disabled"))),
+					E("td", { "class": "td left" }, knownBadge(this.services, anyRunning, _("Running"), _("Stopped"))),
+					E("td", { "class": "td left" }, initInstalled ? actions : neutralBadge(known ? _("Unavailable") : _("unknown")))
 				])
 			])
 		]);
@@ -407,8 +538,8 @@ return view.extend({
 
 	renderConflictSection: function() {
 		var self = this;
-		var status = this.status || {};
-		var conflicts = status.conflicts || {};
+		var known = this.status;
+		var conflicts = (known || {}).conflicts || {};
 		var rows;
 
 		rows = CONFLICT_SERVICES.map(function(serviceDef) {
@@ -446,11 +577,11 @@ return view.extend({
 					E("br"),
 					E("small", {}, [ serviceDef.description ])
 				]),
-				E("td", { "class": "td left" }, installed ? badge(true, _("Installed"), _("Missing")) : badge(false, _("Installed"), _("Missing"))),
-				E("td", { "class": "td left" }, enabled ? badge(true, _("Enabled"), _("Disabled")) : badge(false, _("Enabled"), _("Disabled"))),
-				E("td", { "class": "td left" }, running ? badge(true, _("Running"), _("Stopped")) : badge(false, _("Running"), _("Stopped"))),
+				E("td", { "class": "td left" }, knownBadge(known, installed, _("Installed"), _("Missing"))),
+				E("td", { "class": "td left" }, knownBadge(known, enabled, _("Enabled"), _("Disabled"))),
+				E("td", { "class": "td left" }, knownBadge(known, running, _("Running"), _("Stopped"))),
 				E("td", { "class": "td left kea-serves" }, installed ? servesLines(serviceDef.name, service.serves) : "-"),
-				E("td", { "class": "td left" }, installed ? actions : neutralBadge(_("Unavailable")))
+				E("td", { "class": "td left" }, installed ? actions : neutralBadge(known ? _("Unavailable") : _("unknown")))
 			]);
 		});
 
@@ -479,7 +610,7 @@ return view.extend({
 	renderServiceSection: function() {
 		var self = this;
 		var rows = SERVICE_ORDER.map(function(serviceDef) {
-			return serviceRow(serviceDef, self.services || {}, self.status || {}, self);
+			return serviceRow(serviceDef, self.services, self.status, self);
 		});
 
 		return E("div", { "class": "cbi-section" }, [
@@ -511,12 +642,16 @@ return view.extend({
 	},
 
 	render: function(data) {
-		this.status = data[0] || {};
-		this.services = data[1] || {};
+		this.status = data[0];
+		this.answered = !!data[1];
+		this.unanswered = !data[0] || !data[1] || !data[2];
+		this.services = data[1];
 		this.daemons = data[2] || {};
 		this.pendingServices = {};
 		this.pairNode = E("div", {});
 		pairbox.mount(this.pairNode);
+		/* The dialog at the top of the page may have started or stopped a daemon. */
+		document.addEventListener("kea-applied", this.refresh.bind(this));
 
 		return E("div", {}, [
 			E("h2", _("Kea Services")),

@@ -25,7 +25,7 @@ function input(extra) {
 			{ '.name': 'lan', proto: 'static', device: 'br-lan', ipaddr: '192.168.1.1', netmask: '255.255.255.0' },
 			{ '.name': 'guest', proto: 'static', device: 'br-guest', ipaddr: [ '192.168.50.1/24' ] },
 			{ '.name': 'wan', proto: 'dhcp', device: 'eth1' },
-			{ '.name': 'iot', proto: 'static', device: 'eth2.87', ipaddr: '10.0.87.1/24' }
+			{ '.name': 'iot', proto: 'static', device: 'eth2.7', ipaddr: '10.1.7.1/24' }
 		],
 		cluster: null,
 		hooks: HOOKS,
@@ -74,25 +74,25 @@ test('every pool dnsmasq serves becomes a subnet, with its pool, lease time and 
 test('a cluster names the interfaces, the address clients are sent to, and the pair', () => {
 	let cluster = {
 		dhcp_backend: 'kea',
-		node: { name: 'ha-10-0-87-2', address: '10.0.88.2', kea_role: 'primary' },
-		peers: [ { name: 'ha-10-0-87-3', address: '10.0.88.3', vrrp_only: false, kea_role: 'standby' },
-		         { name: 'witness', address: '10.0.88.9', vrrp_only: true } ],
-		dhcp_interfaces: [ { interface: 'iot', device: 'bond0.87', vip4: [ '10.0.87.5' ] } ]
+		node: { name: 'ha-10-1-7-2', address: '10.1.8.2', kea_role: 'primary' },
+		peers: [ { name: 'ha-10-1-7-3', address: '10.1.8.3', vrrp_only: false, kea_role: 'standby' },
+		         { name: 'witness', address: '10.1.8.9', vrrp_only: true } ],
+		dhcp_interfaces: [ { interface: 'iot', device: 'bond0.7', vip4: [ '10.1.7.5' ] } ]
 	};
 	let made = setup.plan(input({ cluster, hooks: { ...HOOKS, run_script: true, dns_hosts: true } }));
 	let root = made.config.Dhcp4;
 
-	equal(made.subnets, [ { subnet: '10.0.87.0/24', interface: 'iot', device: 'bond0.87', pool: '10.0.87.100 - 10.0.87.249' } ],
+	equal(made.subnets, [ { subnet: '10.1.7.0/24', interface: 'iot', device: 'bond0.7', pool: '10.1.7.100 - 10.1.7.249' } ],
 		'the interface ha-cluster names, also with dhcpv4 off, on the device it names');
-	equal(root.subnet4[0]['option-data'][0], { name: 'routers', data: '10.0.87.5' }, 'the virtual address');
-	equal(root['interfaces-config'].interfaces, [ 'bond0.87/10.0.87.1' ], 'the address of the node, not the virtual one');
-	equal(made.ha, { this: 'ha-10-0-87-2', peers: [ 'ha-10-0-87-2', 'ha-10-0-87-3' ] });
+	equal(root.subnet4[0]['option-data'][0], { name: 'routers', data: '10.1.7.5' }, 'the virtual address');
+	equal(root['interfaces-config'].interfaces, [ 'bond0.7/10.1.7.1' ], 'the address of the node, not the virtual one');
+	equal(made.ha, { this: 'ha-10-1-7-2', peers: [ 'ha-10-1-7-2', 'ha-10-1-7-3' ] });
 	equal(root['hooks-libraries'][1], { library: '/usr/lib/kea/hooks/libdhcp_ha.so', parameters: { 'high-availability': [ {
-		'this-server-name': 'ha-10-0-87-2', mode: 'hot-standby',
+		'this-server-name': 'ha-10-1-7-2', mode: 'hot-standby',
 		'heartbeat-delay': 3000, 'max-response-delay': 10000, 'max-ack-delay': 3000, 'max-unacked-clients': 0,
 		peers: [
-			{ name: 'ha-10-0-87-2', url: 'http://10.0.88.2:8001/', role: 'primary' },
-			{ name: 'ha-10-0-87-3', url: 'http://10.0.88.3:8001/', role: 'standby' }
+			{ name: 'ha-10-1-7-2', url: 'http://10.1.8.2:8001/', role: 'primary' },
+			{ name: 'ha-10-1-7-3', url: 'http://10.1.8.3:8001/', role: 'standby' }
 		] } ] } });
 	equal(root['hooks-libraries'][2], { library: '/usr/lib/kea/hooks/libdhcp_run_script.so',
 		parameters: { name: '/usr/share/kea/scripts/kea-dnsmasq-hosts', sync: false } });
@@ -102,14 +102,14 @@ test('a cluster names the interfaces, the address clients are sent to, and the p
 });
 
 test('an interface with several addresses of its own is served from the first, as dnsmasq does', () => {
-	// As on a router of the owner: lan with 10.0.77.1/24 and 10.0.90.1/24.
+	// As on a real router: lan with 10.1.0.1/24 and 10.1.1.1/24.
 	let made = setup.plan(input({
 		dhcp: [ { '.name': 'lan', interface: 'lan', start: '10', limit: '11' } ],
-		network: [ { '.name': 'lan', proto: 'static', device: 'br-lan', ipaddr: [ '10.0.77.1/24', '10.0.90.1/24' ] } ]
+		network: [ { '.name': 'lan', proto: 'static', device: 'br-lan', ipaddr: [ '10.1.0.1/24', '10.1.1.1/24' ] } ]
 	}));
 
-	equal(made.subnets, [ { subnet: '10.0.77.0/24', interface: 'lan', device: 'br-lan', pool: '10.0.77.10 - 10.0.77.20' } ]);
-	equal(made.config.Dhcp4['interfaces-config'].interfaces, [ 'br-lan/10.0.77.1' ]);
+	equal(made.subnets, [ { subnet: '10.1.0.0/24', interface: 'lan', device: 'br-lan', pool: '10.1.0.10 - 10.1.0.20' } ]);
+	equal(made.config.Dhcp4['interfaces-config'].interfaces, [ 'br-lan/10.1.0.1' ]);
 });
 
 test('what cannot be served is named with the reason, and nothing is made without a subnet', () => {
@@ -219,7 +219,7 @@ test('a server is not set up while its file is missing, the sample, or without i
 	equal(setup.unconfigured(ctx), [ 'sample' ]);
 	audit = 'U etc/kea/kea-dhcp4.conf\n';
 	equal(setup.unconfigured(ctx), [ 'no-interfaces', 'no-subnets' ]);
-	fs.writefile(file, '{ "Dhcp4": { "interfaces-config": { "interfaces": [ "bond0.87" ] }, "subnet4": [ { "id": 1, "subnet": "10.0.87.0/24" } ] } }');
+	fs.writefile(file, '{ "Dhcp4": { "interfaces-config": { "interfaces": [ "bond0.7" ] }, "subnet4": [ { "id": 1, "subnet": "10.1.7.0/24" } ] } }');
 	equal(setup.unconfigured(ctx), []);
 });
 

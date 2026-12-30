@@ -34,6 +34,7 @@
 // which states arrive or on how often, so the nodes end up with the same
 // state whichever file the transport takes for the newer one.
 
+import { match_line } from 'luci.kea.expr';
 import * as jsonc from 'luci.kea.jsonc';
 import * as net from 'luci.kea.net';
 import { CONFIGS, CONFIG_ORDER } from 'luci.kea.config';
@@ -80,7 +81,7 @@ function relations(root) {
 	let found = [];
 
 	for (let hook in list(root?.['hooks-libraries']))
-		if (type(hook) == 'object' && match(trim(text(hook.library), ' \t\r\n'), /(^|\/)libdhcp_ha\.so$/))
+		if (type(hook) == 'object' && match_line(trim(text(hook.library), ' \t\r\n'), /(^|\/)libdhcp_ha\.so$/))
 			for (let relation in list(hook.parameters?.['high-availability']))
 				if (type(relation) == 'object')
 					push(found, relation);
@@ -303,7 +304,7 @@ export function share(name, content, own) {
 // The host of a peer URL, without the brackets and the zone of an IPv6
 // address.
 function url_host(url) {
-	let m = match(text(url), /^[A-Za-z]+:\/\/(\[([^\]%]+)(%[^\]]*)?\]|([^:\/]+))/);
+	let m = match_line(text(url), /^[A-Za-z]+:\/\/(\[([^\]%]+)(%[^\]]*)?\]|([^:\/]+))/);
 
 	return m ? (m[2] || m[4]) : '';
 }
@@ -460,15 +461,20 @@ export function later(a, b) {
 	return sprintf('%J', sorted(a)) >= sprintf('%J', sorted(b)) ? a : b;
 };
 
-// The time in a version that is not later than the one it was made from by the
+// The times in a version that is not later than the one it was made from by the
 // clock: see successor().
-const TIME_OF_EDIT = /^[0-9]+-t([0-9a-f]{8})/;
+const TIMES_OF_EDIT = /^[0-9]+-((t[0-9a-f]{8})+)/;
+const TIMES_MAX = 8;
+
+function times_of_edit(version) {
+	let times = match_line(text(version), TIMES_OF_EDIT)?.[1];
+
+	return times ? map(slice(split(times, 't'), 1), time => hex(time)) : [];
+}
 
 // When an item was edited, as far as its version tells
 export function edited_at(item) {
-	let own = match(text(item.version), TIME_OF_EDIT)?.[1];
-
-	return own ? hex(own) : item.time;
+	return times_of_edit(item.version)[-1] ?? item.time;
 };
 
 // A new version of an item, made from "known" ({ version, time, history }
@@ -479,13 +485,27 @@ export function edited_at(item) {
 // is of the same time, and the time of the edit is in the version. later() goes
 // by the version as a text: "t" is behind all that "random" may begin with, and of
 // two edits made from "known" without knowledge of each other the later one counts.
+//
+// The time in "known" may be one to come as well, when a clock was ahead twice, by
+// less the second time. So the new one goes behind those in "known" that are not
+// earlier, and takes the place of the others: "1000-t0900...", "1000-t0900t0500...".
 export function successor(known, author, time, random, content) {
 	let version = `${time}-${random}`;
 
 	if (known && time <= known.time) {
-		let own = match(text(known.version), TIME_OF_EDIT)?.[1];
+		let times = times_of_edit(known.version);
+		let last = times[-1];
 
-		version = sprintf('%d-t%08x%s', known.time, max(time, own ? hex(own) + 1 : 0), random);
+		while (length(times) && times[-1] < time)
+			pop(times);
+
+		// Clocks do not go back that often. One that stands still may be the reason.
+		if (length(times) >= TIMES_MAX)
+			times = [ ...slice(times, 0, TIMES_MAX - 1), last + 1 ];
+		else
+			push(times, time);
+
+		version = sprintf('%d-%s%s', known.time, join('', map(times, at => sprintf('t%08x', at))), random);
 		time = known.time;
 	}
 
@@ -646,7 +666,7 @@ export function encode(state) {
 // Times and counters. A longer number is damage, and must not become a time
 // that no edit can ever be later than.
 function number(value) {
-	return match(text(value), /^[0-9]{1,11}$/) ? +value : 0;
+	return match_line(text(value), /^[0-9]{1,11}$/) ? +value : 0;
 }
 
 function object(value) {

@@ -10,7 +10,8 @@
 var callConfigList = rpc.declare({
 	object: "luci.kea",
 	method: "getConfigList",
-	expect: { configs: {} }
+	expect: { configs: {} },
+	reject: true
 });
 
 function configTitle(item) {
@@ -56,7 +57,7 @@ function renderValidation(config) {
 
 return view.extend({
 	load: function() {
-		return L.resolveDefault(callConfigList(), {});
+		return L.resolveDefault(callConfigList(), null);
 	},
 
 	loadConfig: function(name) {
@@ -74,11 +75,21 @@ return view.extend({
 				return;
 
 			if (!config || !config.result) {
+				/* There is no file of before to go on showing: the reason stands in its place. */
+				if (!self.currentName) {
+					self.editorNode.replaceChildren(E("div", { "class": "alert-message warning kea-not-shown" },
+						[ (config && config.error) || _("Failed to load Kea config.") ]));
+					return;
+				}
+
 				backend.notifyFailure(config, _("Failed to load Kea config."));
+				self.selector.value = self.currentName;
+
 				return;
 			}
 
 			self.currentName = name;
+			self.selector.value = name;
 			self.currentConfig = config;
 			self.backups = data[1];
 			self.renderEditor();
@@ -86,30 +97,47 @@ return view.extend({
 	},
 
 	save: function(apply) {
+		return backend.saveOnce(this, apply, this.saveNow.bind(this, apply));
+	},
+
+	saveNow: function(apply) {
 		var self = this;
 		var name = this.currentName;
+		var config = this.currentConfig;
+		var content = name && this.textarea.value;
 		var error;
 
-		if (!name || !this.textarea)
-			return Promise.resolve();
+		/*
+		 * Without a file in the editor there is none that was changed. What was undone in it
+		 * may be in the file, when the save of it got no answer.
+		 */
+		if (!name || (content === config.content && !backend.isUnsure(name, config.revision))) {
+			/* What was saved before may still wait to be applied. */
+			if (apply)
+				return backend.applyWaiting();
 
-		if (this.textarea.value === this.currentConfig.content) {
 			backend.notify(_("There are no changes to save."));
 			return Promise.resolve();
 		}
 
 		/* Catch a typo here, before the file goes to the router to be checked by Kea. */
-		error = syntaxError(this.textarea.value);
+		error = syntaxError(content);
 
 		if (error) {
 			ui.addNotification(null, E("p", {}, [ _("The text is not valid JSON, nothing was saved") + ": " + error ]), "danger");
 			return Promise.resolve();
 		}
 
-		return backend.write(name, this.textarea.value, apply, this.currentConfig.revision).then(function(saved) {
+		return backend.write(name, content, apply, config.revision).then(function(saved) {
 			/* Kea refused the text: it stays in the editor to be corrected. */
-			if (saved)
-				return self.loadConfig(name);
+			if (!saved)
+				return;
+
+			/* What the editor goes by when the file cannot be loaded again now. */
+			config.content = content;
+			config.revision = saved.revision;
+
+			return self.loadConfig(name);
 		});
 	},
 
@@ -123,8 +151,7 @@ return view.extend({
 			function() {
 				return backend.restoreBackup(name, id).then(function(restored) {
 					if (restored)
-						backend.notify(backend.daemonName(name) + ": " +
-							_("backup restored. Reload or restart Kea to apply it."));
+						backend.tellSaved(name, true);
 
 					return self.loadConfig(name);
 				});
@@ -133,8 +160,11 @@ return view.extend({
 
 	renderBackups: function() {
 		var self = this;
-		var backups = this.backups || [];
+		var backups = this.backups;
 		var select;
+
+		if (!backups)
+			return E("div", { "class": "cbi-section" }, [ E("h3", _("Backups")), backend.noAnswer() ]);
 
 		if (!backups.length)
 			return E("div", { "class": "cbi-section" }, [
@@ -198,6 +228,8 @@ return view.extend({
 		this.editorNode.replaceChildren(
 			E("div", { "class": "cbi-section" }, [
 				E("h3", [ config.path || this.currentName ]),
+				config.withheld ? E("div", { "class": "alert-message warning kea-withheld" },
+					_("There is a secret in this file, and nobody can tell where it begins and ends: the file has an error, or it includes a piece of another file. Only a user who may change the file gets to see it.")) : "",
 				this.textarea,
 				this.syntaxNode,
 				E("div", { "class": "right", "style": "margin-top: .5rem" }, E("button", {
@@ -227,8 +259,12 @@ return view.extend({
 
 	render: function(configs) {
 		var self = this;
-		var items = configs.items || [];
-		var selector = E("select", {
+		var items = (configs || {}).items || [];
+		/* Not every daemon needs to be installed. */
+		var first = items.filter(function(item) {
+			return item.exists;
+		})[0] || items[0];
+		var selector = this.selector = E("select", {
 			"class": "cbi-input-select",
 			"change": function(ev) {
 				return self.loadConfig(ev.target.value);
@@ -239,10 +275,12 @@ return view.extend({
 
 		this.editorNode = E("div", {}, items.length ?
 			E("div", { "class": "spinning" }, _("Loading...")) :
-			E("div", { "class": "cbi-section" }, _("No Kea config files were found.")));
+			configs ? E("div", { "class": "cbi-section" }, _("No Kea config files were found.")) : backend.noAnswer());
 
-		if (items.length)
-			this.loadConfig(items[0].name);
+		if (first) {
+			selector.value = first.name;
+			this.loadConfig(first.name);
+		}
 
 		this.pairNode = E("div", {});
 		pairbox.mount(this.pairNode);

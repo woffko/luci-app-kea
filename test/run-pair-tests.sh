@@ -92,12 +92,14 @@ cold_save() {
 }
 
 # As the button of the pages: they ask first when the partner cannot stand
-# in, and the user says yes.
+# in, and the user says yes. A daemon that the reload leaves alone is started
+# again.
 apply() {
-	reply="$(ubus call luci.kea setInitAction '{"action":"reload","anyway":true}')" || return 1
-	[ "$(echo "$reply" | jsonfilter -e '@.result')" = true ] && return 0
-	echo "Apply failed: $reply" >&2
-	return 1
+	for action in reload restart; do
+		reply="$(ubus call luci.kea setInitAction "{\"action\":\"$action\",\"anyway\":true}")" || return 1
+		[ "$(echo "$reply" | jsonfilter -e '@.result')" = true ] || { echo "Apply failed: $reply" >&2; return 1; }
+		[ -n "$(echo "$reply" | jsonfilter -e '@.left[0]' 2>/dev/null)" ] || return 0
+	done
 }
 
 # What a page is told before it applies anything: a reason to ask, or "". Then
@@ -138,11 +140,33 @@ write() {
 
 edit() { write "s/\"valid-lifetime\": *[0-9]*/\"valid-lifetime\": $1/"; }
 
+# The same on a page, with "Save" and nothing more
+page_save() {
+	ucode -e "
+		import { connect } from 'ubus'; import * as fs from 'fs';
+		let text = replace(fs.readfile('$CONF'), /\"valid-lifetime\": *[0-9]+/, '\"valid-lifetime\": $1');
+		exit(connect().call('luci.kea', 'saveConfig', { name: 'dhcp4', content: text, base: '' })?.result === true ? 0 : 1);"
+}
+
+# What the note at the top of the pages tells
+waits() { ubus call luci.kea getWaiting | jsonfilter -e '@.waiting[*].name' | tr '\n' ' '; }
+
+# "Revert" there
+take_back() {
+	ucode -e "
+		import { connect } from 'ubus';
+		let bus = connect();
+		let seen = map(bus.call('luci.kea', 'getWaitingRaw', {}).waiting, item => ({ name: item.name, kind: item.kind, revision: item.revision }));
+		exit(length(seen) && bus.call('luci.kea', 'revertWaiting', { seen })?.result === true ? 0 : 1);"
+}
+
 # Until a second has just begun
 new_second() { ucode -e 'while (clock()[1] > 50000000) sleep(5);'; }
 
 # set_clock SECONDS: by how much, back with a minus
 set_clock() { date -s "@$(($(date +%s) + $1))" >/dev/null; }
+
+terminated() { ubus call luci.kea getDaemonState | jsonfilter -e '@.daemons.dhcp4.ha[*].local.state' | grep -q terminated; }
 
 serves() { ubus call luci.kea getDaemonState | grep -q hot-standby && ubus call luci.kea getDaemonState | grep -q '"status": "ready"'; }
 
@@ -155,6 +179,21 @@ codes() {
 	paste_codes="$(status '@.problems[*].node')"
 	set -- $(status '@.problems[*].code')
 	for one_node in $paste_codes; do printf '%s:%s ' "$one_node" "$1"; shift; done
+}
+
+# Whether a session this node has begun with the other one waits at the pipe of
+# test_leave: what the partner sent, the list of its files, is not read.
+held() {
+	ucode -e '
+		import { readfile } from "fs";
+		let unread = () => match(readfile("/proc/net/tcp"), / 01004D0A:10E1 01 [0-9A-F]+:([0-9A-F]+) /)?.[1] ?? "00000000";
+		for (let i = 0; i < 300; i++) {
+			let seen = unread();
+			sleep(100);
+			if (seen != "00000000" && seen == unread())
+				exit(0);
+		}
+		exit(1);'
 }
 
 # until SECONDS COMMAND...: whether the command succeeded in time
@@ -294,7 +333,7 @@ fail() {
 
 	for node in one two; do
 		echo "    $node: lifetime $(on "$node" lifetime) level $(on "$node" 'status @.level') problems $(on "$node" codes)"
-		on "$node" 'logread | grep -E "kea-pair|owsync" | tail -n 6' | sed 's/^/      /'
+		on "$node" 'logread | grep -E "kea-pair|owsync" | tail -n 40' | sed 's/^/      /'
 	done
 }
 
@@ -373,6 +412,41 @@ test_unapplied() {
 	done
 }
 
+# The note at the top of the pages, and what its dialog does
+test_waiting() {
+	former="$(on one lifetime)"
+	processes="$(on one 'pidof kea-dhcp4') $(on two 'pidof kea-dhcp4')"
+	on one 'page_save 3691'
+	check "a change that is saved on a page waits there" on one '[ "$(waits)" = "dhcp4 " ]'
+	check "and the pair says so on both nodes" says two 'ha-10-77-0-1:not-applied'
+	on one take_back
+	check "taken back, it leaves the pair as it was" same "$former" 60
+	check "with nothing waiting" on one '[ -z "$(waits)" ]'
+	check "and no Kea started again" [ "$processes" = "$(on one 'pidof kea-dhcp4') $(on two 'pidof kea-dhcp4')" ]
+
+	on one 'page_save 3692; page_save 3693; apply'
+	check "one that is applied gets to the partner" same 3693 60
+	check "and waits on neither node" eval '[ -z "$(on one waits)" ] && [ -z "$(on two waits)" ]'
+
+	# Saved on one node and not applied, then changed and applied on the other: to
+	# take the first one back must not undo the second one.
+	on one 'page_save 3696'
+	check "a change that waits on one node is known to the other" says two 'ha-10-77-0-1:not-applied'
+	on two 'edit 3697; apply'
+	on one take_back || true
+	check "one that is taken back does not undo what the partner changed meanwhile" same 3697 90
+	check "and waits nowhere" eval '[ -z "$(on one waits)" ] && [ -z "$(on two waits)" ]'
+
+	# Kept back on one node, and replaced by a later one of the other
+	on two 'page_save 3694; sleep 4'
+	on one 'edit 3695; apply'
+	on two 'sleep 6; apply'
+	check "with a change on both nodes the pair settles" on two \
+		'until_true 90 "[ \"\$(status @.level)\" = ok ]" && [ -z "$(waits)" ]'
+	settled="$(on two lifetime)"
+	check "on one of them" same "$settled" 60
+}
+
 # A slow router: the next change is saved before Kea gets to read its file.
 test_slow() {
 	on one 'until_true 60 serves; mv /usr/sbin/kea-dhcp4 /usr/sbin/kea-dhcp4.real
@@ -434,10 +508,10 @@ test_clock() {
 test_refused() {
 	# A node that lacks something the configuration needs
 	on two 'mv /usr/lib/kea/hooks/libdhcp_lease_cmds.so /tmp/'
-	former="$(on two lifetime)"
+	former="$(on two lifetime)" process="$(on two 'pidof kea-dhcp4')"
 	on one 'edit 3620; apply'
 	check "a node that cannot take the configuration says so" says one 'ha-10-77-0-2:invalid'
-	check "and goes on with its own" on two "[ \"\$(lifetime)\" = $former ] && serves"
+	check "and goes on with its own" on two "[ \"\$(lifetime)\" = $former ] && [ \"\$(pidof kea-dhcp4)\" = \"$process\" ] && until_true 30 serves"
 	on two 'mv /tmp/libdhcp_lease_cmds.so /usr/lib/kea/hooks/; $PAIR retry'
 	check "it takes it when asked again" same 3620
 }
@@ -531,8 +605,15 @@ test_maintenance() {
 # The other router is off, perhaps for good: this one is still managed.
 test_away() {
 	on two '/etc/init.d/kea stop'
+	check "what a page asked for while Kea ran does not start it again" on two \
+		'until_true 20 "! pidof kea-dhcp4 >/dev/null"
+			for action in reload start restart; do
+				[ "$(ubus call luci.kea setInitAction "{\"action\":\"$action\",\"running\":true}" | jsonfilter -e @.stopped)" = true ] || exit 1
+			done; sleep 2; ! pidof kea-dhcp4'
 	check "a page asks before a reload that leaves the clients alone" on one \
 		'until_true 60 "ha_says partner-down"; edit 3648; [ "$(objection)" = partner-away ] && [ "$(live_lifetime)" != 3648 ]'
+	check "and before a start, which is the same for a Kea that runs" on one \
+		'[ "$(objection start)" = partner-away ] && sleep 3 && [ "$(live_lifetime)" != 3648 ]'
 	on one apply
 	check "and does it when the user wants it" on one 'until_true 30 "[ \"\$(live_lifetime)\" = 3648 ]"'
 	check "a reload that finds nothing new is not asked about, however often" on one \
@@ -579,6 +660,22 @@ test_given() {
 	check "which does not get to the partner either" on two '[ "$(lifetime)" = 3680 ] && ! grep -q cache-threshold "$CONF"'
 	on one 'write "s/\"cache-threshold\": 0.3, //"; edit 3680; apply'
 	check "and can be taken back" on one 'until_true 60 "[ \"\$(status @.level)\" = ok ]"'
+
+	# Nobody saw the clock that the file has its time from.
+	on one 'until_true 60 serves; sleep 15; set_clock -900; edit 3684; set_clock 900; sleep 4; give'
+	check "a change of a moment in which the clock was another one waits, too" on one \
+		'sleep 8; [ "$(live_lifetime)" != 3684 ] && [ "$(status @.level)" = wait ]'
+	check "and stays on this node" on two '[ "$(lifetime)" = 3680 ]'
+	on one 'edit 3680'
+	# A heartbeat in that moment has Kea end high availability on both nodes, as their
+	# clocks are too far apart, until both are started again.
+	if on one terminated || on two terminated; then
+		echo "# high availability has ended, and both are started again"
+		on one '/etc/init.d/kea restart'
+		on two '/etc/init.d/kea restart'
+	fi
+	on one 'apply'
+	check "until it is taken back" on one 'until_true 60 "[ \"\$(status @.level)\" = ok ]"'
 
 	for by in 86400 -86400; do
 		on one "until_true 60 serves; edit $((3681 + (by < 0))); touch -d @\$((\$(date +%s) + $by)) \$CONF; sleep 6"
@@ -760,11 +857,40 @@ test_return() {
 test_leave() {
 	check "nobody else can read the copies of what Kea runs with" on two \
 		'[ -s /var/run/luci-app-kea/running-dhcp4 ] && ! ls -l /var/run/luci-app-kea/running-* | grep -qv "^-rw-------"'
-	on two 'apk del luci-app-kea >/dev/null 2>&1'
+	# ha-cluster takes a moment to end the owsync that has the file in its list. Here it is
+	# four seconds, and the nodes hold a session meanwhile, as they do every 30 seconds.
+	on two 'cp -p /etc/init.d/ha-cluster /root/ha-cluster.init
+		cat > /tmp/late.awk <<"END"
+{ print }
+/^reload_service\(\)/ {
+	print "[ -n \"$LATE\" ] || { ( sleep 1"
+	print "owsync connect $(sed -n s/^peer=//p /var/run/ha-cluster/owsync.conf) -c /var/run/ha-cluster/owsync.conf"
+	print "sleep 3; LATE=1 /etc/init.d/ha-cluster reload ) </dev/null >/dev/null 2>&1 & return 0; }"
+}
+END
+		awk -f /tmp/late.awk /root/ha-cluster.init > /etc/init.d/ha-cluster; grep -q LATE=1 /etc/init.d/ha-cluster'
+	on two 'page_save 3680; [ -s /var/run/luci-app-kea/waiting/dhcp4.was ]'
+	# The partner changes the shared file in the middle of the session with the last word.
+	# It keeps its own then, and says so in its log only. A pipe in the list of files holds
+	# this session: owsync reads it like a file, when both have greeted each other, and
+	# waits until somebody writes. The service has ended, so this is the session of "leave".
+	on two '/etc/init.d/kea-pair stop; sleep 2
+		mkfifo /etc/config/gate && echo include=gate >> /var/run/ha-cluster/owsync.conf'
+	on one 'logger "the last word"'
+	on two 'apk del luci-app-kea >/dev/null 2>&1' &
+	removal=$!
+	on two held || true
+	on one 'touch -d "@$(($(date +%s) + 2))" /etc/config/kea-pair'
+	on two ': <> /etc/config/gate; rm -f /etc/config/gate'
+	wait "$removal"
+	check "the partner has kept its own file in the session with the last word" on one \
+		'logread | sed "1,/the last word/d" | grep -q "Not replacing .kea-pair."'
+	on two 'sleep 5; cp -p /root/ha-cluster.init /etc/init.d/ha-cluster'
 	check "the partner of a node without the application says so" says one 'ha-10-77-0-2:left'
 	check "Kea goes on there" on two 'pidof kea-dhcp4 >/dev/null'
 	check "and nothing of the pair is left there" on two \
 		'[ ! -e /etc/config/kea-pair ] && [ ! -e /etc/kea/pair ] && [ ! -e /var/run/luci-app-kea/kea-seen ] &&
+			[ ! -e /var/run/luci-app-kea/waiting ] &&
 			[ -z "$(ls /var/run/luci-app-kea/running-* 2>/dev/null)" ] && ! uci -q get ha-cluster.kea'
 }
 
@@ -779,7 +905,7 @@ run_tests() {
 }
 
 # "leave" is the last: it takes the application off one machine.
-TESTS="${PAIR_TESTS:-start edits pages unapplied slow clock given refused rollback apart port password maintenance away cold script dual cluster return leave}"
+TESTS="${PAIR_TESTS:-start edits pages unapplied waiting slow clock given refused rollback apart port password maintenance away cold script dual cluster return leave}"
 
 if [ "${1:-}" = "--running" ]; then
 	shift

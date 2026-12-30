@@ -2,6 +2,7 @@
 "require baseclass";
 "require poll";
 "require kea.backend as backend";
+"require kea.changes as changes";
 "require kea.dialogs as dialogs";
 "require kea.pair as pair";
 "require kea.widgets as widgets";
@@ -53,7 +54,9 @@ return baseclass.extend({
 			});
 		};
 		var refresh = function() {
-			return backend.getPair().then(function(state) {
+			changes.refresh();
+
+			return backend.askPair().then(function(state) {
 				var said = pair.describe(state);
 				var text = JSON.stringify(said);
 
@@ -70,7 +73,7 @@ return baseclass.extend({
 
 					return backend.setPair(action, state.lost).then(function(reply) {
 						if (!reply.result) {
-							backend.notify(pair.refusal(state, reply), "danger");
+							backend.notify(reply.unanswered ? reply.error : pair.refusal(state, reply), "danger");
 							shown = null;
 
 							return refresh();
@@ -85,6 +88,8 @@ return baseclass.extend({
 						return wait(SOON).then(refresh);
 					});
 				}));
+			}, function() {
+				/* Without an answer it stays as it was. */
 			});
 		};
 

@@ -198,7 +198,7 @@ test('of two versions made from one of a time to come, that of the later edit co
 		for (let time in [ 1002, 3 ]) {
 			let next = edited(third, 'one', time, '00000000');
 
-			equal([ pair.later(third, next), pair.edited_at(next) ], [ next, 1003 ]);
+			equal([ pair.later(third, next), pair.edited_at(next) ], [ next, time ]);
 		}
 
 		let same = edited(edited(null, 'one', 1000, 'ffffffff'), 'one', 1000, '00000000');
@@ -213,6 +213,43 @@ test('of two versions made from one of a time to come, that of the later edit co
 
 		// A partner of 0.17.3 makes one of the next second.
 		equal(pair.later(third, { ...third, version: '90001-00000000', time: 90001 }).time, 90001);
+	}
+});
+
+// A clock that was ahead by a day, then by an hour, and is right again
+test('of two later edits the later one counts also after a clock was ahead twice', () => {
+	let edited = (known, author, time, random) => pair.successor(known, author, time, random, body);
+
+	for (let random in [ 'ffffffff', '00000000' ]) {
+		let day = edited(null, 'one', 90000, 'ffffffff');
+		let hour = edited(day, 'one', 4600, 'ffffffff');
+		let left = edited(hour, 'one', 1000, 'ffffffff');
+		let right = edited(hour, 'two', 1001, random);
+
+		equal([ pair.edited_at(left), pair.edited_at(right) ], [ 1000, 1001 ]);
+		equal([ pair.later(left, right), pair.later(right, left), pair.later(hour, left) ], [ right, right, left ]);
+
+		// One node was still ahead: its edit is behind the other one by its clock.
+		let ahead = edited(hour, 'two', 4700, random);
+
+		equal([ pair.later(left, ahead), pair.edited_at(ahead) ], [ ahead, 4700 ]);
+		equal(pair.later(ahead, edited(ahead, 'one', 1002, random)).time, 90000);
+	}
+});
+
+test('every version is later than the one before, whatever the clocks do, and none grows without end', () => {
+	let item = null;
+	let at = 100000;
+
+	for (let i = 0; i < 400; i++) {
+		at = [ at, at - 1, at - 5000, at + 1, at + 700, 1000 - i, 50000 ][i * 7 % 11 % 7];
+
+		let next = pair.successor(item, 'one', max(at, 1), (i % 2) ? '00000000' : 'ffffffff', body);
+
+		equal(pair.later(item, next), next, next.version);
+		equal(pair.later(next, item), next, next.version);
+		ok(length(next.version) < 100, next.version);
+		item = next;
 	}
 });
 

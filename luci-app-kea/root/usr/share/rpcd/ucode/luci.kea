@@ -10,12 +10,16 @@ import * as runtime from 'luci.kea.runtime';
 import * as setup from 'luci.kea.setup';
 import * as node from 'luci.kea.node';
 import * as pairing from 'luci.kea.pairing';
+import * as changes from 'luci.kea.changes';
+import { limited } from 'luci.kea.answer';
 
 // rpcd plugin for luci-app-kea. The work is done by the luci.kea.* modules;
 // this file only maps ubus methods to them. Method names and reply shapes
 // are what the LuCI views expect and must stay stable.
 
 const ctx = config.context();
+
+changes.watch(ctx);
 
 function dhcp_hosts() {
 	let hosts = [];
@@ -92,7 +96,7 @@ const methods = {
 	},
 
 	// "base" is the "revision" that came with the file the content was made
-	// from; '' when there was none.
+	// from; 'none' when there was none. Without one that is not looked at.
 	saveConfig: {
 		args: { name: 'name', content: 'content', base: 'base' },
 		call: function(request) {
@@ -110,7 +114,8 @@ const methods = {
 	restoreBackup: {
 		args: { name: 'name', id: 'id' },
 		call: function(request) {
-			return config.restore(ctx, request.args.name, request.args.id);
+			// The secret-file in a backup was in this file, so nothing comes in by it.
+			return config.restore(ctx, request.args.name, request.args.id, null, null, config.SHARED);
 		}
 	},
 
@@ -146,7 +151,7 @@ const methods = {
 
 	importDnsmasqDryRun: {
 		call: function() {
-			return { import: importer.preview(ctx, dhcp_hosts(), service.network_interfaces(ctx)) };
+			return { import: importer.shortened(importer.preview(ctx, dhcp_hosts(), service.network_interfaces(ctx))) };
 		}
 	},
 
@@ -177,36 +182,58 @@ const methods = {
 			if (leases.error)
 				return { result: false, reason: leases.error, added: 0, skipped: [] };
 
-			return importer.move_leases(ctx, leases.content ?? '', time());
+			return importer.with_first_skipped(importer.move_leases(ctx, leases.content ?? '', time()));
 		}
 	},
 
 	importDnsmasqCommit: {
 		args: { entries: [] },
 		call: function(request) {
-			return importer.commit(ctx, dhcp_hosts(), service.network_interfaces(ctx),
-				request.args.entries);
+			return importer.with_first_skipped(importer.commit(ctx, dhcp_hosts(),
+				service.network_interfaces(ctx), request.args.entries));
 		}
 	},
 
 	setService: {
 		args: { name: 'name', enabled: true },
 		call: function(request) {
-			return service.set_service(ctx, request.args.name, request.args.enabled);
+			return changes.set_service(ctx, request.args.name, request.args.enabled);
 		}
 	},
 
 	setInitAction: {
-		args: { action: 'action', anyway: false },
+		args: { action: 'action', anyway: false, running: false },
 		call: function(request) {
-			if (request.args.action in [ 'reload', 'restart' ] && !request.args.anyway) {
+			// A start is a reload for the daemons that run.
+			if (request.args.action in [ 'start', 'reload', 'restart' ] && !request.args.anyway) {
 				let reason = pairing.apply_objection(node.env(ctx), request.args.action);
 
 				if (reason)
 					return { result: false, error: 'the partner cannot stand in', reason };
 			}
 
-			return service.init_action(ctx, request.args.action);
+			return changes.init_action(ctx, request.args.action, request.args.running);
+		}
+	},
+
+	// What was saved and is not in force yet. Every page of LuCI asks for it.
+	getWaiting: {
+		call: function() {
+			return { waiting: changes.waiting(ctx) };
+		}
+	},
+
+	// The same with the texts of the files, for a user who may change them.
+	getWaitingRaw: {
+		call: function() {
+			return { waiting: changes.waiting(ctx, true) };
+		}
+	},
+
+	revertWaiting: {
+		args: { seen: [] },
+		call: function(request) {
+			return changes.revert(ctx, request.args.seen);
 		}
 	},
 
@@ -218,4 +245,12 @@ const methods = {
 	}
 };
 
-return { 'luci.kea': methods };
+// Those a user may call who may only read: what comes from a file of Kea may be a URL with
+// a password, whatever it stands for there. getConfig and validate are not among them.
+// They have a text of more than one string, and mask it themselves.
+const FOR_READERS = [
+	'getStatus', 'getServices', 'getDaemonState', 'getNetworkInterfaces', 'getConfigList', 'listBackups',
+	'getLeases', 'getPair', 'getWaiting', 'importDnsmasqDryRun'
+];
+
+return { 'luci.kea': limited(methods, FOR_READERS, config.for_reader) };

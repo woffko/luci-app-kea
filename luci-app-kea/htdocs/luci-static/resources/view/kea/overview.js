@@ -22,13 +22,15 @@ var SEVERITY_STYLE = {
 var callStatus = rpc.declare({
 	object: "luci.kea",
 	method: "getStatus",
-	expect: { status: {} }
+	expect: { status: {} },
+	reject: true
 });
 
 var callValidate = rpc.declare({
 	object: "luci.kea",
 	method: "validate",
-	expect: { validation: {} }
+	expect: { validation: {} },
+	reject: true
 });
 
 /* How the state of a running daemon is set off, by its level. */
@@ -40,8 +42,9 @@ var DAEMON_STYLE = {
 /* The daemons in the order of the page, by their name in the backend. */
 var DAEMONS = [ "dhcp4", "dhcp6", "dhcp_ddns", "ctrl_agent" ];
 
-function boolLabel(value) {
-	return value ? _("Yes") : _("No");
+/* "status" is null when the router did not tell: that is no "No". */
+function boolLabel(status, value) {
+	return !status ? _("unknown") : value ? _("Yes") : _("No");
 }
 
 /*
@@ -100,7 +103,7 @@ return view.extend({
 	 */
 	load: function() {
 		return Promise.all([
-			L.resolveDefault(callStatus(), {}),
+			L.resolveDefault(callStatus(), null),
 			backend.getDaemonState(),
 			backend.getLeases(),
 			L.resolveDefault(network.getHostHints(), null)
@@ -109,9 +112,6 @@ return view.extend({
 
 	renderLeases: function(leases, hints) {
 		var self = this;
-		var count = function(family) {
-			return leasetable.activeLeases(leases, family).length;
-		};
 		var tables = leasetable.render(leases, hints, {
 			limit: LEASES_SHOWN,
 			refresh: function() {
@@ -119,14 +119,21 @@ return view.extend({
 					backend.getLeases(),
 					L.resolveDefault(network.getHostHints(), null)
 				]).then(function(data) {
-					self.renderLeases(data[0], data[1]);
+					/* Without an answer they stay as they were. */
+					if (data[0])
+						self.renderLeases(data[0], data[1]);
 				});
 			}
 		});
 
+		if (!leases) {
+			this.leaseNode.replaceChildren(backend.noAnswer());
+			return;
+		}
+
 		this.leaseNode.replaceChildren(
 			E("div", { "class": "cbi-section-descr" }, [
-				_("In use: %d DHCPv4 and %d DHCPv6 leases.").format(count("dhcp4"), count("dhcp6")),
+				_("In use: %d DHCPv4 and %d DHCPv6 leases.").format(leasetable.countActive(leases, "dhcp4"), leasetable.countActive(leases, "dhcp6")),
 				" ",
 				E("a", { "href": L.url("admin/services/kea/leases") }, _("All leases"))
 			]),
@@ -143,6 +150,11 @@ return view.extend({
 		if (log.unavailable) {
 			this.logNode.replaceChildren(E("p", {},
 				_("Log messages are unavailable. Reading the system log requires permission to view raw Kea configuration.")));
+			return;
+		}
+
+		if (log.unanswered) {
+			this.logNode.replaceChildren(backend.noAnswer());
 			return;
 		}
 
@@ -178,10 +190,11 @@ return view.extend({
 		this.logNode.replaceChildren.apply(this.logNode, nodes);
 	},
 
+	/* "validation" is null without an answer. */
 	renderValidation: function(validation) {
 		var rows = [];
 
-		Object.keys(validation).forEach(function(name) {
+		Object.keys(validation || {}).forEach(function(name) {
 			var item = validation[name] || {};
 			rows.push([
 				name,
@@ -198,20 +211,15 @@ return view.extend({
 		});
 
 		this.validationNode.replaceChildren(rows.length ? objectTable(rows) :
-			E("p", _("No validation results are available.")));
+			validation ? E("p", _("No validation results are available.")) : backend.noAnswer());
 	},
 
-	render: function(data) {
-		var self = this;
-		var status = data[0] || {};
-		var binaries = status.binaries || {};
-		var hooks = status.hooks || {};
-		var configs = status.configs || {};
-		var daemons = data[1] || {};
+	/* What the running DHCP daemons say about themselves. */
+	renderState: function(status, daemons) {
+		var told = status || {};
 		var daemonRows = [];
 		var deaf = [];
 
-		/* What the running DHCP daemons say about themselves. */
 		[ "dhcp4", "dhcp6" ].forEach(function(name) {
 			var described;
 
@@ -236,15 +244,48 @@ return view.extend({
 			]);
 		});
 
+		this.stateNode.replaceChildren(E("div", {}, [
+			deaf.length ? E("div", { "class": "alert-message danger kea-not-listening" }, [
+				E("p", {}, E("strong", {}, _("Kea is running, but does not serve everywhere it was told to. Clients on the interfaces named here get no answer."))),
+				E("div", {}, deaf.map(function(line) {
+					return E("p", { "style": "margin: .25rem 0 .25rem 1rem" }, [ line ]);
+				})),
+				E("p", {}, _("Restart Kea on the Services page to make it try again now; a reload does not. Where the reason is another DHCP server on the interface, switch off its DHCP there first: the Services page shows what dnsmasq and odhcpd serve. To make Kea wait for its interface at every boot, set Socket Retries on the Global settings tab of the DHCPv4 and DHCPv6 pages. An interface that has no address is reported like this as well, for example when Kea is told to listen on all interfaces; take it out of the list."))
+			]) : "",
+
+			renderObjectTable(_("Runtime"), [
+				[ _("Kea version"), told.version || _("unknown") ],
+				[ _("Init script installed"), boolLabel(status, told.init_installed) ],
+				[ _("Init autostart enabled"), boolLabel(status, told.init_enabled) ]
+			].concat(daemonRows))
+		]));
+	},
+
+	render: function(data) {
+		var self = this;
+		var status = data[0];
+		var binaries = (status || {}).binaries || {};
+		var hooks = (status || {}).hooks || {};
+		var configs = (status || {}).configs || {};
 		this.pairNode = E("div", { "class": "kea-overview-pair" });
 		pairbox.mount(this.pairNode, true);
+		this.stateNode = E("div", { "class": "kea-overview-state" });
+		this.renderState(status, data[1] || {});
+		/* The dialog at the top of the page may have started or stopped a daemon. */
+		document.addEventListener("kea-applied", function() {
+			backend.getDaemonState().then(function(daemons) {
+				/* Without an answer it stays as it was. */
+				if (daemons)
+					self.renderState(status, daemons);
+			});
+		});
 		this.logNode = E("div", {}, loading());
 		this.validationNode = E("div", {}, loading());
 		this.leaseNode = E("div", { "class": "kea-overview-leases" });
-		this.renderLeases(data[2] || {}, data[3]);
+		this.renderLeases(data[2], data[3]);
 
-		L.resolveDefault(callValidate(), {}).then(function(validation) {
-			self.renderValidation(validation || {});
+		L.resolveDefault(callValidate(), null).then(function(validation) {
+			self.renderValidation(validation);
 		});
 
 		backend.getLog(LOG_LINES).then(function(log) {
@@ -255,21 +296,10 @@ return view.extend({
 			E("h2", _("Kea DHCP")),
 			E("p", _("Manage ISC Kea DHCP services, configuration, reservations, and dnsmasq static lease imports.")),
 			this.pairNode,
+			status && data[1] ? "" : backend.noAnswer(),
 			backend.setupNote(status) || "",
 
-			deaf.length ? E("div", { "class": "alert-message danger kea-not-listening" }, [
-				E("p", {}, E("strong", {}, _("Kea is running, but does not serve everywhere it was told to. Clients on the interfaces named here get no answer."))),
-				E("div", {}, deaf.map(function(line) {
-					return E("p", { "style": "margin: .25rem 0 .25rem 1rem" }, [ line ]);
-				})),
-				E("p", {}, _("Restart Kea on the Services page to make it try again now; a reload does not. Where the reason is another DHCP server on the interface, switch off its DHCP there first: the Services page shows what dnsmasq and odhcpd serve. To make Kea wait for its interface at every boot, set Socket Retries on the Global settings tab of the DHCPv4 and DHCPv6 pages. An interface that has no address is reported like this as well, for example when Kea is told to listen on all interfaces; take it out of the list."))
-			]) : "",
-
-			renderObjectTable(_("Runtime"), [
-				[ _("Kea version"), status.version || _("unknown") ],
-				[ _("Init script installed"), boolLabel(status.init_installed) ],
-				[ _("Init autostart enabled"), boolLabel(status.init_enabled) ]
-			].concat(daemonRows)),
+			this.stateNode,
 
 			E("div", { "class": "cbi-section" }, [
 				E("h3", _("Leases")),
@@ -277,21 +307,21 @@ return view.extend({
 			]),
 
 			renderObjectTable(_("Installed Components"), [
-				[ "kea-dhcp4", boolLabel(binaries.dhcp4 && binaries.dhcp4.installed) ],
-				[ "kea-dhcp6", boolLabel(binaries.dhcp6 && binaries.dhcp6.installed) ],
-				[ "kea-dhcp-ddns", boolLabel(binaries.dhcp_ddns && binaries.dhcp_ddns.installed) ],
-				[ "kea-ctrl-agent", boolLabel(binaries.ctrl_agent && binaries.ctrl_agent.installed) ],
-				[ "kea-lfc", boolLabel(binaries.lfc && binaries.lfc.installed) ],
-				[ "kea-shell", boolLabel(binaries.shell && binaries.shell.installed) ],
-				[ "HA hook", boolLabel(hooks.ha) ],
-				[ "Lease commands hook", boolLabel(hooks.lease_cmds) ]
+				[ "kea-dhcp4", boolLabel(status, binaries.dhcp4 && binaries.dhcp4.installed) ],
+				[ "kea-dhcp6", boolLabel(status, binaries.dhcp6 && binaries.dhcp6.installed) ],
+				[ "kea-dhcp-ddns", boolLabel(status, binaries.dhcp_ddns && binaries.dhcp_ddns.installed) ],
+				[ "kea-ctrl-agent", boolLabel(status, binaries.ctrl_agent && binaries.ctrl_agent.installed) ],
+				[ "kea-lfc", boolLabel(status, binaries.lfc && binaries.lfc.installed) ],
+				[ "kea-shell", boolLabel(status, binaries.shell && binaries.shell.installed) ],
+				[ "HA hook", boolLabel(status, hooks.ha) ],
+				[ "Lease commands hook", boolLabel(status, hooks.lease_cmds) ]
 			]),
 
 			renderObjectTable(_("Configuration Files"), [
-				[ "kea-dhcp4.conf", boolLabel(configs.dhcp4 && configs.dhcp4.exists) ],
-				[ "kea-dhcp6.conf", boolLabel(configs.dhcp6 && configs.dhcp6.exists) ],
-				[ "kea-dhcp-ddns.conf", boolLabel(configs.dhcp_ddns && configs.dhcp_ddns.exists) ],
-				[ "kea-ctrl-agent.conf", boolLabel(configs.ctrl_agent && configs.ctrl_agent.exists) ]
+				[ "kea-dhcp4.conf", boolLabel(status, configs.dhcp4 && configs.dhcp4.exists) ],
+				[ "kea-dhcp6.conf", boolLabel(status, configs.dhcp6 && configs.dhcp6.exists) ],
+				[ "kea-dhcp-ddns.conf", boolLabel(status, configs.dhcp_ddns && configs.dhcp_ddns.exists) ],
+				[ "kea-ctrl-agent.conf", boolLabel(status, configs.ctrl_agent && configs.ctrl_agent.exists) ]
 			]),
 
 			E("div", { "class": "cbi-section" }, [

@@ -2,6 +2,8 @@
 
 'use strict';
 
+import { match_line } from 'luci.kea.expr';
+
 // IPv4 helpers shared by the import and the interface list.
 
 export function ipv4_to_int(addr) {
@@ -12,7 +14,7 @@ export function ipv4_to_int(addr) {
 		return null;
 
 	for (let part in parts) {
-		if (!match(part, /^[0-9]+$/) || +part > 255)
+		if (!match_line(part, /^[0-9]+$/) || +part > 255)
 			return null;
 
 		value = value * 256 + +part;
@@ -35,11 +37,11 @@ export function int_to_ipv4(value) {
 
 // "192.168.1.0/24" -> { first, last } as integers. A bare address is a /32.
 export function parse_cidr(value) {
-	let parts = split(value ?? '', '/');
+	let parts = split(type(value) == 'string' ? value : '', '/');
 	let ip = ipv4_to_int(parts[0]);
 	let prefix = length(parts) > 1 ? parts[1] : '32';
 
-	if (ip == null || length(parts) > 2 || !match(prefix, /^[0-9]+$/) || +prefix > 32)
+	if (ip == null || length(parts) > 2 || !match_line(prefix, /^[0-9]+$/) || +prefix > 32)
 		return null;
 
 	let size = 1;
@@ -69,7 +71,7 @@ export function netmask_to_prefix(mask) {
 		return null;
 
 	for (let part in parts) {
-		if (!match(part, /^[0-9]+$/) || +part > 255)
+		if (!match_line(part, /^[0-9]+$/) || +part > 255)
 			return null;
 
 		for (let bit = 128; bit >= 1; bit /= 2) {
@@ -117,10 +119,10 @@ export function ipv6_canonical(addr) {
 
 // "fd00:1::/64" -> { bytes, prefix }, or null.
 export function parse_cidr6(value) {
-	let parts = split(value ?? '', '/');
+	let parts = split(type(value) == 'string' ? value : '', '/');
 	let bytes = ipv6_bytes(parts[0]);
 
-	if (!bytes || length(parts) != 2 || !match(parts[1], /^[0-9]+$/) || +parts[1] > 128)
+	if (!bytes || length(parts) != 2 || !match_line(parts[1], /^[0-9]+$/) || +parts[1] > 128)
 		return null;
 
 	return { bytes, prefix: +parts[1] };
@@ -181,7 +183,7 @@ export function range_text(value) {
 export function token_address(subnet, token) {
 	let cidr = parse_cidr6(subnet);
 
-	if (!cidr || cidr.prefix > 64 || !match(token ?? '', /^[0-9a-fA-F]{1,16}$/))
+	if (!cidr || cidr.prefix > 64 || !match_line(token, /^[0-9a-fA-F]{1,16}$/))
 		return null;
 
 	let digits = lc(token);

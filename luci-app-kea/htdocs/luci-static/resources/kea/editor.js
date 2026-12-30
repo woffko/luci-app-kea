@@ -94,15 +94,22 @@ function createView(familyName) {
 		setConfig: function(response) {
 			var parsed = model.parseConfig(response.content || "{}");
 
+			/*
+			 * No answer came, or the router does not send the file, such as one that is
+			 * too large. The form of an empty file is for one that does not exist.
+			 */
+			this.notSent = response.result === false && !response.missing;
 			this.revision = response.revision;
-			this.parseError = parsed.error;
+			/* A file with a secret and an error is not shown to who may only read. */
+			this.parseError = this.notSent ? response.error || _("Failed to load Kea config.") :
+				response.withheld ? response.validation || _("hidden") : parsed.error;
 			this.config = parsed.config;
 			this.hasComments = parsed.hasComments;
 			/* What the file on disk has that Kea will not start with. */
 			this.warnings = response.warnings || [];
-			this.tabs = parsed.error ? [] : model.buildTabs(familyName, parsed.config, this.interfaces);
-			this.global = parsed.error ? null : model.buildGlobal(familyName, parsed.config);
-			this.ha = parsed.error ? null : haModel.build(familyName, parsed.config);
+			this.tabs = this.parseError ? [] : model.buildTabs(familyName, parsed.config, this.interfaces || []);
+			this.global = this.parseError ? null : model.buildGlobal(familyName, parsed.config);
+			this.ha = this.parseError ? null : haModel.build(familyName, parsed.config);
 
 			if (this.active === HA && !this.showsHa())
 				this.active = 0;
@@ -133,6 +140,11 @@ function createView(familyName) {
 			var nodes = [];
 			var samples;
 
+			if (this.notSent) {
+				this.noticesNode.replaceChildren(notice("warning", E("p", {}, [ this.parseError ])));
+				return;
+			}
+
 			if (this.parseError) {
 				this.noticesNode.replaceChildren(notice("warning", [
 					E("p", [ page.unparsable ]),
@@ -140,6 +152,12 @@ function createView(familyName) {
 				]));
 				return;
 			}
+
+			if (!this.interfaces)
+				nodes.push(notice("warning", E("p", _("The router gave no answer in time about its interfaces: one that has no subnet yet is missing here. Load the page again in a moment."))));
+
+			if (!this.told)
+				nodes.push(notice("warning", E("p", _("The router gave no answer in time about its services: whether OpenWrt serves DHCP on these interfaces, too, is not shown here. Load the page again in a moment."))));
 
 			if (this.warnings.length)
 				nodes.push(backend.renderWarnings(this.warnings));
@@ -636,14 +654,16 @@ function createView(familyName) {
 			if (!installed && current.state === "off")
 				return null;
 
-			return field(model.label("dnsNames"), checkbox(global, "dnsNames"), installed ?
+			/* Without an answer nobody knows what is installed. */
+			return field(model.label("dnsNames"), checkbox(global, "dnsNames"), installed || !this.status.hooks ?
 				_("Kea tells the kea-dnsmasq-hosts package about every lease, and dnsmasq then answers for the names of the clients in the local DNS. Kea loads the hook when it is restarted, which Save & Apply does.") :
 				_("Kea does not start with this setting: the hook library of kea-hook-run-script or the script of kea-dnsmasq-hosts is not installed. Switch it off, or install both packages."));
 		},
 
 		renderHa: function() {
 			var self = this;
-			var nodes = hatab.render(familyName, this.ha, this.status.hooks || {}, function() {
+			/* Without an answer nobody says that a package is not installed. */
+			var nodes = hatab.render(familyName, this.ha, this.status.hooks || { ha: true, lease_cmds: true }, function() {
 				self.renderHa();
 			}, this.cluster);
 
@@ -707,17 +727,32 @@ function createView(familyName) {
 		},
 
 		save: function(apply) {
+			return backend.saveOnce(this, apply, this.saveNow.bind(this, apply));
+		},
+
+		saveNow: function(apply) {
 			var config;
 
-			if (this.parseError)
+			/* The form is not there. What was saved before may wait all the same. */
+			if (this.parseError) {
+				if (apply)
+					return backend.applyWaiting();
+
+				backend.notify(_("There are no changes to save."));
 				return Promise.resolve();
+			}
 
 			config = this.buildConfig();
 
 			if (!config)
 				return Promise.resolve();
 
-			if (model.deepEqual(config, this.config)) {
+			/* What was undone here may be in the file, when the save of it got no answer. */
+			if (model.deepEqual(config, this.config) && !backend.isUnsure(familyName, this.revision)) {
+				/* What was saved before may still wait to be applied. */
+				if (apply)
+					return backend.applyWaiting();
+
 				backend.notify(_("There are no changes to save."));
 				return Promise.resolve();
 			}
@@ -732,10 +767,11 @@ function createView(familyName) {
 				_("Remove the example subnet, example global options and example client class shipped with Kea, and save the configuration together with your current changes?"),
 				_("Remove and save"),
 				function() {
-					var config = self.buildConfig();
+					return backend.saveOnce(self, false, function() {
+						var config = self.buildConfig();
 
-					if (config)
-						return self.write(model.removeSamples(familyName, config), false);
+						return config ? self.write(model.removeSamples(familyName, config), false) : null;
+					});
 				});
 		},
 
@@ -752,7 +788,9 @@ function createView(familyName) {
 		},
 
 		render: function(data) {
-			this.interfaces = data[1] || [];
+			/* null without an answer */
+			this.interfaces = data[1];
+			this.told = !!data[2];
 			this.status = data[2] || {};
 			/* The nodes of a cluster to fill the high availability tab from, if any. */
 			this.cluster = haModel.clusterNodes(data[3]);

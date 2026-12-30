@@ -79,7 +79,7 @@ function kea_file(node, lease, extra) {
 }
 
 function lease_of(node) {
-	return json(fs.readfile(node.file)).Dhcp4['valid-lifetime'];
+	return jsonc.parse(fs.readfile(node.file)).config.Dhcp4['valid-lifetime'];
 }
 
 // Whether the servers of high availability reach each other. The port is
@@ -105,7 +105,7 @@ function make(id, name) {
 		run_dir: base + '/run',
 		clock: () => now + node.clock,
 		validator: (item, file) => {
-			let lease = json(fs.readfile(file)).Dhcp4?.['valid-lifetime'];
+			let lease = jsonc.parse(fs.readfile(file)).config.Dhcp4?.['valid-lifetime'];
 
 			return { valid: lease == null || lease != node.refuses, output: node.says ?? 'lifetime refused\nmore' };
 		}
@@ -169,7 +169,7 @@ function make(id, name) {
 			push(node.orders, command);
 
 			if (command.command == 'config-get')
-				return { result: 0, arguments: json(node.seen) };
+				return { result: 0, arguments: jsonc.parse(node.seen).config };
 
 			if (command.command != 'config-reload')
 				return { result: 0 };
@@ -184,7 +184,10 @@ function make(id, name) {
 		reload: () => {
 			node.reloads++;
 			now++;
-			node.asked = { at: now, sig: config.revision(node.file) };
+
+			let sig = config.revision(node.file);
+
+			node.asked = { at: now, sig, since: node.asked?.sig == sig ? node.asked.since : now };
 			node.running = filter(node.installed ?? [], item => node.services[item]);
 
 			// As procd does: a new process, and none for a file that is the same
@@ -193,7 +196,9 @@ function make(id, name) {
 		},
 		asked_at: () => node.asked?.at ?? 0,
 		asked: item => node.asked && item == 'dhcp4' ?
-			{ at: node.asked.at, sig: node.asked.sig, ago: now - node.asked.at } : null,
+			{ at: node.asked.at, sig: node.asked.sig, ago: now - node.asked.at, since: node.asked.since,
+				watched: node.asked.watched == true } : null,
+		taken_back: item => node.back?.[item],
 		push: () => { node.pushes++; return node.link; },
 		transport: () => 'ok',
 		service_running: () => true
@@ -424,6 +429,26 @@ test('a node whose Kea does not come up goes back to its former file', () => {
 	equal([ lease_of(two), two.up ], [ 100, true ]);
 	equal(codes(verdict(one)), [ 'two:dhcp4:does-not-run:bad' ]);
 	equal(lease_of(one), 200, 'the other node keeps its edit');
+});
+
+// The former file ran here, whatever a page would say of it now.
+test('a node goes back also to a file that no page would save', () => {
+	for (let remark in [ '// [hidden]\n', '# "password": "********"\n', '/* "secret": 1 ******** */\n' ]) {
+		let pair_of = joined(), one = pair_of[0], two = pair_of[1];
+
+		edit(two, remark + kea_file(two, 150));
+		apply(two);
+		rounds(one, two, 3);
+		equal([ lease_of(one), verdict(two).level ], [ 150, 'ok' ], remark);
+
+		two.crashes = 200;
+		edit(one, kea_file(one, 200));
+		apply(one);
+		rounds(one, two, 3);
+		equal([ lease_of(two), two.up ], [ 150, true ], remark);
+		equal(index(fs.readfile(config.path(two.ctx, 'dhcp4')), remark), 0, 'the very file');
+		equal(codes(verdict(one)), [ 'two:dhcp4:does-not-run:bad' ], remark);
+	}
 });
 
 test('a configuration that breaks Kea on its own node does not get to the other', () => {
@@ -2253,6 +2278,63 @@ test('the last word of a node gets through although the transport was busy, and 
 	}
 });
 
+test('the last word is said again when a file of the partner took its place', () => {
+	let nodes = joined(), one = nodes[0], two = nodes[1];
+	let tries = 0;
+
+	two.env.push = () => {
+		// Written after the last word was, and before the session, which ends well
+		if (tries++ == 0) {
+			let state = pair.decode(one.env.sections()).state;
+
+			state.retry = now;
+			fs.writefile(pairing.shared_file(one.ctx), pair.encode(state));
+			carry(one, two);
+			return true;
+		}
+
+		carry(two, one);
+		return true;
+	};
+	pairing.leave(two.env, two.memory);
+	step(one);
+	equal([ tries, 'two:left' in map(verdict(one).problems, problem => `${problem.node}:${problem.code}`) ], [ 3, true ]);
+});
+
+test('the last word is said again when the partner kept its own file', () => {
+	for (let refusals in [ 0, 1, 2 ]) {
+		let nodes = joined(), one = nodes[0], two = nodes[1];
+		let tries = 0;
+
+		// owsync keeps the later of two files. The partner has changed its own since the
+		// session listed it, and does not take the one it asked for. Nothing says so here.
+		two.env.push = () => {
+			let mine = pairing.shared_file(two.ctx), other = pairing.shared_file(one.ctx);
+
+			if (tries++ < refusals) {
+				let state = pair.decode(one.env.sections()).state;
+				let asked = fs.stat(mine).mtime < fs.stat(other).mtime;
+
+				state.retry = now;
+				fs.writefile(other, pair.encode(state));
+				// It was to come here then, and is not sent. This side knows of that.
+				return !asked;
+			}
+
+			if (fs.stat(mine).mtime < fs.stat(other).mtime)
+				carry(one, two);
+			else
+				carry(two, one);
+
+			return true;
+		};
+		pairing.leave(two.env, two.memory);
+		step(one);
+		equal([ tries, 'two:left' in map(verdict(one).problems, problem => `${problem.node}:${problem.code}`) ],
+			[ [ 2, 4, 5 ][refusals], true ]);
+	}
+});
+
 // ---- the eleventh review ----
 
 // Both nodes serve DHCPv6 as well, with a server and a file of their own.
@@ -3753,6 +3835,70 @@ test('a clock that is put back and forward again does not make up for it', () =>
 	}
 });
 
+// The service sees the clock every two seconds. The time of a file is one that it
+// never saw then, and tells nothing. The two looks between which it changed do.
+test('a change of a moment in which the clock was another one is not taken for applied', () => {
+	for (let by in [ 10, -10, 3600, -3600 ])
+		for (let given in [ true, false ]) {
+			let nodes = joined(), one = nodes[0], two = nodes[1];
+			let title = `${by}, ${given ? 'given' : 'read'}`;
+
+			// Kea was started since the service looks at the clock.
+			now += 60;
+			send(one, two, 200);
+			one.asked = null;
+			now += 30;
+			rounds(one, two, 2);
+
+			one.clock = by;
+			save(one, kea_file(one, 300));
+			one.clock = 0;
+			rounds(one, two, 1);
+			equal([ one.memory.words.dhcp4.state, lease_of(two) ], [ 'written', 200 ], title);
+
+			now += 5;
+
+			if (given) {
+				// As by "config-set": what it had, and one value more
+				one.seen = replace(one.seen, '"valid-lifetime"', '"cache-threshold": 0.3, "valid-lifetime"');
+				one.loaded = now;
+				one.read_at = one.clock;
+			}
+			else {
+				one.read();
+			}
+
+			one.commands = [];
+			rounds(one, two, 3);
+			equal([ one.memory.words.dhcp4.state, 'config-reload' in one.commands, lease_of(two) ],
+				given ? [ 'written', false, 200 ] : [ 'runs', false, 300 ], title);
+		}
+});
+
+// Other rights given to a file are a change by its time, and none of what is in it.
+test('a file that Kea has read goes on counting as read when it gets other rights', () => {
+	let nodes = joined(), one = nodes[0], two = nodes[1];
+
+	now += 60;
+	send(one, two, 200);
+	now += 30;
+	edit(one, kea_file(one, 300));
+	one.asked = null;
+	rounds(one, two, 1);
+	equal(one.memory.words.dhcp4.state, 'written');
+	now += 5;
+	one.read();
+	now += 3;
+
+	let changed = one.env.changed;
+
+	one.env.changed = () => now + one.clock;
+	now += 3;
+	rounds(one, two, 3);
+	one.env.changed = changed;
+	equal([ one.memory.words.dhcp4.state, lease_of(two) ], [ 'runs', 300 ]);
+});
+
 test('small steps of the clock add up, and rounding does not', () => {
 	let nodes = joined(), one = nodes[0];
 	let clock = () => one.memory.clock;
@@ -3900,6 +4046,43 @@ test('a daemon without a control socket has the file it was started with, howeve
 	edit(one, kea_file(one, 100));
 	rounds(one, two, 2);
 	equal([ one.memory.words.dhcp4.state, verdict(two).level ], [ 'runs', 'ok' ]);
+
+	// A remark comes and goes, and the service starts again in between.
+	let bytes = fs.readfile(one.file);
+
+	now += 100;
+	edit(one, '// a remark\n' + bytes);
+	rounds(one, two, 2);
+	equal(one.memory.words.dhcp4.state, 'runs');
+	one.memory = pairing.load_memory(one.ctx);
+	now += 100;
+	edit(one, bytes);
+	apply(one);
+	now += 20;
+	rounds(one, two, 2);
+	equal(one.memory.words.dhcp4.state, 'runs');
+
+	// Applied twice before the service looked: procd leaves the daemon alone the second time.
+	now += 100;
+	save(one, kea_file(one, 700));
+	system(`touch -d @${now + 1} ${one.file}`);
+	apply(one);
+	now += 1;
+	apply(one);
+	now += 20;
+	rounds(one, two, 4);
+	equal([ one.memory.words.dhcp4.state, lease_of(two) ], [ 'runs', 700 ]);
+
+	// The same with one more change that nobody applied
+	now += 100;
+	save(one, kea_file(one, 710));
+	apply(one);
+	now += 1;
+	apply(one);
+	save(one, kea_file(one, 720));
+	now += 20;
+	rounds(one, two, 4);
+	equal([ one.memory.words.dhcp4.state, lease_of(two) ], [ 'written', 700 ]);
 });
 
 test('a file put in place with an old time was changed when it was put there', () => {
@@ -4480,6 +4663,82 @@ test('what a change did is looked for in the place where it was made', () => {
 	}
 });
 
+// Asked of what waits on the page: only a sure yes says that Kea runs with a file.
+test('Kea runs with a file when it has all of it, and nothing of its own but defaults', () => {
+	let file = { Dhcp4: { 'valid-lifetime': 600, 'match-client-id': true, 'multi-threading': { 'enable-multi-threading': false },
+		'dhcp-ddns': { 'enable-updates': false },
+		loggers: [ { name: 'kea-dhcp4', 'output-options': [ { output: 'kea-dhcp4.log' } ], severity: 'INFO' } ],
+		'option-data': [ { name: 'domain-name', data: 'lan' } ],
+		subnet4: [ { id: 1, subnet: '10.1.0.0/24', pools: [ { pool: '10.1.0.10 - 10.1.0.20' } ],
+			reservations: [ { 'hw-address': '02:00:00:00:00:01', 'ip-address': '10.1.0.5' } ] } ] } };
+	// What Kea adds: defaults, the code of an option, and the directory of the log
+	let runs = change => {
+		let has = json(sprintf('%J', file));
+
+		has.Dhcp4.allocator = 'iterative';
+		has.Dhcp4.loggers[0]['output-options'][0] = { output: '/var/log/kea/kea-dhcp4.log', flush: true };
+		has.Dhcp4['option-data'][0] = { ...has.Dhcp4['option-data'][0], code: 15, space: 'dhcp4', 'csv-format': true };
+		has.Dhcp4.subnet4[0]['reservations-global'] = false;
+		has.hash = 'A0';
+
+		if (change)
+			change(has.Dhcp4);
+
+		return has;
+	};
+
+	equal([ pairing.runs_file(file, runs()), pairing.runs_file(file, file) ], [ true, true ]);
+
+	for (let what, change in {
+		'another value': has => has['valid-lifetime'] = 700,
+		'another log file': has => has.loggers[0]['output-options'][0].output = '/var/log/kea/old-kea-dhcp4.log',
+		'a value that is gone': has => delete has['match-client-id'],
+		'another one of a subnet': has => has.subnet4[0].pools[0].pool = '10.1.0.10 - 10.1.0.30',
+		'one client less': has => has.subnet4[0].reservations = [],
+		'one client more': has => push(has.subnet4[0].reservations, { 'hw-address': '02:00:00:00:00:02', 'ip-address': '10.1.0.6' }),
+		'one subnet more': has => push(has.subnet4, { id: 2, subnet: '10.2.0.0/24' }),
+		'one option more': has => push(has['option-data'], { name: 'routers', data: '10.1.0.1' }),
+		'nothing at all': has => map(keys(has), name => delete has[name])
+	})
+		equal(pairing.runs_file(file, runs(change)), false, what);
+
+	ok(!pairing.runs_file(file, {}));
+
+	// Kea says nothing of a value that is the default, and of an empty text.
+	for (let row in [ [ 'dhcp-socket-type', 'raw', 'udp' ], [ 'outbound-interface', 'same-as-inbound', 'use-routing' ], [ 'service-sockets-require-all', false, true ] ])
+		for (let i in [ 1, 2 ]) {
+			let with_it = { Dhcp4: { 'interfaces-config': { interfaces: [ 'lan' ], [row[0]]: row[i] } } };
+
+			equal([ row[0], i, pairing.runs_file(with_it, { Dhcp4: { 'interfaces-config': { interfaces: [ 'lan' ], 're-detect': true } } }) ], [ row[0], i, i == 1 ]);
+		}
+
+	// Kea says nothing of the time between tries when it makes none, and tells both of them
+	// otherwise (measured with 3.0.4).
+	let sockets = (retries, wait) => ({ Dhcp4: { 'interfaces-config': { interfaces: [],
+		...(retries != null ? { 'service-sockets-max-retries': retries } : {}), ...(wait != null ? { 'service-sockets-retry-wait-time': wait } : {}) } } });
+
+	for (let row in [ [ sockets(0), sockets(), true ], [ sockets(null, 5000), sockets(), true ], [ sockets(0, 500), sockets(), true ],
+	                  [ sockets(5), sockets(), false ], [ sockets(5, 500), sockets(), false ],
+	                  [ sockets(5, 500), sockets(5, 5000), false ], [ sockets(null, 500), sockets(5, 5000), false ] ])
+		equal([ row[0], row[1], pairing.runs_file(row[0], row[1]) ], row);
+
+	// Kea has a timer only where its configuration does, and tells it in each subnet inside then.
+	let timers = (server, network, subnet) => ({ Dhcp4: { ...(server ?? {}), 'shared-networks': [ { name: 'N', ...(network ?? {}),
+		subnet4: [ { id: 1, subnet: '10.1.0.0/24', ...(subnet ?? {}) } ] } ] } });
+	let renew = { 'renew-timer': 900 }, rebind = { 'rebind-timer': 1800 };
+
+	for (let row in [ [ timers(), timers(renew, renew, renew), false ], [ timers(), timers({}, {}, rebind), false ], [ timers(renew), timers({ ...renew, ...rebind }, renew, renew), false ],
+	                  [ timers(renew), timers(renew, renew, renew), true ], [ timers({}, rebind), timers({}, rebind, rebind), true ],
+	                  [ timers(renew), timers(renew, renew, { 'renew-timer': 901 }), false ], [ timers(renew), timers(), false ] ])
+		equal([ row[0], row[1], pairing.runs_file(row[0], row[1]) ], row);
+
+	equal(pairing.runs_file({ Dhcp4: { 'boot-file-name': '' } }, { Dhcp4: { 'boot-file-name': 'x' } }), false);
+	equal(pairing.runs_file({ Dhcp4: { 'boot-file-name': '' } }, { Dhcp4: { authoritative: false } }), true);
+
+	// Kea turns that off by itself.
+	equal(pairing.runs_file({ Dhcp4: { 'dhcp-queue-control': { 'enable-queue': true } } }, { Dhcp4: { 'dhcp-queue-control': { 'enable-queue': false } } }), true);
+});
+
 test('a change in one of two subnets waits when Kea gets a configuration by another way', () => {
 	let file = (node, first, second) => jsonc.stringify({ Dhcp4: { ...jsonc.parse(kea_file(node, 150)).config.Dhcp4,
 		subnet4: [ { id: 1, subnet: '10.0.0.0/24', ...first }, { id: 2, subnet: '10.2.0.0/24', ...second } ] } });
@@ -4876,6 +5135,1003 @@ test('a node that goes back to its file does not take that for a new change', ()
 	equal([ verdict(one).lost, verdict(two).lost ], [ [], [] ]);
 });
 
+// "Revert" on the pages, see changes.uc: the file is again what Kea runs with, and
+// it is noted that this is no edit of now
+function take_back(node, content) {
+	let from = config.revision(node.file);
+
+	fs.writefile(node.file + '.b', content);
+	node.back = { dhcp4: { from, to: config.revision(node.file + '.b') } };
+	fs.unlink(node.file + '.b');
+	edit(node, content);
+}
+
+test('a change that is taken back does not undo what the partner changed meanwhile', () => {
+	let both = nodes => [ lease_of(nodes[0]), lease_of(nodes[1]), verdict(nodes[0]).level ];
+	let waits = then => {
+		let nodes = joined(), one = nodes[0], two = nodes[1];
+
+		edit(one, kea_file(one, 200));
+		rounds(one, two, 2);
+		now += 90;
+		edit(two, kea_file(two, 300));
+		then(nodes, one, two);
+		rounds(one, two, 4);
+
+		return nodes;
+	};
+
+	// Kea on two starts high availability, so one does not take its file yet.
+	equal(both(waits((nodes, one, two) => {
+		apply(two);
+		two.starting = true;
+		rounds(one, two, 2);
+		take_back(one, kea_file(one, 100));
+		rounds(one, two, 1);
+		two.starting = false;
+	})), [ 300, 300, 'ok' ]);
+
+	// The change of two waits itself.
+	let nodes = waits((nodes, one, two) => {
+		rounds(one, two, 2);
+		take_back(one, kea_file(one, 100));
+	});
+
+	equal([ lease_of(nodes[1]), codes(verdict(nodes[1])) ], [ 300, [ 'two:dhcp4:not-applied:wait' ] ]);
+
+	// What two changed is still on its way when one takes its own back.
+	equal(both(waits((nodes, one, two) => {
+		apply(two);
+		step(two);
+		step(two);
+		take_back(one, kea_file(one, 100));
+		step(one);
+	})), [ 300, 300, 'ok' ]);
+
+	// The same contents as an edit that is meant are later than those of two.
+	equal(both(waits((nodes, one, two) => {
+		apply(two);
+		two.starting = true;
+		rounds(one, two, 2);
+		edit(one, kea_file(one, 100));
+		apply(one);
+		two.starting = false;
+	})), [ 100, 100, 'ok' ]);
+
+	// So is one that comes after a change that was taken back.
+	equal(both(waits((nodes, one, two) => {
+		take_back(one, kea_file(one, 100));
+		step(one);
+		edit(one, kea_file(one, 200));
+		step(one);
+		apply(two);
+		step(two);
+		now += 30;
+		edit(one, kea_file(one, 100));
+		apply(one);
+	})), [ 100, 100, 'ok' ]);
+
+	// With nothing on two, both have the former one.
+	nodes = joined();
+	edit(nodes[0], kea_file(nodes[0], 200));
+	rounds(nodes[0], nodes[1], 2);
+	take_back(nodes[0], kea_file(nodes[0], 100));
+	rounds(nodes[0], nodes[1], 3);
+	equal(both(nodes), [ 100, 100, 'ok' ]);
+	edit(nodes[1], kea_file(nodes[1], 300));
+	apply(nodes[1]);
+	rounds(nodes[0], nodes[1], 4);
+	equal(both(nodes), [ 300, 300, 'ok' ]);
+});
+
+test('nor does it when a clock was ahead before, and the version is of a time to come', () => {
+	let nodes = joined(), one = nodes[0], two = nodes[1];
+
+	one.clock = two.clock = 86400;
+	edit(one, kea_file(one, 150));
+	apply(one);
+	rounds(one, two, 4);
+	equal([ lease_of(two), verdict(one).level ], [ 150, 'ok' ]);
+	one.clock = two.clock = 0;
+	rounds(one, two, 2);
+
+	// Twice without a link, so that the second version has two times in it
+	for (let n in [ 200, 400 ]) {
+		let was = lease_of(one);
+
+		one.link = two.link = false;
+		now += 10;
+		edit(one, kea_file(one, n));
+		step(one);
+		now += 10;
+		edit(two, kea_file(two, n + 100));
+		apply(two);
+		step(two);
+		now += 10;
+		take_back(one, kea_file(one, was));
+		step(one);
+		one.link = two.link = true;
+		rounds(one, two, 6);
+		equal([ lease_of(one), lease_of(two), verdict(one).level ], [ n + 100, n + 100, 'ok' ]);
+	}
+});
+
+// Who takes back what is no change of this node, or no longer the last one, makes an
+// edit of now: a note of what was taken back is good for that very change only.
+test('a note of another change does not make an edit an earlier one', () => {
+	let later = (one, two, content) => {
+		one.link = two.link = false;
+		now += 10;
+		edit(two, kea_file(two, 300));
+		apply(two);
+		step(two);
+		now += 10;
+		content();
+		apply(one);
+		step(one);
+		one.link = two.link = true;
+		rounds(one, two, 6);
+
+		return [ lease_of(one), lease_of(two), verdict(one).level ];
+	};
+
+	// The version is one of two.
+	let nodes = joined(), one = nodes[0], two = nodes[1];
+
+	edit(two, kea_file(two, 200));
+	apply(two);
+	rounds(one, two, 4);
+	equal(lease_of(one), 200);
+	equal(later(one, two, () => take_back(one, kea_file(one, 100))), [ 100, 100, 'ok' ]);
+
+	// The change that was taken back is not the last one of one.
+	nodes = joined();
+	one = nodes[0];
+	two = nodes[1];
+	edit(one, kea_file(one, 200));
+	step(one);
+	take_back(one, kea_file(one, 100));
+	step(one);
+	edit(one, kea_file(one, 250));
+	step(one);
+	equal(later(one, two, () => edit(one, kea_file(one, 100))), [ 100, 100, 'ok' ]);
+});
+
+test('a switch that is taken back does not undo what the partner switched meanwhile', () => {
+	// "else": a note of another change of the switches, "since": it left others behind
+	for (let noted in [ true, false, 'else', 'since' ]) {
+		let nodes = joined(), one = nodes[0], two = nodes[1];
+		let at = {};
+		let flip = (node, name) => {
+			node.services = { ...node.services, [name]: !node.services[name] };
+			at[node.name] = ++now;
+		};
+
+		one.installed = two.installed = [ 'dhcp6', 'ctrl_agent' ];
+
+		for (let node in nodes) {
+			let name = node.name;
+
+			at[name] = now;
+			node.env.services_time = () => at[name];
+		}
+
+		rounds(one, two, 2);
+		flip(one, 'dhcp6');
+		step(one);
+		now += 9;
+		flip(two, 'ctrl_agent');
+		apply(two);
+		step(two);
+		now += 9;
+
+		let from = one.services;
+
+		flip(one, 'dhcp6');
+
+		if (noted)
+			one.back = { services: { from: noted == 'else' ? { ...from, dhcp_ddns: !from.dhcp_ddns } : from,
+				to: noted == 'since' ? { ...one.services, dhcp_ddns: !one.services.dhcp_ddns } : one.services } };
+
+		step(one);
+		rounds(one, two, 4);
+		equal([ one.services.ctrl_agent, two.services.ctrl_agent, one.services.dhcp6 ], [ noted == true, noted == true, false ]);
+	}
+});
+
+test('a change that is taken back after the clock was set back is of now', () => {
+	let nodes = joined(), one = nodes[0], two = nodes[1];
+
+	// The clock of one is ahead for its change, and right when that is taken back.
+	one.clock = 100;
+	edit(one, kea_file(one, 200));
+	rounds(one, two, 2);
+
+	// Somebody makes the same change on two: that is the same version.
+	edit(two, kea_file(two, 200));
+	step(two);
+	one.link = two.link = false;
+	one.clock = 0;
+	now += 10;
+	take_back(one, kea_file(one, 100));
+	step(one);
+	now += 10;
+	edit(two, kea_file(two, 300));
+	apply(two);
+	step(two);
+	one.link = two.link = true;
+	rounds(one, two, 6);
+	equal([ lease_of(one), lease_of(two), verdict(one).level ], [ 300, 300, 'ok' ]);
+});
+
+test('a note of what was taken back is not for the edit after that', () => {
+	let nodes = joined(), one = nodes[0], two = nodes[1];
+
+	edit(one, kea_file(one, 200));
+	step(one);
+	one.link = two.link = false;
+	now += 10;
+	edit(two, kea_file(two, 300));
+	apply(two);
+	step(two);
+	now += 10;
+
+	// Both before the service looked
+	take_back(one, kea_file(one, 100));
+	edit(one, kea_file(one, 250));
+	apply(one);
+	step(one);
+	one.link = two.link = true;
+	rounds(one, two, 6);
+	equal([ lease_of(one), lease_of(two), verdict(one).level ], [ 250, 250, 'ok' ]);
+});
+
+// The partner has made the same change, and applied it there. It was only saved on this
+// node, so there is nothing of it to undo on the other one.
+test('a change that runs on the partner is not undone by taking it back where it was only saved', () => {
+	let both = (one, two) => [ lease_of(one), lease_of(two), jsonc.parse(one.seen).config.Dhcp4['valid-lifetime'], codes(verdict(one)),
+		length(verdict(one).lost), length(verdict(two).lost) ];
+
+	// "unheard": two had not heard of the change of one, and the version is one of two.
+	for (let how in [ 'applied', 'unheard', 'saved', 'saved, unheard', 'away' ]) {
+		let nodes = joined(), one = nodes[0], two = nodes[1];
+		let unheard = index(how, 'unheard') >= 0, applied = index(how, 'saved') < 0;
+
+		one.link = two.link = !unheard;
+		edit(one, kea_file(one, 200));
+
+		if (unheard)
+			step(one);
+		else
+			rounds(one, two, 2);
+
+		now += 60;
+		edit(two, kea_file(two, 200));
+
+		if (applied)
+			apply(two);
+
+		step(two);
+		step(two);
+		one.link = two.link = true;
+		rounds(one, two, 3);
+		equal([ one.memory.known.dhcp4.author, codes(verdict(one)) ], [ (unheard ? two : one).memory.self,
+			applied ? [ 'one:dhcp4:not-applied:wait' ] : [ 'one:dhcp4:not-applied:wait', 'two:dhcp4:not-applied:wait' ] ], how);
+		now += 60;
+
+		if (how == 'away') {
+			// The partner cannot stand in, so one goes on with the file it runs with for now.
+			one.link = two.link = false;
+			take_back(one, kea_file(one, 100));
+			step(one);
+			step(one);
+			equal([ lease_of(one), one.memory.words.dhcp4.state ], [ 100, 'waits' ]);
+
+			// A later change of two counts, as always.
+			now += 60;
+			edit(two, kea_file(two, 300));
+			apply(two);
+			step(two);
+			one.link = two.link = true;
+			rounds(one, two, 4);
+			equal(both(one, two), [ 300, 300, 300, [], 0, 0 ], how);
+			continue;
+		}
+
+		take_back(one, kea_file(one, 100));
+		rounds(one, two, 4);
+		// What two had saved as well, on top of what it knew, is told as replaced.
+		equal(both(one, two), applied ? [ 200, 200, 200, [], 0, 0 ] :
+			[ 100, 100, 100, [], 1, 1 ], how);
+	}
+
+	// With a version of two that one had in force it is an edit like any other.
+	let nodes = joined(), one = nodes[0], two = nodes[1];
+
+	edit(two, kea_file(two, 200));
+	apply(two);
+	rounds(one, two, 4);
+	equal(both(one, two), [ 200, 200, 200, [], 0, 0 ]);
+	take_back(one, kea_file(one, 100));
+	apply(one);
+	rounds(one, two, 4);
+	equal(both(one, two), [ 100, 100, 100, [], 0, 0 ]);
+
+	// Kea does not come up with it: the node goes back to its file, and that is no edit.
+	nodes = joined();
+	one = nodes[0];
+	two = nodes[1];
+	edit(one, kea_file(one, 200));
+	rounds(one, two, 2);
+	edit(two, kea_file(two, 200));
+	apply(two);
+	rounds(one, two, 3);
+	one.crashes = 200;
+	take_back(one, kea_file(one, 100));
+	rounds(one, two, 5);
+	equal(both(one, two), [ 100, 200, 100, [ 'one:dhcp4:does-not-run:bad' ], 0, 0 ]);
+});
+
+// Both make the same change, "first" before the other one, and only one applies it. Returns
+// what lets them hear of each other. An "old" one has 0.17.4, which does not say who made it.
+function applied_on_one(nodes, first, old) {
+	let one = nodes[0], two = nodes[1];
+	let hear = times => {
+		for (let i = 0; i < times; i++) {
+			step(one);
+			carry(one, two);
+
+			if (old) {
+				let file = pairing.shared_file(two.ctx);
+
+				fs.writefile(file, replace(fs.readfile(file), /"made": (true|false), /g, ''));
+			}
+
+			step(two);
+			carry(two, one);
+		}
+	};
+
+	hear(1);
+
+	for (let node in (first == 'one' ? [ one, two ] : [ two, one ])) {
+		now += 60;
+		edit(node, kea_file(node, 200));
+		hear(1);
+	}
+
+	apply(one);
+	hear(3);
+	now += 60;
+
+	return hear;
+}
+
+test('a change that a partner with 0.17.4 made and applied is not undone, nor one with a socket that was missing before', () => {
+	for (let how in [ 'old', 'upgraded', 'sockets', 'sockets, two first' ]) {
+		let nodes = joined(), one = nodes[0], two = nodes[1];
+
+		if (index(how, 'sockets') == 0) {
+			one.deaf = 'failed';
+			one.errors = [ 'socket 17: no address on br-guest' ];
+		}
+
+		let hear = applied_on_one(nodes, index(how, 'two') < 0 ? 'one' : 'two', how == 'old');
+
+		equal([ how, one.memory.words.dhcp4.state, two.memory.words.dhcp4.state ], [ how, index(how, 'sockets') < 0 ? 'runs' : 'failed', 'written' ]);
+
+		// What 0.17.4 left has none of this.
+		if (how == 'upgraded') {
+			let file = pairing.memory_file(one.ctx), left = json(fs.readfile(file));
+
+			delete left.ran;
+			delete left.known.dhcp4.made;
+			delete left.known.dhcp4.instead;
+			fs.writefile(file, sprintf('%J', left));
+			one.memory = pairing.load_memory(one.ctx);
+			hear(2);
+		}
+
+		take_back(two, kea_file(two, 100));
+		hear(5);
+		equal([ how, lease_of(one), lease_of(two), jsonc.parse(two.seen).config.Dhcp4['valid-lifetime'],
+			length(verdict(one).lost), length(verdict(two).lost) ], [ how, 200, 200, 200, 0, 0 ]);
+	}
+});
+
+// The partner cannot know of the applied change when it had changed its own once more.
+test('an applied change that goes with one that the partner takes back is told', () => {
+	for (let first in [ 'one', 'two' ]) {
+		let nodes = joined(), one = nodes[0], two = nodes[1];
+		let hear = applied_on_one(nodes, first);
+
+		edit(two, kea_file(two, 250));
+		hear(2);
+		equal([ first, lease_of(one), lease_of(two), length(verdict(one).lost) ], [ first, 200, 250, 0 ]);
+		now += 60;
+		take_back(two, kea_file(two, 100));
+		hear(5);
+
+		let lost = verdict(one).lost;
+
+		equal([ first, lease_of(one), lease_of(two), map(lost, entry => `${entry.node}:${entry.item}:${entry.by}`) ], [ first, 100, 100, [ 'one:dhcp4:two' ] ]);
+		ok(index(fs.readfile(`${one.ctx.backup_dir}/kea-dhcp4.${lost[0].backup}.conf`), '200') >= 0);
+	}
+
+	// One more change on top of it is an edit like any other, and so is that of before
+	// once the change was in force on both nodes.
+	for (let how in [ [ 'one', false, 250 ], [ 'two', false, 250 ], [ 'one', true, 250 ], [ 'two', true, 250 ], [ 'one', true, 100 ], [ 'two', true, 100 ] ]) {
+		let nodes = joined(), one = nodes[0], two = nodes[1];
+		let hear = applied_on_one(nodes, how[0]);
+
+		if (how[1]) {
+			apply(two);
+			hear(3);
+		}
+
+		edit(two, kea_file(two, how[2]));
+		apply(two);
+		hear(5);
+		equal([ how, lease_of(one), lease_of(two), length(verdict(one).lost), length(verdict(two).lost) ], [ how, how[2], how[2], 0, 0 ]);
+	}
+});
+
+// One saved something else for a while. The text of before is no change of its own then.
+test('a node that came back to what it ran with has not made that change', () => {
+	let nodes = joined(), one = nodes[0], two = nodes[1];
+
+	for (let made in [ true, false ]) {
+		edit(one, kea_file(one, made ? 150 : 100));
+		step(one);
+		step(one);
+		equal([ lease_of(one), one.memory.words.dhcp4.made ], [ made ? 150 : 100, made ]);
+	}
+
+	nodes = joined();
+	one = nodes[0];
+	two = nodes[1];
+
+	edit(one, kea_file(one, 150));
+	rounds(one, two, 1);
+	now += 60;
+	edit(two, kea_file(two, 200));
+	rounds(one, two, 1);
+	now += 60;
+	take_back(one, kea_file(one, 100));
+	rounds(one, two, 1);
+	// That is known also after a restart of the service.
+	one.memory = pairing.load_memory(one.ctx);
+	apply(two);
+	step(two);
+	carry(two, one);
+	edit(two, kea_file(two, 100));
+	rounds(two, one, 3);
+	equal([ one.memory.words.dhcp4.state, one.memory.words.dhcp4.made, two.memory.words.dhcp4.state ], [ 'runs', false, 'written' ]);
+	take_back(two, kea_file(two, 200));
+	rounds(two, one, 5);
+	equal([ lease_of(one), lease_of(two), jsonc.parse(two.seen).config.Dhcp4['valid-lifetime'] ], [ 200, 200, 200 ]);
+
+	// It has, when it ran with another one since, be it with a socket that is missing.
+	one = joined()[0];
+	one.deaf = 'failed';
+	one.errors = [ 'socket 17: no address on br-guest' ];
+	step(one);
+
+	for (let lease in [ 200, 100 ]) {
+		edit(one, kea_file(one, lease));
+		apply(one);
+		step(one);
+		step(one);
+		equal([ lease, one.memory.words.dhcp4.old, one.memory.words.dhcp4.made ], [ lease, true, true ]);
+	}
+});
+
+// procd starts a daemon at the first one, and leaves it alone at the second.
+test('a daemon that was told twice to read its file, and started at the first time, has it', () => {
+	let one = joined()[0];
+
+	edit(one, kea_file(one, 200));
+	one.start();
+	one.asked = { at: now + 1, since: now, sig: config.revision(one.file) };
+	now++;
+	// Nothing is known of the process of before.
+	one.memory.loaded = {};
+	fs.unlink(pairing.seen_file(one.ctx));
+	one.memory = pairing.load_memory(one.ctx);
+	// Like the control agent, it cannot be asked when it read a file.
+	one.env.status = () => ({ reachable: false, reason: 'no-control-socket' });
+	step(one);
+	equal(one.memory.words.dhcp4.state, 'runs');
+});
+
+test('a switch that runs on the partner is not undone by taking it back where it was only saved', () => {
+	let nodes = joined(), one = nodes[0], two = nodes[1];
+	let at = {};
+	let flip = node => {
+		node.services = { ...node.services, ctrl_agent: !node.services.ctrl_agent };
+		at[node.name] = ++now;
+	};
+
+	one.installed = two.installed = [ 'ctrl_agent' ];
+
+	for (let node in nodes) {
+		let name = node.name;
+
+		at[name] = now;
+		node.env.services_time = () => at[name];
+	}
+
+	rounds(one, two, 2);
+	flip(one);
+	rounds(one, two, 2);
+	now += 9;
+	flip(two);
+	apply(two);
+	rounds(one, two, 2);
+
+	let from = one.services;
+
+	flip(one);
+	one.back = { services: { from, to: one.services } };
+	rounds(one, two, 4);
+	equal([ one.services.ctrl_agent, two.services.ctrl_agent, one.running, verdict(one).level ], [ true, true, [ 'ctrl_agent' ], 'ok' ]);
+});
+
+// The partner runs the version that is taken back, but it never left it: nobody made that
+// change there.
+test('what is taken back stays so when the partner only has the configuration of before', () => {
+	let has = (one, two) => [ lease_of(one), jsonc.parse(one.seen).config.Dhcp4['valid-lifetime'], lease_of(two) ];
+
+	for (let how in [ 'refused', 'away', 'at once' ]) {
+		let nodes = joined(), one = nodes[0], two = nodes[1];
+
+		if (how == 'refused')
+			two.crashes = 200;
+
+		one.link = two.link = how != 'away';
+		now += 60;
+		edit(one, kea_file(one, 200));
+		apply(one);
+
+		if (how != 'at once') {
+			rounds(one, two, 4);
+			now += 60;
+		}
+
+		edit(one, kea_file(one, 100));
+		rounds(one, two, how == 'at once' ? 1 : 3);
+		now += 20;
+		take_back(one, kea_file(one, 200));
+		rounds(one, two, 4);
+		one.link = two.link = true;
+		rounds(one, two, 5);
+		equal(has(one, two), [ 200, 200, how == 'refused' ? 100 : 200 ], how);
+	}
+
+	// The partner made it once, and did not hear that this node had it as well.
+	let first = joined(), late = first[1];
+
+	edit(late, kea_file(late, 150));
+	apply(late);
+	step(late);
+	carry(late, first[0]);
+	step(first[0]);
+	step(first[0]);
+	equal(has(first[0], late), [ 150, 150, 150 ]);
+	now += 60;
+	edit(first[0], kea_file(first[0], 200));
+	apply(first[0]);
+	step(first[0]);
+	now += 60;
+	edit(first[0], kea_file(first[0], 150));
+	rounds(first[0], late, 3);
+	now += 20;
+	take_back(first[0], kea_file(first[0], 200));
+	rounds(first[0], late, 5);
+	equal(has(first[0], late), [ 200, 200, 200 ]);
+
+	// Daemons that the partner does not have, by the switch and by the file
+	for (let daemon in [ 'dhcp6', 'ctrl_agent' ]) {
+		let nodes = joined(), one = nodes[0], two = nodes[1];
+		let at = {};
+		let set = on => {
+			one.services = { ...one.services, [daemon]: on };
+			at.one = ++now;
+		};
+
+		for (let node in nodes) {
+			let name = node.name;
+
+			at[name] = now;
+			node.env.services_time = () => at[name];
+		}
+
+		one.installed = [ daemon ];
+		set(true);
+		apply(one);
+		rounds(one, two, 4);
+		now += 60;
+
+		let on = one.services;
+
+		set(false);
+		rounds(one, two, 3);
+		one.back = { services: { from: one.services, to: on } };
+		set(true);
+
+		let reloads = one.reloads;
+
+		rounds(one, two, 5);
+		equal([ one.services[daemon], one.running, one.reloads - reloads ], [ true, [ daemon ], 0 ], daemon);
+	}
+
+	let nodes = joined(), one = nodes[0], two = nodes[1];
+	let file = config.path(one.ctx, 'ctrl_agent');
+	let agent = port => jsonc.stringify({ 'Control-agent': { 'http-host': '127.0.0.1', 'http-port': port } });
+	let write = port => {
+		fs.writefile(file + '.t', agent(port));
+		fs.rename(file + '.t', file);
+		system(`touch -d @${now} ${file}`);
+	};
+
+	one.installed = [ 'ctrl_agent' ];
+	one.services = { ...one.services, ctrl_agent: true };
+	write(8000);
+	apply(one);
+	rounds(one, two, 4);
+	now += 60;
+	write(9000);
+	rounds(one, two, 3);
+
+	let from = config.revision(file), reloads = one.reloads;
+
+	now += 30;
+	write(8000);
+	one.back = { ctrl_agent: { from, to: config.revision(file) } };
+	rounds(one, two, 5);
+	equal([ jsonc.parse(fs.readfile(file)).config['Control-agent']['http-port'], one.reloads - reloads ], [ 8000, 0 ]);
+});
+
+// The note of the pages is good for ten minutes, and a node may have to wait for longer.
+test('what is taken back is of the same time however long the partner is away', () => {
+	for (let same in [ true, false ]) {
+		let nodes = joined(), one = nodes[0], two = nodes[1];
+
+		edit(one, kea_file(one, 200));
+		rounds(one, two, 2);
+		now += 60;
+		edit(two, kea_file(two, same ? 200 : 300));
+		apply(two);
+		step(two);
+		step(two);
+		carry(two, one);
+		one.link = two.link = two.up = false;
+		step(one);
+		now += 30;
+		take_back(one, kea_file(one, 100));
+		step(one);
+		step(one);
+		one.back = null;
+
+		// Also when the service starts again
+		one.memory = pairing.load_memory(one.ctx);
+
+		for (let i = 0; i < 30; i++) {
+			now += 30;
+			step(one);
+		}
+
+		equal([ lease_of(one), one.memory.words.dhcp4.state ], [ 100, 'waits' ]);
+		two.up = one.link = two.link = true;
+		rounds(one, two, 6);
+		// The change that gave way to the later one is told, though it was taken back since.
+		equal([ lease_of(one), lease_of(two), verdict(one).level, length(verdict(one).lost) ],
+			same ? [ 200, 200, 'ok', 0 ] : [ 300, 300, 'ok', 1 ]);
+	}
+});
+
+test('a change that the partner has just applied is not undone while its servers find each other', () => {
+	let nodes = joined(), one = nodes[0], two = nodes[1];
+
+	edit(one, kea_file(one, 200));
+	rounds(one, two, 2);
+	now += 60;
+	edit(two, kea_file(two, 200));
+	two.starting = true;
+	apply(two);
+	rounds(one, two, 2);
+	equal([ two.memory.words.dhcp4.state, two.memory.words.dhcp4.made ], [ 'starting', true ]);
+	take_back(one, kea_file(one, 100));
+	step(one);
+	carry(one, two);
+	equal([ lease_of(one), one.memory.words.dhcp4.state ], [ 100, 'waits' ]);
+	two.starting = false;
+	rounds(one, two, 5);
+	equal([ lease_of(one), lease_of(two), verdict(one).level, two.memory.words.dhcp4.made ], [ 200, 200, 'ok', false ]);
+
+	// With one more change on top of it nobody can tell on this node, and the other one says what it lost.
+	nodes = joined();
+	one = nodes[0];
+	two = nodes[1];
+	edit(one, kea_file(one, 200));
+	rounds(one, two, 2);
+	now += 60;
+	edit(two, kea_file(two, 200));
+	apply(two);
+	rounds(one, two, 3);
+	now += 60;
+	edit(one, kea_file(one, 210));
+	rounds(one, two, 3);
+	take_back(one, kea_file(one, 100));
+	rounds(one, two, 5);
+	equal([ lease_of(one), lease_of(two), map(verdict(two).lost, entry => [ entry.node, entry.item, entry.by, entry.backup != '' ]) ],
+		[ 100, 100, [ [ 'two', 'dhcp4', 'one', true ] ] ]);
+
+	// Once both run with a change it is that of both, and a later one replaces it without a word.
+	nodes = joined();
+	one = nodes[0];
+	two = nodes[1];
+	edit(one, kea_file(one, 200));
+	rounds(one, two, 2);
+	now += 60;
+	edit(two, kea_file(two, 200));
+	apply(two);
+	rounds(one, two, 2);
+	apply(one);
+	rounds(one, two, 3);
+	now += 60;
+	edit(one, kea_file(one, 210));
+	apply(one);
+	rounds(one, two, 5);
+	equal([ lease_of(two), length(verdict(two).lost) ], [ 210, 0 ]);
+});
+
+// Both files were applied, and changed once more before the service looked at Kea. Then
+// nobody can tell whether Kea has read the later ones, and the partner has changes, too.
+test('a node that cannot tell what Kea has read does not wait for that for ever', () => {
+	let has = node => [ lease_of(node), lease6_of(node), jsonc.parse(node.seen).config.Dhcp4['valid-lifetime'], json(node.six.seen).Dhcp6['valid-lifetime'] ];
+	let take_back6 = (node, content) => {
+		let from = config.revision(node.six.file);
+
+		fs.writefile(node.six.file + '.b', content);
+		node.back = { ...(node.back ?? {}), dhcp6: { from, to: config.revision(node.six.file + '.b') } };
+		fs.unlink(node.six.file + '.b');
+		edit6(node, content);
+	};
+	let nodes = joined6(), one = nodes[0], two = nodes[1];
+
+	now += 60;
+	edit(one, kea_file(one, 200));
+	edit6(one, kea_file6(one, 2000));
+	apply(one);
+	edit(one, kea_file(one, 210));
+	edit6(one, kea_file6(one, 2100));
+	rounds(one, two, 3);
+	now += 20;
+	edit(two, kea_file(two, 300));
+	edit6(two, kea_file6(two, 3000));
+	apply(two);
+	rounds(one, two, 3);
+	take_back(one, kea_file(one, 200));
+	take_back6(one, kea_file6(one, 2000));
+	rounds(one, two, 5);
+	equal([ has(one), has(two), verdict(one).level ], [ [ 300, 3000, 300, 3000 ], [ 300, 3000, 300, 3000 ], 'ok' ]);
+
+	// The partner has only saved its change for DHCPv6: that of DHCPv4 does not wait for it.
+	nodes = joined6();
+	one = nodes[0];
+	two = nodes[1];
+	now += 60;
+	edit6(one, kea_file6(one, 2000));
+	apply(one);
+	edit6(one, kea_file6(one, 2100));
+	rounds(one, two, 3);
+	now += 20;
+	edit(two, kea_file(two, 300));
+	apply(two);
+	step(two);
+	step(two);
+	edit6(two, kea_file6(two, 3000));
+	take_back6(one, kea_file6(one, 2000));
+	rounds(one, two, 5);
+	equal([ has(one), codes(verdict(one)) ], [ [ 300, 2000, 300, 2000 ], [ 'two:dhcp6:not-applied:wait' ] ]);
+});
+
+test('a Kea that has read its file is believed when its answer to that was lost', () => {
+	// It takes longer than anybody waits for an answer, it does so at once and the answer
+	// is lost all the same, or it does not do it at all.
+	for (let how in [ 'late', 'at once', 'never' ]) {
+		let nodes = joined(), one = nodes[0], two = nodes[1];
+		let command = one.env.command;
+		let told = () => length(filter(one.commands, one => one == 'config-reload'));
+
+		one.env.command = (item, order) => {
+			if (order.command != 'config-reload')
+				return command(item, order);
+
+			if (how == 'at once' && told())
+				return command(item, order);
+
+			push(one.commands, order.command);
+			now += how == 'late' ? 2 : 0;
+
+			if (how != 'never')
+				one.read();
+
+			return { error: 'no-reply' };
+		};
+		now += 60;
+		edit(one, kea_file(one, 200));
+		one.read();
+		rounds(one, two, 1);
+		equal([ told(), one.memory.words.dhcp4.state, lease_of(two) ], [ 1, 'written', 100 ], how);
+		now += 20;
+		rounds(one, two, 1);
+		equal([ told(), one.memory.words.dhcp4.state ], [ 1, how == 'late' ? 'runs' : 'written' ], how);
+
+		for (let i = 0; i < 6; i++) {
+			now += 40;
+			rounds(one, two, 1);
+		}
+
+		equal([ told(), one.memory.words.dhcp4.state, lease_of(two) ],
+			{ late: [ 1, 'runs', 200 ], 'at once': [ 2, 'runs', 200 ], never: [ 3, 'written', 100 ] }[how], how);
+	}
+});
+
+test('a change that was saved while a slow Kea came up is not applied by the service', () => {
+	for (let times in [ 1, 2 ]) {
+		let nodes = joined(), one = nodes[0], two = nodes[1];
+
+		now += 30;
+		edit(one, kea_file(one, 200));
+		apply(one);
+
+		if (times == 2)
+			apply(one);
+
+		// In the second in which Kea gets to read its file, and just before or after that
+		one.loaded = now + 1;
+		edit(one, kea_file(one, 300));
+		rounds(one, two, 4);
+		now += 60;
+		rounds(one, two, 2);
+		equal([ jsonc.parse(one.seen).config.Dhcp4['valid-lifetime'], lease_of(two), codes(verdict(one)) ],
+			[ 200, 100, [ 'one:dhcp4:not-applied:wait' ] ], `${times}`);
+		ok(!('config-reload' in one.commands), `${times}`);
+	}
+});
+
+// The second Apply finds nothing to do, and procd leaves the process alone.
+test('a file that is again what was applied twice goes to the partner', () => {
+	for (let slow in [ false, true ]) {
+		let nodes = joined(), one = nodes[0], two = nodes[1];
+
+		now += 30;
+		edit(one, kea_file(one, 200));
+		apply(one);
+		now += 1;
+		apply(one);
+		save(one, kea_file(one, 300));
+
+		if (slow)
+			one.read();
+
+		now += 8;
+		take_back(one, kea_file(one, 200));
+		now += 8;
+		rounds(one, two, 4);
+
+		// Kea has read the later one, and says so.
+		equal([ jsonc.parse(one.seen).config.Dhcp4['valid-lifetime'], lease_of(two), codes(verdict(one)) ],
+			slow ? [ 300, 100, [ 'one:dhcp4:not-applied:wait' ] ] : [ 200, 200, [] ]);
+	}
+});
+
+test('a node goes back to what was applied, also when a change after that was taken back', () => {
+	for (let taken in [ true, false ]) {
+		let nodes = crossed(node => {
+			edit(node, kea_file(node, 189));
+			apply(node);
+			edit(node, kea_file(node, 195));
+			step(node);
+		}), one = nodes[0], two = nodes[1];
+
+		// Not taken back, nobody saw Kea with 189, and 110 is the last one it is known to run with.
+		if (taken)
+			take_back(one, kea_file(one, 189));
+
+		carry(two, one);
+		rounds(one, two, 4);
+		equal([ one.up, lease_of(two), codes(verdict(two)) ], [ true, 200, [ 'one:dhcp4:does-not-run:bad' ] ]);
+		equal([ lease_of(one), length(verdict(one).lost) ], taken ? [ 189, 0 ] : [ 110, 1 ]);
+	}
+});
+
+test('what a slow Kea read of another change waits, and Kea is not told to read the file', () => {
+	let nodes = joined(), one = nodes[0], two = nodes[1];
+
+	edit(one, kea_file(one, 200));
+	apply(one);
+	edit(one, kea_file(one, 300));
+	one.read();
+	rounds(one, two, 1);
+	take_back(one, kea_file(one, 200));
+	rounds(one, two, 4);
+	equal([ jsonc.parse(one.seen).config.Dhcp4['valid-lifetime'], codes(verdict(one)) ], [ 300, [ 'one:dhcp4:not-applied:wait' ] ]);
+	ok(!('config-reload' in one.commands));
+});
+
+test('a file that is again what Kea was started with goes to the partner', () => {
+	let nodes = joined(), one = nodes[0], two = nodes[1];
+
+	// Applied, and changed once more before the service looked at Kea
+	edit(one, kea_file(one, 200));
+	apply(one);
+	edit(one, kea_file(one, 300));
+	rounds(one, two, 3);
+	equal(codes(verdict(one)), [ 'one:dhcp4:not-applied:wait' ]);
+	take_back(one, kea_file(one, 200));
+	rounds(one, two, 4);
+	equal([ lease_of(two), verdict(one).level ], [ 200, 'ok' ]);
+
+	// A process that is slow to start may have read the later one.
+	nodes = joined();
+	one = nodes[0];
+	two = nodes[1];
+	edit(one, kea_file(one, 200));
+	apply(one);
+	edit(one, kea_file(one, 300));
+	one.read();
+	rounds(one, two, 1);
+	take_back(one, kea_file(one, 200));
+	rounds(one, two, 4);
+	ok(jsonc.parse(one.seen).config.Dhcp4['valid-lifetime'] == lease_of(two) || length(codes(verdict(one))), 'what two has was in force on one');
+});
+
+// A process that is slow to start reads a later change, which is taken back: with more in
+// it than in the file, or with all that is in the file only in a comment.
+test('what a slow Kea may have read is not taken for the file that came back', () => {
+	let with_timer = (node, lease, timer, comment) => {
+		let parsed = jsonc.parse(kea_file(node, lease)).config;
+
+		parsed.Dhcp4['renew-timer'] = timer;
+
+		return jsonc.stringify(parsed) + (comment ?? '');
+	};
+	let runs = node => {
+		let has = jsonc.parse(node.seen).config.Dhcp4;
+
+		return [ has['valid-lifetime'], has['renew-timer'] ];
+	};
+
+	for (let row in [ [ [ 200, 50 ], [ 200, 99 ] ], [ [ 100, 50, '// a remark\n' ], [ 999, 50 ] ] ]) {
+		let nodes = joined(), one = nodes[0], two = nodes[1];
+		let wanted = with_timer(one, ...row[0]);
+
+		edit(one, with_timer(one, 100, 50));
+		apply(one);
+		rounds(one, two, 4);
+		equal(verdict(one).level, 'ok');
+
+		edit(one, wanted);
+		apply(one);
+		edit(one, with_timer(one, ...row[1]));
+		one.read();
+		rounds(one, two, 1);
+
+		// Without the partner Kea has to go on, and nothing is said that is not so.
+		one.link = two.link = false;
+		take_back(one, wanted);
+		step(one);
+		equal([ runs(one), one.memory.words.dhcp4.state ], [ row[1], 'written' ]);
+
+		one.link = two.link = true;
+		rounds(one, two, 4);
+		equal([ runs(one), verdict(one).level ], [ slice(row[0], 0, 2), 'ok' ]);
+	}
+});
+
 // What the clock, Kea and the service say of a history with known times, in
 // seconds since the start of the system:
 //   steps     [ { t, by } ], when the clock was set
@@ -5034,6 +6290,936 @@ test('what came first is told right, whenever the clock was set', () => {
 	}
 
 	ok(counts.read > 2000 && counts.started > 2000 && counts.cold > 2000 && counts.set > 5000 && counts.unseen > 1000, sprintf('%J', counts));
+});
+
+// The answer of Kea to "config-reload" is lost; "late" it reads the file all the same.
+let lossy = (node, late) => {
+	let command = node.env.command;
+
+	node.env.command = (item, order) => {
+		if (order.command != 'config-reload')
+			return command(item, order);
+
+		push(node.commands, order.command);
+		now += 2;
+
+		if (late)
+			node.read();
+
+		return { error: 'no-reply' };
+	};
+};
+
+test('a change that is saved after Kea was told to read the one before is not applied', () => {
+	for (let looked in [ true, false ]) {
+		let nodes = joined(), one = nodes[0], two = nodes[1];
+
+		lossy(one, true);
+		now += 60;
+		edit(one, kea_file(one, 200));
+		one.read();
+		rounds(one, two, 1);
+		equal(one.memory.words.dhcp4.state, 'written');
+
+		if (looked) {
+			now += 20;
+			rounds(one, two, 1);
+		}
+
+		edit(one, kea_file(one, 300));
+		now += 20;
+		rounds(one, two, 3);
+		equal([ jsonc.parse(one.seen).config.Dhcp4['valid-lifetime'], one.memory.words.dhcp4.state, lease_of(two) != 300 ],
+			[ 200, 'written', true ], `${looked}`);
+	}
+});
+
+test('a file that Kea refused to load is not taken for one that it runs with', () => {
+	// With the hash of its configuration Kea says itself that it is the one before.
+	for (let hashes in [ true, false ]) {
+		let nodes = joined(), one = nodes[0], two = nodes[1];
+
+		one.hashes = hashes;
+		edit(one, kea_file(one, 200));
+		one.unloadable = true;
+
+		// procd leaves the process alone: it was started with these bytes once.
+		one.env.reload = () => {
+			now++;
+			one.asked = { at: now, sig: config.revision(one.file) };
+		};
+		apply(one);
+		now += 10;
+		rounds(one, two, 6);
+		equal([ codes(verdict(two)), lease_of(two) ], [ [ 'one:dhcp4:not-loaded:bad', 'two:dhcp4:author:wait' ], 100 ], `${hashes}`);
+	}
+});
+
+test('a change that is saved while a slow Kea came up is not applied, however slow', () => {
+	for (let seconds in [ 1, 4, 6, 8 ]) {
+		let nodes = joined(), one = nodes[0], two = nodes[1];
+
+		now += 30;
+		edit(one, kea_file(one, 200));
+		apply(one);
+
+		// Kea gets to read its file so long after its start, and somebody saves the next one before.
+		now += seconds - 1;
+		edit(one, kea_file(one, 300));
+		one.loaded = now;
+		rounds(one, two, 4);
+		now += 60;
+		rounds(one, two, 2);
+		equal([ seconds, lease_of(two), codes(verdict(one)) ], [ seconds, 100, [ 'one:dhcp4:not-applied:wait' ] ]);
+	}
+});
+
+test('a file that Kea refused to load is not tried again by itself', () => {
+	let nodes = joined(), one = nodes[0], two = nodes[1];
+	let told = () => length(filter(one.commands, name => name == 'config-reload'));
+
+	edit(one, kea_file(one, 200));
+	one.unloadable = true;
+	one.env.reload = () => {
+		now++;
+		one.asked = { at: now, sig: config.revision(one.file) };
+	};
+	apply(one);
+
+	for (let i = 0; i < 5; i++) {
+		now += 40;
+		rounds(one, two, 1);
+	}
+
+	equal([ told(), codes(verdict(one))[0] ], [ 1, 'one:dhcp4:not-loaded:bad' ]);
+});
+
+test('a reading that may have been before Kea was told to read the file proves nothing', () => {
+	let nodes = joined(), one = nodes[0], two = nodes[1];
+
+	one.hashes = false;
+	one.clock = 100;
+	edit(one, kea_file(one, 150));
+	apply(one);
+	rounds(one, two, 4);
+	equal([ lease_of(two), verdict(one).level ], [ 150, 'ok' ]);
+
+	// Set back, the clock shows the time of that reading once more.
+	one.clock = 0;
+	rounds(one, two, 1);
+	edit(one, kea_file(one, 200));
+	one.env.reload = () => {
+		now++;
+		one.asked = { at: now, sig: config.revision(one.file) };
+	};
+	lossy(one, false);
+	apply(one);
+
+	for (let i = 0; i < 12; i++) {
+		now += 10;
+		rounds(one, two, 1);
+		equal([ i, one.memory.words.dhcp4.state, lease_of(two) ], [ i, 'written', 150 ]);
+	}
+});
+
+test('a node goes back to what was applied twice, when a change after that was taken back', () => {
+	for (let times in [ 1, 2 ]) {
+		let nodes = crossed(node => {
+			edit(node, kea_file(node, 189));
+
+			for (let i = 0; i < times; i++) {
+				apply(node);
+				now++;
+			}
+
+			edit(node, kea_file(node, 195));
+			step(node);
+		}), one = nodes[0], two = nodes[1];
+
+		take_back(one, kea_file(one, 189));
+
+		// procd is known to have left the process alone after that.
+		now += 10;
+		carry(two, one);
+		rounds(one, two, 4);
+		equal([ times, one.up, lease_of(one), lease_of(two), codes(verdict(two)), length(verdict(one).lost) ],
+			[ times, true, 189, 200, [ 'one:dhcp4:does-not-run:bad' ], 0 ]);
+	}
+});
+
+test('Kea is not told to read a file for another daemon while the partner cannot stand in', () => {
+	let nodes = joined6(), one = nodes[0], two = nodes[1];
+	let told = 0, command = one.env.command;
+
+	one.env.command = (item, order) => {
+		told += item == 'dhcp6' && order.command == 'config-reload';
+
+		return command(item, order);
+	};
+	now += 60;
+	edit6(one, kea_file6(one, 2000));
+	apply(one);
+	edit6(one, kea_file6(one, 2100));
+	rounds(one, two, 3);
+	now += 20;
+	edit(two, kea_file(two, 300));
+	apply(two);
+	step(two);
+	step(two);
+	edit6(two, kea_file6(two, 3000));
+
+	// Taken back, nobody can tell which one Kea has read. The other server for DHCPv6 is down.
+	let from = config.revision(one.six.file);
+
+	fs.writefile(one.six.file + '.b', kea_file6(one, 2000));
+	one.back = { dhcp6: { from, to: config.revision(one.six.file + '.b') } };
+	fs.unlink(one.six.file + '.b');
+	edit6(one, kea_file6(one, 2000));
+	two.six.up = false;
+	rounds(one, two, 5);
+	equal([ told, lease_of(one), one.memory.words.dhcp4.code ], [ 0, 100, 'unapplied' ]);
+	two.six.up = true;
+	rounds(one, two, 5);
+	equal([ told, lease_of(one), lease6_of(one) ], [ 1, 300, 2000 ]);
+});
+
+test('a version that the application may not write is refused with the reason, and not tried for ever', () => {
+	let nodes = joined(), one = nodes[0], two = nodes[1];
+	let parsed = jsonc.parse(kea_file(two, 200)).config;
+
+	push(parsed.Dhcp4['hooks-libraries'], { library: '/usr/lib/kea/hooks/libdhcp_run_script.so', parameters: { name: '/tmp/any.sh' } });
+	edit(two, jsonc.stringify(parsed));
+	apply(two);
+	rounds(one, two, 4);
+	equal([ lease_of(one), one.memory.words.dhcp4.state, one.memory.words.dhcp4.code ], [ 100, 'refused', 'invalid' ]);
+	ok(index(one.memory.words.dhcp4.detail, 'run_script') >= 0, one.memory.words.dhcp4.detail);
+});
+
+test('Kea is not told to read a file that a page looks after, nor while the partner cannot stand in', () => {
+	for (let how in [ 'watched', 'away', 'watched, and the file of the start' ]) {
+		let nodes = joined(), one = nodes[0], two = nodes[1];
+		let watched = index(how, 'watched') == 0, file = watched && how != 'watched' ? 100 : 200;
+
+		edit(one, kea_file(one, 200));
+
+		// Kea may have got anything in between.
+		if (file == 100) {
+			now++;
+			one.read();
+			edit(one, kea_file(one, 100));
+		}
+
+		// procd leaves the daemon alone.
+		now++;
+		one.asked = { at: now, since: now, sig: config.revision(one.file), watched };
+
+		let command = one.env.command, sent = 0;
+
+		one.env.command = (item, order) => {
+			sent += order.command == 'config-reload';
+
+			return command(item, order);
+		};
+		two.up = watched;
+
+		for (let i = 0; i < 6; i++) {
+			now += 10;
+			rounds(one, two, 1);
+			equal([ how, i, sent, one.memory.words.dhcp4.state, lease_of(two) ], [ how, i, 0, 'written', 100 ]);
+		}
+
+		// One that nobody looks after is told as soon as the partner is back.
+		two.up = true;
+		now += 10;
+		rounds(one, two, 4);
+		equal([ how, sent, lease_of(two) ], watched ? [ how, 0, 100 ] : [ how, 1, 200 ]);
+	}
+});
+
+test('a version of the partner may name a secret-file elsewhere, as it does there', () => {
+	let nodes = joined(), one = nodes[0], two = nodes[1];
+
+	edit(one, replace(kea_file(one, 300), '"valid-lifetime"', '"user-context": { "secret-file": "/etc/keys/a.key" }, "valid-lifetime"'));
+	apply(one);
+	rounds(one, two, 4);
+	equal([ lease_of(two), two.memory.words.dhcp4.state ], [ 300, 'runs' ]);
+});
+
+// Both nodes save the same change, and only the first one applies it.
+function same_on_both(first) {
+	let nodes = joined(), one = nodes[0], two = nodes[1];
+
+	now += 300;
+
+	for (let node in (first == 'one' ? [ one, two ] : [ two, one ])) {
+		now += 60;
+		edit(node, kea_file(node, 200));
+		rounds(one, two, 2);
+	}
+
+	now += 5;
+	apply(one);
+	rounds(one, two, 4);
+	now += 60;
+	rounds(one, two, 2);
+
+	return nodes;
+}
+
+test('a node that comes back to its own change made it, whatever was saved there meanwhile', () => {
+	for (let first in [ 'one', 'two' ])
+		for (let between in [ 100, 250 ])
+			for (let taken in [ true, false ])
+				for (let restarted in [ '', 'before', 'between' ]) {
+					let nodes = same_on_both(first), one = nodes[0], two = nodes[1];
+
+					if (restarted == 'before')
+						one.memory = pairing.load_memory(one.ctx);
+
+					edit(one, kea_file(one, between));
+					rounds(one, two, 2);
+					now += 60;
+
+					if (restarted == 'between')
+						one.memory = pairing.load_memory(one.ctx);
+
+					(taken ? take_back : edit)(one, kea_file(one, 200));
+					rounds(one, two, 3);
+					now += 60;
+					take_back(two, kea_file(two, 100));
+					rounds(one, two, 6);
+					now += 60;
+					rounds(one, two, 3);
+					equal([ lease_of(one), lease_of(two), jsonc.parse(one.seen).config.Dhcp4['valid-lifetime'], verdict(one).lost ],
+						[ 200, 200, 200, [] ], sprintf('%J', [ first, between, taken, restarted ]));
+				}
+});
+
+test('a node that comes back to its own change made it, also when the partner has saved it once more', () => {
+	for (let first in [ 'one', 'two' ]) {
+		let nodes = same_on_both(first), one = nodes[0], two = nodes[1];
+
+		for (let edited in [ [ 0, 250 ], [ 1, 260 ], [ 1, 200 ], [ 0, 200 ] ]) {
+			now += 60;
+			edit(nodes[edited[0]], kea_file(nodes[edited[0]], edited[1]));
+			rounds(one, two, 3);
+		}
+
+		now += 60;
+		take_back(two, kea_file(two, 100));
+		rounds(one, two, 6);
+		now += 60;
+		rounds(one, two, 3);
+		equal([ first, lease_of(one), lease_of(two), verdict(one).lost ], [ first, 200, 200, [] ]);
+	}
+});
+
+test('an applied change that goes with one the partner takes back is told, with the backup that has it', () => {
+	let backup_of = (node, found) =>
+		jsonc.parse(fs.readfile(`${node.ctx.backup_dir}/kea-dhcp4.${found.lost[0]?.backup}.conf`)).config.Dhcp4['valid-lifetime'];
+
+	for (let how in [ 'one', 'two', 'one, restarted', 'two, restarted' ])
+		for (let course in [ [ [ 1, 250 ] ], [ [ 1, 250 ], [ 0, 250 ] ], [ [ 0, 250 ], [ 1, 250 ] ], [ [ 1, 250 ], [ 1, 200 ] ],
+			[ [ 1, 250 ], [ 1, 260 ] ], [ [ 0, 250 ], [ 0, 200 ], [ 1, 260 ] ] ]) {
+			let nodes = same_on_both(split(how, ',')[0]), one = nodes[0], two = nodes[1];
+			let at = pair.edited_at(one.memory.known.dhcp4);
+
+			if (how != split(how, ',')[0])
+				one.memory = pairing.load_memory(one.ctx);
+
+			for (let edited in course) {
+				now += 60;
+				edit(nodes[edited[0]], kea_file(nodes[edited[0]], edited[1]));
+				rounds(one, two, 2);
+
+				if (!edited[0] && edited[1] == 200)
+					at = pair.edited_at(one.memory.known.dhcp4);
+			}
+
+			now += 60;
+			take_back(two, kea_file(two, 100));
+			rounds(one, two, 6);
+			now += 60;
+			rounds(one, two, 3);
+
+			let found = verdict(one), what = sprintf('%J', [ how, course ]);
+
+			equal(lease_of(one), lease_of(two), what);
+
+			if (lease_of(one) == 200)
+				equal(found.lost, [], what);
+			else
+				equal([ lease_of(one), map(found.lost, entry => [ entry.node, entry.by, entry.time == at ]), backup_of(one, found) ],
+					[ 100, [ [ 'one', 'two', true ] ], 200 ], what);
+		}
+});
+
+test('a change that ran on the partner and was put back there on purpose is not told as lost', () => {
+	for (let back in [ 100, 300 ]) {
+		let nodes = joined(), one = nodes[0], two = nodes[1];
+
+		now += 300;
+		edit(one, kea_file(one, 200));
+		apply(one);
+		step(one);
+		step(one);
+		carry(one, two);
+
+		// Nothing of the other node gets here.
+		step(two);
+		step(two);
+		equal(two.memory.words.dhcp4.state, 'runs');
+		now += 600;
+		edit(two, kea_file(two, back));
+		apply(two);
+		step(two);
+		step(two);
+		now += 60;
+		carry(two, one);
+		rounds(one, two, 5);
+		equal([ lease_of(one), lease_of(two), verdict(one).lost ], [ back, back, [] ]);
+	}
+});
+
+test('a moment of another clock, and a restart of the service', () => {
+	for (let by in [ 10, -10, 3600, -3600 ]) {
+		let nodes = joined(), one = nodes[0], two = nodes[1];
+
+		now += 60;
+		send(one, two, 200);
+		one.asked = null;
+		now += 30;
+		rounds(one, two, 2);
+		one.clock = by;
+		save(one, kea_file(one, 300));
+		one.clock = 0;
+		rounds(one, two, 1);
+		equal([ one.memory.words.dhcp4.state, lease_of(two) ], [ 'written', 200 ], `${by}`);
+
+		// Later Kea reads another file, which is none of the changes here.
+		one.memory = pairing.load_memory(one.ctx);
+		now += 5;
+		one.seen = replace(one.seen, '"valid-lifetime"', '"cache-threshold": 0.3, "valid-lifetime"');
+		one.loaded = now;
+		one.read_at = one.clock;
+		rounds(one, two, 3);
+		equal([ one.memory.words.dhcp4.state, lease_of(two) ], [ 'written', 200 ], `${by} later`);
+	}
+});
+
+// As the service does: the clock every two seconds, and the rest once a minute when
+// nothing changes
+function serve(nodes, seconds) {
+	for (let until = now + seconds; now < until; ) {
+		now += 2;
+
+		for (let node in nodes) {
+			let last = node.service ??= { seen: null, next: 0 };
+
+			if (pairing.watch_clock(node.env, node.memory))
+				last.next = 0;
+
+			let seen = join('|', [ config.stat_revision(pairing.shared_file(node.ctx)), config.stat_revision(node.file), sprintf('%J', node.asked) ]);
+
+			if (seen != last.seen || now >= last.next) {
+				last.seen = seen;
+				last.at = now;
+				last.settled = step(node).settled;
+				last.next = now + (last.settled ? 60 : 2);
+			}
+
+			carry(node, node.other);
+		}
+	}
+}
+
+test('a change in a moment of another clock is only saved, also between two looks that are a minute apart', () => {
+	for (let by in [ 0, -5, -13, -16, -20, -28, -31, -40, -900, 16, 900 ]) {
+		let nodes = joined(), one = nodes[0], two = nodes[1];
+
+		one.asked = two.asked = null;
+		now += 100;
+		one.start();
+		two.start();
+		serve(nodes, 200);
+
+		while (now != one.service.at || !one.service.settled)
+			serve(nodes, 2);
+
+		serve(nodes, 16);
+		now++;
+		one.start();
+		now--;
+		serve(nodes, 14);
+		now++;
+		one.clock = by;
+		save(one, kea_file(one, 200));
+		one.clock = 0;
+		now--;
+		serve(nodes, 40);
+		equal([ by, one.memory.words.dhcp4.state, lease_of(two) ], [ by, 'written', 100 ]);
+	}
+});
+
+test('a file that nobody could read for a while counts as changed when it was', () => {
+	let nodes = joined(), one = nodes[0], two = nodes[1];
+
+	one.asked = null;
+	now += 100;
+	one.start();
+	serve(nodes, 100);
+	save(one, kea_file(one, 200));
+
+	// The clock is looked at, and the file is not.
+	for (let i = 0; i < 10; i++) {
+		now += 2;
+		pairing.watch_clock(one.env, one.memory);
+	}
+
+	one.start();
+	now += 2;
+	serve(nodes, 20);
+	equal([ one.memory.words.dhcp4.state, lease_of(two) ], [ 'runs', 200 ]);
+});
+
+// procd compares with the bytes of the last start, and not with what Kea was given since.
+function with_procd(node) {
+	node.bytes = node.seen;
+	node.env.reload = () => {
+		node.reloads++;
+		now++;
+
+		let sig = config.revision(node.file);
+
+		node.asked = { at: now, sig, since: node.asked?.sig == sig ? node.asked.since : now };
+
+		if (fs.readfile(node.file) != node.bytes) {
+			node.start();
+			node.bytes = node.seen;
+		}
+	};
+}
+
+test('a port that was changed without a start of Kea, and is changed back, gets the servers together again', () => {
+	let nodes = joined(), one = nodes[0], two = nodes[1];
+	let port = node => match(node.seen, /:(80[0-9]+)\//)[1];
+
+	with_procd(one);
+	with_procd(two);
+	now += 100;
+	rounds(one, two, 2);
+
+	// A script writes the file, and has Kea read it over its socket.
+	edit(two, kea_file(two, 100, { port: 8005 }));
+	now += 3;
+	two.read();
+	now += 3;
+	rounds(one, two, 4);
+	now += 100;
+	rounds(one, two, 4);
+	equal([ codes(verdict(one)), talks(one), port(one), port(two) ], [ [], true, '8005', '8005' ]);
+
+	now += 100;
+	edit(one, kea_file(one, 100));
+	apply(one);
+	rounds(one, two, 6);
+	now += 100;
+	rounds(one, two, 6);
+	equal([ codes(verdict(one)), talks(one), port(one), port(two) ], [ [], true, '8001', '8001' ]);
+});
+
+function backup_of(node, entry) {
+	return jsonc.parse(fs.readfile(`${node.ctx.backup_dir}/kea-dhcp4.${entry?.backup}.conf`) ?? '')?.config?.Dhcp4?.['valid-lifetime'];
+}
+
+test('an applied change is told as undone, also when the partner had made the text of before', () => {
+	for (let quick in [ true, false ]) {
+		let nodes = joined(), one = nodes[0], two = nodes[1];
+		let next = () => {
+			edit(two, kea_file(two, 200));
+			step(two);
+		};
+
+		// Save & Apply on two, and the next Save there while one still takes that
+		now += 100;
+		edit(two, kea_file(two, 150));
+		apply(two);
+		step(two);
+		step(two);
+		carry(two, one);
+
+		if (quick)
+			one.passes = () => {
+				one.passes = null;
+				next();
+			};
+
+		step(one);
+		carry(one, two);
+		rounds(one, two, 3);
+
+		if (!quick)
+			next();
+
+		rounds(one, two, 3);
+		equal([ quick, lease_of(one), lease_of(two), two.memory.words.dhcp4.state ], [ quick, 150, 200, 'written' ]);
+
+		// The same change on one, with Save & Apply
+		now += 60;
+		edit(one, kea_file(one, 200));
+		apply(one);
+		rounds(one, two, 4);
+		equal([ quick, one.memory.words.dhcp4.state, two.memory.words.dhcp4.state ], [ quick, 'runs', 'written' ]);
+
+		// One more Save on two, and Revert to what Kea ran with there all along
+		now += 60;
+		edit(two, kea_file(two, 250));
+		rounds(one, two, 2);
+		now += 60;
+		take_back(two, kea_file(two, 150));
+		rounds(one, two, 6);
+
+		let lost = verdict(one).lost;
+
+		equal([ quick, lease_of(one), lease_of(two), map(lost, entry => [ entry.node, entry.by, backup_of(one, entry) ]) ],
+			[ quick, 150, 150, [ [ 'one', 'two', 200 ] ] ]);
+	}
+});
+
+test('an applied change and a saved one that both go are both told', () => {
+	for (let restarted in [ false, true ]) {
+		let nodes = same_on_both('one'), one = nodes[0], two = nodes[1];
+		let applied = pair.edited_at(one.memory.known.dhcp4);
+
+		now += 60;
+		edit(one, kea_file(one, 250));
+		rounds(one, two, 2);
+
+		let saved = pair.edited_at(one.memory.known.dhcp4);
+
+		if (restarted)
+			one.memory = pairing.load_memory(one.ctx);
+
+		now += 60;
+		edit(two, kea_file(two, 260));
+		rounds(one, two, 2);
+		now += 60;
+		take_back(two, kea_file(two, 100));
+		rounds(one, two, 6);
+
+		let lost = verdict(one).lost;
+
+		equal([ restarted, lease_of(one), map(lost, entry => [ entry.time, backup_of(one, entry) ]), length(uniq(map(lost, entry => entry.at))) ],
+			[ restarted, 100, [ [ saved, 250 ], [ applied, 200 ] ], 2 ]);
+
+		// Read by a user, they are gone, and nothing keeps their backups any more.
+		pairing.request(one.ctx, 'seen', lost);
+		rounds(one, two, 2);
+		equal(verdict(one).lost, []);
+	}
+});
+
+test('a version is not taken when there is no room for both notes', () => {
+	let nodes = same_on_both('one'), one = nodes[0], two = nodes[1];
+
+	now += 60;
+	edit(one, kea_file(one, 250));
+	rounds(one, two, 2);
+	now += 60;
+	edit(two, kea_file(two, 260));
+	rounds(one, two, 2);
+	one.memory.lost = map(split(rtrim(sprintf('%031d', 0)), ''), (zero, i) => ({ item: 'dhcp6', time: 1, at: now + 1000 - i, by: 'two', backup: '' }));
+	equal(length(one.memory.lost), 31);
+	now += 60;
+	take_back(two, kea_file(two, 100));
+	rounds(one, two, 6);
+	equal([ lease_of(one), one.memory.words.dhcp4.code, length(one.memory.lost) ], [ 250, 'conflicts-full', 31 ]);
+	pop(one.memory.lost);
+	rounds(one, two, 6);
+	equal([ lease_of(one), length(verdict(two).lost) ], [ 100, 32 ]);
+});
+
+// Both save one more change on top of that, which waits on both. Then the other one takes
+// back all of it.
+function taken_back(meanwhile, crash) {
+	let nodes = same_on_both('one'), one = nodes[0], two = nodes[1];
+	let applied = pair.edited_at(one.memory.known.dhcp4);
+
+	now += 60;
+	edit(two, kea_file(two, 250));
+	rounds(one, two, 2);
+	now += 60;
+	one.crashes = crash;
+	edit(one, kea_file(one, 250));
+	rounds(one, two, 2);
+	meanwhile(one, two);
+	now += 60;
+	take_back(two, kea_file(two, 100));
+	rounds(one, two, 6);
+
+	return { one, two, applied, told: () => map(verdict(one).lost, entry => [ entry.time == applied, backup_of(one, entry) ]) };
+}
+
+test('the backup of an applied change that goes has that one, also when Kea does not run', () => {
+	for (let how, meanwhile in {
+		runs: () => null,
+		died: (one, two) => {
+			apply(one);
+			rounds(one, two, 2);
+			equal(one.memory.words.dhcp4.code, 'not-running');
+		}
+	}) {
+		let found = taken_back(meanwhile, how == 'died' ? 250 : null);
+
+		equal([ how, lease_of(found.one), found.told() ], [ how, 100, [ [ true, 200 ] ] ]);
+	}
+
+	// Kea is stopped there, and the partner has one more change by then. Without a copy, or
+	// with one of something else, no backup is named, and not a wrong one.
+	for (let copy in [ true, false, null ]) {
+		let nodes = same_on_both('one'), one = nodes[0], two = nodes[1];
+		let applied = pair.edited_at(one.memory.known.dhcp4);
+
+		now += 60;
+		edit(one, kea_file(one, 250));
+		rounds(one, two, 2);
+		one.up = false;
+		rounds(one, two, 2);
+
+		let kept = fs.dirname(one.ctx.lock_file) + '/running-dhcp4';
+
+		if (copy === false)
+			fs.unlink(kept);
+		else if (copy == null)
+			fs.writefile(kept, kea_file(one, 210));
+
+		now += 60;
+		edit(two, kea_file(two, 260));
+		rounds(one, two, 2);
+		now += 60;
+		take_back(two, kea_file(two, 100));
+		rounds(one, two, 6);
+
+		let lost = verdict(one).lost;
+
+		equal([ copy, lease_of(one), one.up, map(lost, entry => [ entry.time == applied, backup_of(one, entry) ]) ],
+			[ copy, 100, false, [ [ false, 250 ], [ true, copy ? 200 : null ] ] ]);
+		equal(lost[1].backup != '', copy == true);
+	}
+});
+
+test('an applied change that a node goes back to is not told as gone, until it is', () => {
+	let found = taken_back(() => null, 100), one = found.one;
+
+	equal([ lease_of(one), one.up, jsonc.parse(one.seen).config.Dhcp4['valid-lifetime'], one.memory.words.dhcp4.state, found.told() ],
+		[ 200, true, 200, 'refused', [] ]);
+
+	one.crashes = null;
+	pairing.request(one.ctx, 'retry');
+	rounds(one, found.two, 5);
+	equal([ lease_of(one), found.told() ], [ 100, [ [ true, 200 ] ] ]);
+});
+
+test('switches that were applied are told as undone with what was applied', () => {
+	let nodes = joined(), one = nodes[0], two = nodes[1];
+	let set = (node, dhcp_ddns, ctrl_agent) => {
+		now += 60;
+		node.switched_at = now;
+		node.services = { dhcp6: false, dhcp_ddns, ctrl_agent };
+	};
+
+	for (let node in nodes) {
+		let own = node;
+
+		node.installed = [ 'dhcp_ddns', 'ctrl_agent' ];
+		node.running = [];
+		node.switched_at = 1000;
+		node.env.services_time = () => own.switched_at;
+	}
+
+	rounds(one, two, 3);
+	set(two, true, false);
+	rounds(one, two, 2);
+	set(one, true, false);
+	rounds(one, two, 2);
+	one.running = [ 'dhcp_ddns' ];
+	rounds(one, two, 3);
+	equal([ one.memory.words.services.state, two.memory.words.services.state ], [ 'runs', 'written' ]);
+
+	let applied = pair.edited_at(one.memory.known.services);
+
+	set(two, true, true);
+	rounds(one, two, 2);
+	set(one, true, true);
+	rounds(one, two, 2);
+
+	let from = two.services;
+
+	set(two, false, false);
+	two.back = { services: { from, to: two.services } };
+	rounds(one, two, 5);
+	equal([ one.services, map(verdict(one).lost, entry => [ entry.item, entry.node, entry.by, entry.time == applied, entry.services ]) ],
+		[ { dhcp6: false, dhcp_ddns: false, ctrl_agent: false },
+			[ [ 'services', 'one', 'two', true, { dhcp6: false, dhcp_ddns: true, ctrl_agent: false } ] ] ]);
+});
+
+test('a note that 0.17.4 left in a trial is told as well', () => {
+	let nodes = joined(), one = nodes[0], two = nodes[1];
+	let entry = { item: 'dhcp4', time: now, by: 'two', backup: '', at: now + 5 };
+
+	for (let kept in [ null, entry, [ { ran: false, note: entry } ] ]) {
+		let saved = json(fs.readfile(pairing.memory_file(one.ctx)));
+
+		saved.trial = { name: 'dhcp4', version: one.memory.known.dhcp4.version, author: 'two', written: config.revision(one.file),
+			backup: '', ran: null, errors: [], silent: false, dead: false, contact: false, lost: kept };
+		saved.lost = [];
+		fs.writefile(pairing.memory_file(one.ctx), sprintf('%J\n', saved));
+		one.memory = pairing.load_memory(one.ctx);
+		rounds(one, two, 1);
+		equal([ one.memory.trial, one.memory.lost ], [ null, kept ? [ entry ] : [] ]);
+	}
+});
+
+// Written in place, as large as before, and with the time it had: "touch -r", "tar" and
+// "rsync -t" do that. Only the time of the last change of any kind tells then, and with
+// two changes in one second not even that.
+test('a file that has the time and the size of before is another one all the same', () => {
+	let write = (node, content, at) => {
+		let time = fs.stat(node.file).mtime, sig = config.stat_revision(node.file);
+		let file = fs.open(node.file, 'w');
+
+		file.write(content);
+		file.close();
+		system(`touch -d @${time} ${node.file}`);
+		equal(config.stat_revision(node.file), sig);
+		node.env.changed = () => at;
+	};
+	// As the service does: a look every two seconds, and all of it once a minute
+	let look = (node, times) => {
+		for (let i = 0; i < times; i++) {
+			now += 2;
+			equal(pairing.watch_clock(node.env, node.memory), false);
+		}
+	};
+
+	for (let twice in [ false, true ])
+		for (let reads in [ true, false ]) {
+			let nodes = joined(), one = nodes[0], two = nodes[1];
+			let what = sprintf('%J', [ twice, reads ]);
+
+			now += 60;
+			edit(one, kea_file(one, 3600));
+
+			let at = now;
+
+			one.env.changed = () => at;
+			apply(one);
+			rounds(one, two, 1);
+
+			if (!twice) {
+				look(one, 5);
+				rounds(one, two, 3);
+				equal([ lease_of(two), verdict(one).level, one.memory.files.dhcp4.same ], [ 3600, 'ok', true ], what);
+				at = ++now;
+			}
+
+			write(one, kea_file(one, 3700), at);
+			look(one, 2);
+
+			if (reads)
+				one.read();
+
+			look(one, 25);
+			rounds(one, two, 4);
+
+			equal([ one.memory.words.dhcp4?.state, lease_of(two), codes(verdict(one)) ], reads ? [ 'runs', 3700, [] ] :
+				[ 'written', 3600, [ 'one:dhcp4:not-applied:wait' ] ], what);
+
+			// Other rights are a change of the file as well, and nobody has to read it again.
+			now += 60;
+			at = now;
+			one.env.changed = () => at;
+			look(one, 3);
+			rounds(one, two, 1);
+			equal([ one.memory.words.dhcp4?.state, lease_of(two), one.memory.files.dhcp4.at >= at ], [ reads ? 'runs' : 'written', reads ? 3700 : 3600, true ], what);
+
+			// It is not read at every look. This change could not be made: it has no time of its own.
+			let seen = one.memory.files.dhcp4.at;
+
+			write(one, kea_file(one, 3800), at);
+			look(one, 1);
+			equal(one.memory.files.dhcp4.at > seen, true, what);
+			write(one, kea_file(one, 3700), at);
+
+			// A change that no look has seen yet did not come before a process that is older.
+			now += 10;
+			look(one, 1);
+
+			let started = one.env.mono();
+
+			equal(pairing.started_after_change(one.env, one.memory, 'dhcp4', started), true, what);
+			now += 1;
+			write(one, kea_file(one, 3800), now);
+			equal(pairing.started_after_change(one.env, one.memory, 'dhcp4', started), false, what);
+			write(one, kea_file(one, 3700), now);
+
+			// The clock was set back, and the time of the file comes once more.
+			at = now + 20;
+			one.env.changed = () => at;
+			look(one, 9);
+			look(one, 1);
+			seen = one.memory.files.dhcp4.at;
+			write(one, kea_file(one, 3900), at);
+			look(one, 1);
+			equal([ one.memory.files.dhcp4.at, one.memory.files.dhcp4.at == seen ], [ seen, true ], what);
+
+			// So it is when no look came in that second, as the service was busy.
+			write(one, kea_file(one, 3700), now);
+			look(one, 5);
+			equal(one.memory.files.dhcp4.at > seen, true, what);
+			seen = one.memory.files.dhcp4.at;
+			at = now + 60;
+			one.env.changed = () => at;
+			look(one, 5);
+			write(one, kea_file(one, 3900), at);
+			now += 120;
+			look(one, 1);
+			equal(one.memory.files.dhcp4.at < now - 100, true, what);
+
+			// Nor is it read at each look when it is another one.
+			seen = one.memory.files.dhcp4.at;
+			look(one, 2);
+			write(one, kea_file(one, 3700), at);
+			look(one, 5);
+			equal(one.memory.files.dhcp4.at, seen, what);
+
+			// The clock comes to that second again after a look that was past it.
+			now += 60;
+			at = now;
+			one.env.changed = () => at;
+			write(one, kea_file(one, 3700), at);
+			look(one, 5);
+			seen = one.memory.files.dhcp4.at;
+			write(one, kea_file(one, 3900), at);
+			now -= 8;
+			look(one, 5);
+			equal(one.memory.files.dhcp4.at, seen, what);
+
+			// A look at a file that cannot be read tells nothing, and the next one tries again.
+			write(one, kea_file(one, 3700), at);
+			now += 60;
+			at = now;
+			one.env.changed = () => at;
+			fs.chmod(one.file, 0);
+			look(one, 5);
+			fs.chmod(one.file, 0o644);
+			now += 10;
+			look(one, 1);
+			equal(one.memory.files.dhcp4.at > now - 100, true, what);
+			seen = one.memory.files.dhcp4.at;
+			look(one, 1);
+			equal(one.memory.files.dhcp4.at > seen, true, what);
+		}
 });
 
 rm_rf(root);

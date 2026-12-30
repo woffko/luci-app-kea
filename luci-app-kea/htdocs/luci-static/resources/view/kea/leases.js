@@ -90,7 +90,7 @@ function renderFamily(family, data, now) {
 
 	if (data.truncated)
 		nodes.push(E("div", { "class": "alert-message info" },
-			E("p", {}, [ _("The first %d of %d leases are shown.").format(items.length, data.count) ])));
+			E("p", {}, [ _("%d of %d leases are shown: those in use first, and the ones given out last.").format(items.length, data.count) ])));
 
 	if (items.length)
 		nodes.push(E("table", { "class": "table kea-leases-" + family }, [
@@ -133,11 +133,17 @@ return view.extend({
 		var self = this;
 
 		this.node = E("div", {});
-		this.draw(leases || {});
+
+		if (leases)
+			this.draw(leases);
+		else
+			this.node.replaceChildren(backend.noAnswer());
 
 		poll.add(function() {
 			return backend.getLeases().then(function(fresh) {
-				self.draw(fresh || {});
+				/* Without an answer the list stays as it was. */
+				if (fresh)
+					self.draw(fresh);
 			});
 		}, REFRESH);
 

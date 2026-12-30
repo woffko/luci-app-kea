@@ -2,6 +2,7 @@
 
 import * as fs from 'fs';
 import { test, equal, ok, tmpdir, rm_rf, done } from './lib.uc';
+import { size } from 'luci.kea.answer';
 import * as config from 'luci.kea.config';
 import * as runtime from 'luci.kea.runtime';
 
@@ -143,11 +144,91 @@ function names(reply) {
 	return map(reply.items, item => item.hostname);
 }
 
+test('leases that are too many for one answer are left out, and it says so', () => {
+	let own = config.context({ root: root + '/many', clock: () => NOW });
+	let long = replace(sprintf('%180s', ''), ' ', 'n');
+	let lines = map(split(sprintf('%2500s', ''), ''), (all, i) => lease(sprintf('10.%d.%d.1', i / 250, i % 250), i < 1000 ? 'short' : 'name'));
+
+	config.mkdir_p(own.lease_dir, 0o750);
+	fs.writefile(own.lease_dir + '/kea-leases4.csv', file4(lines));
+
+	let some = runtime.leases(own).dhcp4;
+
+	// One protocol alone has 2000. Those given out last stay, in the order of the addresses.
+	equal([ some.count, some.active, length(some.items), some.truncated ], [ 2500, 2500, 2000, true ]);
+	fs.writefile(own.lease_dir + '/kea-leases4.csv', file4(map(lines, (line, i) => i == 1007 ? replace(line, '1794541576', '1794541590') : i % 5 ? line : replace(line, '1794541576', '1794541570'))));
+	some = runtime.leases(own).dhcp4;
+	equal([ length(some.items), slice(map(some.items, item => item.address), 0, 6), length(filter(some.items, item => item.expires == 1794541570)) ],
+		[ 2000, [ '10.0.1.1', '10.0.2.1', '10.0.3.1', '10.0.4.1', '10.0.6.1', '10.0.7.1' ], 0 ]);
+	ok(index(map(some.items, item => item.address), '10.4.7.1') > 500);
+	fs.writefile(own.lease_dir + '/kea-leases4.csv', file4(map(lines, line => replace(replace(line, 'short', long), 'name', long))));
+
+	let few = runtime.leases(own);
+
+	equal([ few.dhcp4.count, few.dhcp4.truncated ], [ 2500, true ]);
+	ok(length(few.dhcp4.items) > 1500, `${length(few.dhcp4.items)}`);
+
+	// Both protocols have to go into the 1 MB of ubus. The one that needs less leaves the
+	// rest to the other.
+	let six = n => file6(map(slice(lines, 0, n), (line, i) => sprintf('2001:db8::%x,%s,600,1794541576,7,600,0,1,128,0,0,%s,,0,,1,,0', i + 1, DUID, long)));
+
+	for (let row in [ [ 2500, 700, 1200 ], [ 100, 1900, 2001 ] ]) {
+		fs.writefile(own.lease_dir + '/kea-leases6.csv', six(row[0]));
+
+		let both = runtime.leases(own), sent = length(both.dhcp4.items);
+
+		ok(length(sprintf('%J', both)) < 960 * 1024 && sent > row[1] && sent < row[2], `${row[0]}: ${sent}, ${length(both.dhcp6.items)}`);
+		equal([ both.dhcp6.count, both.dhcp6.truncated, both.dhcp6.active ], [ row[0], row[0] > 100, row[0] ]);
+	}
+
+	fs.writefile(own.lease_dir + '/kea-leases6.csv', six(2500));
+	fs.writefile(own.lease_dir + '/kea-leases4.csv', file4(slice(lines, 0, 20)));
+
+	let other = runtime.leases(own);
+
+	ok(length(other.dhcp4.items) == 20 && length(other.dhcp6.items) > 1500, `${length(other.dhcp6.items)}`);
+	fs.unlink(own.lease_dir + '/kea-leases6.csv');
+
+	// Of thousands of subnets only those of the leases that are shown
+	config.mkdir_p(own.conf_dir, 0o755);
+	fs.writefile(config.path(own, 'dhcp4'), sprintf('{ "Dhcp4": { "subnet4": %J } }', map(lines, (line, i) => ({ id: 1 + i, subnet: `10.0.${i}.0/24` }))));
+	fs.writefile(own.lease_dir + '/kea-leases4.csv', file4(slice(lines, 0, 20)));
+	equal(runtime.leases(own).dhcp4.subnets, { '99': { subnet: '10.0.98.0/24', interface: '' } });
+
+	// The first by the subnet, then by the address; and a subnet needs room as well.
+	let each = map(slice(lines, 0, 1900), (line, i) => replace(line, ',99,', `,${1900 - i},`));
+
+	fs.writefile(config.path(own, 'dhcp4'), sprintf('{ "Dhcp4": { "subnet4": %J } }', map(each, (line, i) => ({ id: 1 + i, subnet: `10.0.${i}.0/24`, interface: long }))));
+	fs.writefile(own.lease_dir + '/kea-leases4.csv', file4(slice(each, 0, 3)));
+	equal(map(runtime.leases(own).dhcp4.items, item => item.address), [ '10.0.2.1', '10.0.1.1', '10.0.0.1' ]);
+	fs.writefile(own.lease_dir + '/kea-leases4.csv', file4(map(each, line => replace(line, 'short', long))));
+
+	let wide = runtime.leases(own);
+
+	ok(wide.dhcp4.truncated && size(wide) > 900 * 1024 && size(wide) <= 962 * 1024, `${size(wide)}`);
+	fs.unlink(config.path(own, 'dhcp4'));
+	fs.writefile(own.lease_dir + '/kea-leases4.csv', file4(slice(lines, 0, 20)));
+	equal([ length(runtime.leases(own).dhcp4.items), runtime.leases(own).dhcp4.truncated ], [ 20, false ]);
+
+	// Declined addresses are the shortest entries.
+	fs.writefile(own.lease_dir + '/kea-leases4.csv', file4(map(lines, (line, i) => sprintf('10.%d.%d.1,,,600,1794541576,9,0,0,,1,,0', i / 250, i % 250))));
+	equal([ length(runtime.leases(own).dhcp4.items), runtime.leases(own).dhcp4.truncated, runtime.leases(own).dhcp4.active ], [ 2000, true, 0 ]);
+
+	// Those in use go first, however old they are.
+	fs.writefile(own.lease_dir + '/kea-leases4.csv', file4(map(lines, (line, i) => i % 10 ?
+		sprintf('10.%d.%d.1,,,600,1794541576,99,0,0,,1,,0', i / 250, i % 250) : replace(line, '1794541576', '1794541500'))));
+
+	let mixed = runtime.leases(own).dhcp4;
+
+	equal([ mixed.active, length(filter(mixed.items, item => item.state == 'active')), length(mixed.items) ], [ 250, 250, 2000 ]);
+	equal(mixed.items[0].address, '10.0.0.1');
+});
+
 test('without lease files there is nothing to show, and no error', () => {
 	let reply = runtime.leases(ctx);
 
 	equal(reply.time, NOW);
-	equal(reply.dhcp4, { file: root + '/var/lib/kea/kea-leases4.csv', exists: false, count: 0, truncated: false, items: [], subnets: {} });
+	equal(reply.dhcp4, { file: root + '/var/lib/kea/kea-leases4.csv', exists: false, count: 0, active: 0, truncated: false, items: [], subnets: {} });
 	equal(reply.dhcp6.file, root + '/var/lib/kea/kea-leases6.csv');
 });
 
@@ -172,6 +253,14 @@ test('the subnets of a configuration are indexed by their id, with their interfa
 	equal(runtime.subnet_index('dhcp6', { subnet6: [ { id: 2, subnet: 'fd00:1::/64', interface: 'br-lan' } ], subnet4: [ { id: 9 } ] }),
 		{ '2': { subnet: 'fd00:1::/64', interface: 'br-lan' } });
 	equal(runtime.subnet_index('dhcp4', null), {});
+
+	// An empty name is none to Kea, and what is no string is none to a page.
+	equal(runtime.subnet_index('dhcp4', { 'shared-networks': [
+		{ interface: 'br-floor', subnet4: [ { id: 1, subnet: '10.20.0.0/24', interface: '' }, { id: 2, subnet: { password: 'x' }, interface: { password: 'x' } } ] },
+		{ interface: { password: 'x' }, subnet4: [ { id: 3, subnet: '10.22.0.0/24' } ] }
+	] }), {
+		'1': { subnet: '10.20.0.0/24', interface: 'br-floor' }, '2': { subnet: '', interface: 'br-floor' }, '3': { subnet: '10.22.0.0/24', interface: '' }
+	});
 });
 
 test('the files are read in the order Kea loads them', () => {
@@ -208,6 +297,10 @@ test('the lease database settings of the configuration are followed', () => {
 
 	fs.writefile(config.path(ctx, 'dhcp4'), '{ "Dhcp4": { "lease-database": { "type": "mysql" } } }');
 	equal(runtime.leases(ctx).dhcp4.note, 'no-memfile');
+
+	// The name of another database is no file.
+	fs.writefile(config.path(ctx, 'dhcp4'), '{ "Dhcp4": { "lease-database": { "type": "postgresql", "name": "postgresql://kea:Real99@192.0.2.1/kea" } } }');
+	equal(runtime.leases(ctx).dhcp4.file, null);
 
 	// A file that cannot be parsed falls back to the default name.
 	fs.writefile(config.path(ctx, 'dhcp4'), '{ broken');
@@ -284,6 +377,30 @@ test('a secret of the configuration that Kea logs is masked', () => {
 		fs.unlink(conf);
 	else
 		fs.writefile(conf, before);
+});
+
+test('no secret takes a line out of the log, or what stands in front of the message', () => {
+	let own = config.context({ root: root + '/quiet', sbin_dir: root + '/no-sbin', log_reader: () => join('\n', LOG) });
+	let conf = config.path(own, 'ctrl_agent');
+	let clean = runtime.log(own, 30);
+
+	config.mkdir_p(own.conf_dir, 0o755);
+
+	for (let password in [ 'kea', 'dhcp', '-', '2026', 'kea-dhcp6', 'INFO', 'Fri Nov 13' ]) {
+		fs.writefile(conf, sprintf('{ "Control-agent": { "password": %J } }', password));
+
+		let lines = runtime.log(own, 30).lines;
+
+		equal(map(lines, line => [ line.time, line.daemon, line.severity ]), map(clean.lines, line => [ line.time, line.daemon, line.severity ]), password);
+	}
+
+	// What it says is masked, line by line.
+	fs.writefile(conf, '{ "Control-agent": { "password": "something", "b-password": "started\\nsome" } }');
+
+	let texts = map(runtime.log(own, 30).lines, line => line.text);
+
+	equal([ length(texts), texts[2] ], [ 3, '******** without a logger prefix' ]);
+	fs.unlink(conf);
 });
 
 test('the last Kea messages are returned, oldest first, and nothing else', () => {
@@ -438,12 +555,16 @@ if (sockets) {
 	config.mkdir_p(sctx.run_dir, 0o750);
 	config.mkdir_p(sctx.conf_dir, 0o755);
 
-	function serve(mode) {
+	function serve(mode, at) {
+		// The server of the test before closes its socket, and removes it after that.
+		for (let i = 0; i < 100 && fs.stat(at ?? path); i++)
+			sockets.poll(100);
+
 		system(sprintf('%s %s %s %s >/dev/null 2>&1 &', config.shellquote(interpreter),
-			config.shellquote(server), config.shellquote(path), mode));
+			config.shellquote(server), config.shellquote(at ?? path), mode));
 
 		// Wait for the socket to be there.
-		for (let i = 0; i < 50 && !fs.stat(path); i++)
+		for (let i = 0; i < 100 && !fs.stat(at ?? path); i++)
 			sockets.poll(100);
 	}
 
@@ -476,6 +597,19 @@ if (sockets) {
 
 		equal(reply, { error: 'no-reply' });
 		ok(waited < 3000, sprintf('gave up after %d ms', waited));
+	});
+
+	test('a daemon is asked at the socket of what it runs with, when that is known', () => {
+		let named = name => `{ "Dhcp4": { "control-socket": { "socket-type": "unix", "socket-name": "${name}" } } }`;
+		let kept = fs.readfile(config.path(sctx, 'dhcp4'));
+
+		// The file was saved with another socket, and not applied.
+		fs.writefile(config.path(sctx, 'dhcp4'), named('new-socket'));
+		serve('reply', sctx.run_dir + '/old-socket');
+		equal(runtime.control(sctx, 'dhcp4', 'status-get'), { error: 'connect-failed' });
+		equal(runtime.control(sctx, 'dhcp4', 'status-get', named('old-socket')).result, 0);
+		equal(runtime.control(sctx, 'dhcp4', 'status-get', '{ "Dhcp4": { } }'), { error: 'no-control-socket' });
+		fs.writefile(config.path(sctx, 'dhcp4'), kept);
 	});
 
 	test('no socket to connect to, and none configured', () => {

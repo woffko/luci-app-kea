@@ -9,7 +9,7 @@ on:
     outputs:
       tested_on:
         description: The OpenWrt and Kea versions the target tests ran on
-        value: ${{ jobs.target.outputs.tested_on }}
+        value: ${{ jobs.target.outputs.tested_on_1 }} and ${{ jobs.target.outputs.tested_on_2 }}
 
 permissions:
   contents: read
@@ -20,6 +20,8 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# The version of the SDK. The tests on the target run on each version in the
+# matrix of that job.
 env:
   OPENWRT_VERSION: 25.12.6
   OPENWRT_TARGET: x86/64
@@ -163,15 +165,26 @@ jobs:
           if-no-files-found: error
 
   target:
-    name: Tests on OpenWrt in QEMU
+    name: Tests on OpenWrt ${{ matrix.openwrt }} in QEMU
     needs: package
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # The ucode of 25.12.7 takes "^", "$" and "." in an expression for each line of
+    # a text, and that of 25.12.6 for the text as a whole.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - openwrt: 25.12.6
+            output: tested_on_1
+          - openwrt: 25.12.7
+            output: tested_on_2
     env:
       KEA_VM_DIR: ${{ github.workspace }}/.vm
       OUT_DIR: ${{ github.workspace }}/.screenshots
     outputs:
-      tested_on: ${{ steps.report.outputs.tested_on }}
+      tested_on_1: ${{ steps.report.outputs.tested_on_1 }}
+      tested_on_2: ${{ steps.report.outputs.tested_on_2 }}
     steps:
       - uses: actions/checkout@v4
 
@@ -206,7 +219,7 @@ jobs:
 
       - name: Start OpenWrt, install Kea and the package
         run: |
-          test/qemu-target.sh start "$OPENWRT_VERSION"
+          test/qemu-target.sh start "${{ matrix.openwrt }}"
           test/qemu-target.sh setup "$RUNNER_TEMP"/package/luci-app-kea-*.apk
 
       - name: Backend and browser tests on the target
@@ -218,13 +231,13 @@ jobs:
           tested="$(test/qemu-target.sh ssh '. /etc/openwrt_release
             echo "OpenWrt $DISTRIB_RELEASE ($DISTRIB_ARCH) with Kea $(kea-dhcp4 -v)"')"
           echo "$tested"
-          echo "tested_on=$tested" >> "$GITHUB_OUTPUT"
+          echo "${{ matrix.output }}=$tested" >> "$GITHUB_OUTPUT"
 
       - name: Keep the screenshots and the console of a failed run
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: target-test-failure
+          name: target-test-failure-${{ matrix.openwrt }}
           path: |
             .screenshots/
             .vm/serial.log

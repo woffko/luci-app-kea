@@ -18,6 +18,9 @@ import * as setup from 'luci.kea.setup';
 const INIT_ACTIONS = [ 'enable', 'disable', 'start', 'stop', 'restart', 'reload' ];
 const CONFLICT_SERVICES = [ 'dnsmasq', 'odhcpd' ];
 
+// How long a daemon may take to end, in seconds: procd kills it after five.
+const ENDS = 6;
+
 function init_script(ctx, name) {
 	return ctx.init_dir + '/' + name;
 }
@@ -132,29 +135,37 @@ export function daemon_states(ctx) {
 // when it has timed out, with every other call to rpcd waiting behind it.
 // What the pages need from such an object, they ask for themselves.
 
-export function set_service(ctx, name, enabled) {
-	if (!config.CONFIGS[name])
-		return { result: false, error: 'invalid service name' };
-
+// Switch several daemons on or off at once: { NAME: whether it is on }
+export function set_services(ctx, states) {
 	let uci = cursor(ctx.uci_dir, ctx.uci_savedir);
-	let section = null;
 
-	uci.foreach('kea', 'service', s => {
-		if ((text(s.name) || s['.name']) == name)
-			section = s['.name'];
-	});
+	for (let name, enabled in states) {
+		if (!config.CONFIGS[name])
+			return { result: false, error: 'invalid service name' };
 
-	if (section == null) {
-		section = name;
-		uci.set('kea', section, 'service');
+		let section = null;
+
+		uci.foreach('kea', 'service', s => {
+			if ((text(s.name) || s['.name']) == name)
+				section = s['.name'];
+		});
+
+		if (section == null) {
+			section = name;
+			uci.set('kea', section, 'service');
+		}
+
+		uci.set('kea', section, 'disabled', enabled ? '0' : '1');
 	}
-
-	uci.set('kea', section, 'disabled', enabled ? '0' : '1');
 
 	if (!uci.commit('kea'))
 		return { result: false, error: 'failed to commit UCI config' };
 
 	return { result: true };
+};
+
+export function set_service(ctx, name, enabled) {
+	return set_services(ctx, { [name]: enabled });
 };
 
 // 24 random bytes as 48 hex digits, or null. There is deliberately no
@@ -246,18 +257,35 @@ export function uptime() {
 	return passed[0] + passed[1] / 1000000000.0;
 };
 
+function read_asked(ctx) {
+	let note = null;
+
+	try {
+		note = json(fs.readfile(fs.dirname(ctx.lock_file) + '/kea-asked') ?? '');
+	}
+	catch (e) {
+	}
+
+	return type(note) == 'object' && type(note.files) == 'object' ? note : null;
+}
+
 // Leave a note of when Kea was last told to read its files, and of what
 // they were then. The service for the pair needs it: procd passes a reload
 // on only when a file differs, and Kea tells when it last read a file but
 // not which one. The time is that since the start of the system, which no
 // setting of the clock moves; the note does not outlive the system either.
-function reading(ctx) {
-	let files = {};
+// "since" is when it was first told to read the file as it is, without another one
+// in between: procd leaves a daemon alone that was started with that. "watched" has the
+// names of those that whoever asked looks after.
+function reading(ctx, watched) {
+	let files = {}, since = {}, at = uptime(), last = read_asked(ctx);
 
-	for (let name in config.CONFIG_ORDER)
+	for (let name in config.CONFIG_ORDER) {
 		files[name] = config.revision(config.path(ctx, name));
+		since[name] = files[name] && last?.files?.[name] == files[name] ? last.since?.[name] ?? last.at : at;
+	}
 
-	return { at: uptime(), files };
+	return { at, files, since, watched: watched ?? [] };
 }
 
 function note_reading(ctx, captured) {
@@ -269,24 +297,79 @@ function note_reading(ctx, captured) {
 		fs.unlink(note + '.new');
 }
 
-// That note as { at, files }, or null.
+// That note as { at, files, since, watched }, or null.
 export function asked(ctx) {
-	let note = null;
+	return read_asked(ctx);
+};
+
+// Leave a note of what a user takes back that was never in force: the file, or the
+// switches, as they were with the change ("from") and as they are without it ("to").
+// The service for the pair needs it: that is no edit of now, which would undo what
+// the partner changed meanwhile.
+function back_file(ctx) {
+	return fs.dirname(ctx.lock_file) + '/taken-back';
+}
+
+function read_back(ctx) {
+	let notes = null;
 
 	try {
-		note = json(fs.readfile(fs.dirname(ctx.lock_file) + '/kea-asked') ?? '');
+		notes = json(fs.readfile(back_file(ctx)) ?? '');
 	}
 	catch (e) {
 	}
 
-	return type(note) == 'object' && type(note.files) == 'object' ? note : null;
+	return type(notes) == 'object' ? notes : {};
+}
+
+// The service may read it at any moment.
+function write_back(ctx, notes) {
+	let file = back_file(ctx);
+
+	config.mkdir_p(fs.dirname(file), 0o700);
+
+	if (config.write_private(file + '.new', sprintf('%J\n', notes)) && fs.rename(file + '.new', file))
+		return true;
+
+	fs.unlink(file + '.new');
+
+	return false;
+}
+
+export function note_taken_back(ctx, name, from, to) {
+	let notes = read_back(ctx);
+
+	notes[name] = { at: uptime(), from, to };
+
+	return write_back(ctx, notes);
+};
+
+export function forget_taken_back(ctx, name) {
+	let notes = name ? read_back(ctx) : {};
+
+	delete notes[name];
+
+	// An old note would count as one of now.
+	if (!length(notes) || !write_back(ctx, notes))
+		fs.unlink(back_file(ctx));
+};
+
+// That note as { from, to }, or null. The service looks every few seconds.
+export function taken_back(ctx, name) {
+	let note = read_back(ctx)[name];
+
+	return type(note) == 'object' && uptime() - +note.at < 600 ? note : null;
 };
 
 // With "cluster_firewall" in the answer, ha-cluster was called as well,
 // because Kea was made to read its files: true when its command succeeded.
 // Its failure is not a failure of the action.
 
-export function init_action(ctx, action) {
+// With "running" it is for a Kea that runs, and is not done for one that was stopped
+// meanwhile: the answer has "stopped" then. A page cannot find that out by itself, since
+// somebody may stop Kea between its look and its call.
+
+export function init_action(ctx, action, watched, running) {
 	if (!init_installed(ctx, 'kea'))
 		return { result: false, error: 'Kea init script is not installed' };
 
@@ -298,9 +381,18 @@ export function init_action(ctx, action) {
 	if (reads_files && !ensure_state(ctx))
 		return { result: false, error: 'failed to prepare Kea runtime state' };
 
-	let captured = reads_files ? reading(ctx) : null;
+	let captured = reads_files ? reading(ctx, watched) : null;
+
+	if (running && !any_running(instances(ctx, 'kea')))
+		return { result: false, stopped: true };
 
 	let status = run_init(ctx, 'kea', action);
+
+	// The script only has procd tell the daemons. Until they have ended they count as
+	// running, and one that is started or reloaded then runs again: a page that looks
+	// after this has to see that Kea is stopped.
+	for (let i = 0; status == 0 && action == 'stop' && i < (ctx.ends ?? ENDS) * 20 && any_running(instances(ctx, 'kea')); i++)
+		sleep(50);
 
 	if (status == 0 && captured)
 		note_reading(ctx, captured);

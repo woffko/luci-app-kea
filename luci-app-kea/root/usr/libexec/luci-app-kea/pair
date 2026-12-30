@@ -19,6 +19,7 @@
 'use strict';
 
 import * as fs from 'fs';
+import * as changes from 'luci.kea.changes';
 import * as config from 'luci.kea.config';
 import * as node from 'luci.kea.node';
 import * as pair from 'luci.kea.pair';
@@ -49,13 +50,24 @@ function prepare() {
 }
 
 function leave() {
+	// The service was told to end, and may be in the middle of a look. It would take the
+	// last word back in the next one.
+	node.ended(ctx, node.processes(ctx, 'kea-pair'), 'luci-app-kea/pair');
 	pairing.leave(node.env(ctx), pairing.load_memory(ctx));
 
-	if (node.delist(ctx) && node.cluster_runs(ctx))
+	let transport = node.passed_on(ctx) ? node.processes(ctx, 'ha-cluster', 'owsync') : [];
+
+	// owsync tells the partner of a file that is gone, too, and with it the last word would
+	// be gone there, maybe before anybody has read it. And while the file is in the list
+	// it comes back. So the one that has it in its list is to end first.
+	if (node.delist(ctx) && node.cluster_runs(ctx)) {
 		system(CLUSTER + ' reload </dev/null >/dev/null 2>&1');
+		node.ended(ctx, transport, 'owsync');
+	}
 
 	// They hold the secrets of the configuration.
 	pairing.forget_running(ctx);
+	changes.forget(ctx);
 	fs.unlink(pairing.shared_file(ctx));
 	fs.unlink(pairing.memory_file(ctx));
 	fs.unlink(pairing.seen_file(ctx));
@@ -63,12 +75,15 @@ function leave() {
 }
 
 // Everything whose change makes a look worth while.
-function traces() {
+function traces(memory) {
 	let found = [ config.stat_revision(pairing.shared_file(ctx)), config.stat_revision('/etc/config/kea'),
 		sprintf('%J', service.asked(ctx)), join(' ', pairing.requested(ctx)) ];
 
+	// A file may be given the time that it had, but not that of its last change.
 	for (let name in config.CONFIG_ORDER)
-		push(found, config.stat_revision(config.path(ctx, name)));
+		push(found, config.stat_revision(config.path(ctx, name)), fs.stat(config.path(ctx, name))?.ctime,
+			// Written again within the second of its last change
+			memory.files?.[name]?.same === false);
 
 	return join('|', found);
 }
@@ -138,7 +153,7 @@ function run() {
 		if (pairing.watch_clock(env, memory))
 			next = 0;
 
-		let now = traces();
+		let now = traces(memory);
 
 		if (now != seen || env.mono() >= next) {
 			if (now != seen)

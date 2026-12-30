@@ -149,6 +149,12 @@ export function joining(ctx) {
 	return uci_bool(committed(ctx).get('ha-cluster', 'config', 'sync_join'), false);
 };
 
+// Whether the owsync that runs has the shared file in its list
+export function passed_on(ctx) {
+	return length(filter(conf_values(ctx, 'include'), pattern => covers(pattern, SHARED_NAME))) > 0 &&
+		!length(filter(conf_values(ctx, 'exclude'), pattern => covers(pattern, SHARED_NAME)));
+};
+
 // Whether the shared file gets to the partner: "ok", or what is missing.
 //   joining      this node is taking over the files of the cluster
 //   no-cluster   ha-cluster is not installed, or not set up for two nodes
@@ -160,10 +166,7 @@ function transport(ctx) {
 	if (!fs.access(ctx.root + OWSYNC, 'x') || !length(conf_values(ctx, 'peer')))
 		return 'no-cluster';
 
-	let listed = length(filter(conf_values(ctx, 'include'), pattern => covers(pattern, SHARED_NAME))) > 0 &&
-		!length(filter(conf_values(ctx, 'exclude'), pattern => covers(pattern, SHARED_NAME)));
-
-	return listed ? 'ok' : 'not-listed';
+	return passed_on(ctx) ? 'ok' : 'not-listed';
 }
 
 // Hold a session with every partner now. ha-cluster looks for changes every
@@ -328,6 +331,30 @@ export function cluster_runs(ctx) {
 	return has_running(instances_of(ctx, 'ha-cluster'));
 };
 
+// The processes that procd has for a service, or for one instance of it
+export function processes(ctx, name, instance) {
+	let pids = [];
+
+	for (let key, state in instances_of(ctx, name))
+		if ((instance == null || key == instance) && state?.running == true && state.pid != null)
+			push(pids, state.pid);
+
+	return pids;
+};
+
+// Wait until these have ended, some ten seconds at most: procd kills one that takes
+// five. "words" stands in their command line. Returns whether they have.
+export function ended(ctx, pids, words) {
+	for (let i = 0; i < 100; i++) {
+		if (!length(filter(pids, pid => index(fs.readfile(`${ctx.root}/proc/${pid}/cmdline`) ?? '', words) >= 0)))
+			return true;
+
+		sleep(100);
+	}
+
+	return false;
+};
+
 // When a process was started, in seconds since the start of the system. The
 // kernel counts that in hundredths; it is the 20th word after the name, which
 // is in brackets and may have blanks.
@@ -337,7 +364,7 @@ function started(pid) {
 	return pid && length(words) > 19 ? +words[19] / 100.0 : null;
 }
 
-function daemon(ctx, name) {
+export function daemon(ctx, name) {
 	let known = config.CONFIGS[name];
 	let state = instances_of(ctx, 'kea')[known.instance];
 
@@ -351,14 +378,15 @@ function daemon(ctx, name) {
 		pid: state?.pid,
 		started: started(state?.pid)
 	};
-}
+};
 
 function daemon_status(ctx, name) {
 	let reply = runtime.control(ctx, name, 'status-get');
 	let found = runtime.daemon_state(reply);
 
-	// Seconds since it last read its file
+	// Seconds since it last read its file, and the time it says so
 	if (found.reachable) {
+		found.now = time();
 		found.reload = +reply.arguments.reload || 0;
 		found.pid = +reply.arguments.pid || 0;
 
@@ -373,7 +401,8 @@ function daemon_status(ctx, name) {
 	return found;
 }
 
-function switches(ctx) {
+// Which of the daemons a pair has in common are switched on
+export function switches(ctx) {
 	let listed = service.services(ctx);
 	let found = {};
 
@@ -381,7 +410,7 @@ function switches(ctx) {
 		found[name] = listed[name]?.enabled == true;
 
 	return found;
-}
+};
 
 function hostname() {
 	return trim(fs.readfile('/proc/sys/kernel/hostname') ?? '') || 'openwrt';
@@ -462,21 +491,49 @@ export function env(ctx) {
 		status: name => daemon_status(ctx, name),
 		command: (name, command) => runtime.control(ctx, name, command),
 		reload: () => service.init_action(ctx, 'reload'),
-		// When Kea was last told to read this file: { at, ago, sig }
+		// When Kea was last told to read this file: { at, ago, sig, since }, and since when
+		// it was told so with the file as it was then
 		asked: name => {
 			let note = service.asked(ctx);
 
 			if (!note)
 				return null;
 
-			return { at: note.at, ago: service.uptime() - note.at, sig: note.files[name] };
+			return { at: note.at, ago: service.uptime() - note.at, sig: note.files[name],
+				since: +(note.since?.[name] ?? note.at), watched: name in (note.watched ?? []) };
 		},
+		// What a user took back a moment ago: { from, to }
+		taken_back: name => service.taken_back(ctx, name),
 		// What tells one configuration Kea runs with from another
 		hash: name => text(runtime.control(ctx, name, 'config-hash-get')?.arguments?.hash),
 		push: limit => push_now(ctx, limit),
 		transport: () => transport(ctx),
 		service_running: () => has_running(instances_of(ctx, 'kea-pair'))
 	};
+};
+
+// The daemons of this node that run with another file than the one that is there, as
+// the pages of a pair say it. The service says that of the processes it has seen.
+export function not_applied(ctx) {
+	if (!config.is_file(pairing.shared_file(ctx)))
+		return [];
+
+	let here = env(ctx);
+	let found = pairing.report(here);
+
+	if (!found.enabled || !found.service)
+		return [];
+
+	let names = map(filter(found.problems, problem =>
+		problem.node == found.me && problem.code == 'not-applied' && problem.item in config.CONFIG_ORDER),
+		problem => problem.item);
+
+	if (!length(names))
+		return [];
+
+	let memory = pairing.load_memory(ctx);
+
+	return filter(names, name => pairing.has_seen(here, memory, name));
 };
 
 // Whether the service is to run: on every node of a cluster. The partner

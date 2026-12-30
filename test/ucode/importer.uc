@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import { test, equal, ok, tmpdir, rm_rf, fixture, done } from './lib.uc';
 import * as config from 'luci.kea.config';
 import * as importer from 'luci.kea.importer';
+import { size as answer_size } from 'luci.kea.answer';
 import { parse, stringify } from 'luci.kea.jsonc';
 
 const rich4 = fs.readfile(fixture('kea-dhcp4-rich.conf'));
@@ -287,6 +288,33 @@ test('DHCPv6 reservations Kea already has are recognized by DUID, in either nota
 	equal(added.notes, [ 'Kea has a reservation for this client without this address; the import adds it' ]);
 });
 
+test('what Kea has for a client is told as it is, and nothing but a string of it', () => {
+	let own = env();
+	let first = (reservation, name) => {
+		own.dhcp4.Dhcp4.subnet4[0].reservations = [ reservation ];
+
+		return one({ name, mac: '02:00:00:00:00:77', ip: '192.168.1.77' }, own)['h:dhcp4'];
+	};
+
+	// Kea takes a reservation without an address.
+	for (let line in [
+		[ { hostname: 'printer' }, 'Kea has a reservation for this client without an address; the import adds it' ],
+		[ { 'client-classes': [ 'a' ] }, 'Kea has a reservation for this client without an address; the import adds it' ],
+		[ { 'ip-address': '192.168.1.5' }, 'Kea reserves 192.168.1.5 for this client; the import changes it to 192.168.1.77' ],
+		[ { 'ip-address': { password: 'topsecret' } }, 'Kea reserves another address for this client; the import changes it to 192.168.1.77' ]
+	]) {
+		let entry = first({ 'hw-address': '02:00:00:00:00:77', ...line[0] }, 'h');
+
+		equal([ entry.status, entry.notes ], [ 'update', [ line[1] ] ]);
+	}
+
+	// The address is taken by somebody whose identifier is no string.
+	let taken = first({ 'client-id': { password: 'topsecret' }, 'ip-address': '192.168.1.77' }, 'h');
+
+	equal(length(taken.notes), 1);
+	ok(index(taken.notes[0], 'topsecret') < 0, taken.notes[0]);
+});
+
 /* ---- commit -------------------------------------------------------------- */
 
 const root = tmpdir();
@@ -370,6 +398,7 @@ test('commit without a selection imports every ready entry into both files', () 
 		updated: 0,
 		skipped: 0,
 		skipped_entries: [],
+		written: [ 'dhcp4', 'dhcp6' ],
 		backups: { dhcp4: '20261111T163833Z', dhcp6: '20261111T163833Z' }
 	});
 
@@ -515,6 +544,57 @@ test('a lease is marked when Kea reserves its client or its address', () => {
 		[ lc(replace(rich.duid, ':', '')) == '00030001020000000001', false ]);
 });
 
+test('a lease is looked up among the reservations of its own family, however it is written', () => {
+	reset();
+
+	let own = config.context({ root: root + '/marks', clock: () => 0 });
+	let duid = '00:03:00:01:02:00:00:00:00:0C';
+
+	config.mkdir_p(own.conf_dir, 0o755);
+	fs.writefile(config.path(own, 'dhcp4'), sprintf('%J', { Dhcp4: { subnet4: [ { id: 1, subnet: '10.1.0.0/16', reservations: [
+		{ 'hw-address': '02:00:00:00:00:0A' }, { 'client-id': '01', 'ip-address': '10.1.0.7' } ] } ] } }));
+	fs.writefile(config.path(own, 'dhcp6'), sprintf('%J', { Dhcp6: { subnet6: [ { id: 1, subnet: 'fd00::/64', reservations: [
+		{ duid }, { 'hw-address': '02:00:00:00:00:0b', 'ip-addresses': [ 'FD00:0::0007', 'nonsense' ] } ] } ] } }));
+
+	let marked = items => map(items, item => !!item.reserved);
+	let four = [ [ '02:00:00:00:00:0a', '10.1.0.1' ], [ '02:00:00:00:00:0b', '10.1.0.7' ], [ '02:00:00:00:00:0b', '10.1.0.70' ], [ '', '10.1.0.2' ], [ null, null ] ];
+	let six = [ [ lc(duid), 'fd00::1' ], [ replace(duid, ':', ''), 'fd00::2' ], [ '0001', 'fd00::7' ], [ '0001', 'fd00::8' ], [ '', 'x' ] ];
+	let reply = importer.mark_reserved(own, { dhcp4: { items: map(four, one => ({ hwaddr: one[0], address: one[1] })) },
+		dhcp6: { items: map(six, one => ({ duid: one[0], address: one[1] })) } });
+
+	equal([ marked(reply.dhcp4.items), marked(reply.dhcp6.items) ],
+		[ [ true, true, false, false, false ], [ true, true, true, false, false ] ]);
+
+	// Those of a shared network are reserved as well. Nothing is written there.
+	let shared = { name: 'floor' };
+
+	shared.subnet4 = [ { id: 7, subnet: '10.7.0.0/24', reservations: [ { 'hw-address': '02:00:00:00:00:07', 'ip-address': '10.7.0.7' } ] } ];
+	shared.subnet6 = [ { id: 7, subnet: 'fd07::/64' } ];
+	fs.writefile(config.path(own, 'dhcp4'), sprintf('%J', { Dhcp4: { 'shared-networks': [ shared, 1 ] } }));
+	fs.writefile(config.path(own, 'dhcp6'), sprintf('%J', { Dhcp6: { 'shared-networks': [ shared ] } }));
+	equal(marked(importer.mark_reserved(own, { dhcp4: { items: [ { hwaddr: '', address: '10.7.0.7' }, { hwaddr: '', address: '10.7.0.8' } ] } }).dhcp4.items), [ true, false ]);
+	equal(importer.reserve(own, [], { family: 'dhcp4', identifier: '02:00:00:00:00:08', address: '10.7.0.8' }).error,
+		'the subnet 10.7.0.0/24 is in a shared network, where nothing is imported');
+	equal(importer.reserve(own, [], { family: 'dhcp6', identifier: duid, address: 'fd07::8' }).error,
+		'the subnet fd07::/64 is in a shared network, where nothing is imported');
+
+	// Thousands of both
+	let numbers = map(split(sprintf('%2000s', ''), ''), (all, i) => i);
+	let mac = n => sprintf('02:00:00:00:%02x:%02x', n / 256, n % 256);
+
+	fs.writefile(config.path(own, 'dhcp4'), sprintf('%J', { Dhcp4: { subnet4: [ { id: 1, subnet: '10.1.0.0/16',
+		reservations: map(numbers, n => ({ 'hw-address': mac(n) })) } ] } }));
+
+	let items = map(numbers, n => ({ hwaddr: mac(n + 1000), address: '10.2.0.1' }));
+	let from = clock(true);
+
+	equal(length(filter(importer.mark_reserved(own, { dhcp4: { items } }).dhcp4.items, item => item.reserved)), 1000);
+
+	let to = clock(true);
+
+	ok(to[0] - from[0] < 4, sprintf('%d s', to[0] - from[0]));
+});
+
 test('reserving a lease writes a reservation the way the import does', () => {
 	reset();
 
@@ -614,7 +694,7 @@ test('the command knows its arguments, and no others', () => {
 	equal(importer.command_options([ 'commit' ]), { error: 'unknown argument: commit' });
 });
 
-const NOTHING_LEFT_TO_WRITE = { result: true, changed: false, imported: 0, updated: 0, skipped: 0, skipped_entries: [], backups: {} };
+const NOTHING_LEFT_TO_WRITE = { result: true, changed: false, imported: 0, updated: 0, skipped: 0, skipped_entries: [], written: [], backups: {} };
 
 function left_keys(reply) {
 	return map(reply.left, entry => entry.key + ' ' + entry.status);
@@ -655,6 +735,12 @@ test('a run imports what is ready and reports what it left, as the files are now
 	equal(reply.counts, { ready: 0, review: 2, update: 0, present: 3, blocked: 1 });
 	equal(left_keys(reply), [ 'printer:dhcp4 review', 'elsewhere:dhcp4 blocked', 'off:dhcp4 review' ]);
 	equal(reply.files.dhcp4.has_comments, false, 'the file was written without its comments');
+	equal(reply.written, [ 'dhcp4', 'dhcp6' ]);
+
+	reset();
+	equal(importer.commit(ctx, hosts, interfaces, [ 'dual:dhcp6' ]).written, [ 'dhcp6' ]);
+	reset();
+	importer.run(ctx, hosts, interfaces, {});
 });
 
 test('a second run writes nothing and leaves the same', () => {
@@ -822,6 +908,85 @@ test('without a running Kea, or without its lease commands, no lease moves', () 
 
 	equal(importer.move_leases(bare, sprintf('%d 02:00:00:00:00:aa 192.168.1.101 x *', now + 60), now).reason,
 		'the lease commands hook of Kea is not loaded');
+});
+
+// The work is done when the answer is made. One that is too large for ubus would not be
+// sent, and the page would tell of a move or an import that failed.
+test('of thousands that were not taken the first ones are listed, and the others are counted', () => {
+	let lctx = config.context({ root, run_dir: root + '/run', clock: () => now, control: (name, command) =>
+		command == 'status-get' || command.arguments['ip-address'] == '192.168.1.101' ? { result: 0, arguments: {} } : { result: 1, text: 'refused' } });
+	let reply, told;
+
+	// They have run out, are in no subnet, or are refused by Kea.
+	for (let line in [ [ now - 5, '192.168.1.130' ], [ now + 60, '203.0.113.9' ], [ now + 60, '192.168.1.131' ] ]) {
+		reply = importer.move_leases(lctx, join('\n', [ sprintf('%d 02:00:00:00:00:aa 192.168.1.101 laptop *', now + 60),
+			...map(split(sprintf('%8000s', ''), ''), () => sprintf('%d 02:00:00:00:00:cc %s gone *', ...line)) ]), now);
+		told = importer.with_first_skipped(reply);
+
+		equal([ told.result, told.added, length(told.skipped), told.more ], [ true, 1, 200, 7800 ]);
+		equal(told.skipped[199], reply.skipped[199]);
+		ok(answer_size(told) < 100 * 1024);
+
+		// Who runs the command counts them itself.
+		equal([ length(reply.skipped), 'more' in reply ], [ 8000, false ]);
+	}
+
+	equal(importer.with_first_skipped({ result: true, skipped: [ 1 ] }), { result: true, skipped: [ 1 ] });
+
+	reset();
+
+	let keys = map(split(sprintf('%5000s', ''), ''), (all, i) => `gone${i}:dhcp4`);
+
+	reply = importer.with_first_skipped(importer.commit(ctx, hosts, interfaces, [ ...keys, 'printer:dhcp4' ]));
+	equal([ reply.result, reply.imported, reply.skipped, length(reply.skipped_entries), reply.more ], [ true, 1, 5000, 200, 4800 ]);
+});
+
+test('a note names a few of the hosts with the same address, and counts the others', () => {
+	reset();
+
+	let same = map(split(sprintf('%400s', ''), ''), (all, i) => ({ '.name': `h${i}`, name: `h${i}`,
+		mac: sprintf('02:00:00:01:%02x:%02x', i / 256, i % 256), ip: '192.168.1.99' }));
+	let entries = importer.preview(ctx, same, interfaces).entries;
+
+	equal(entries[0].notes, [ 'same address as host h1, h2, h3, h4, h5 and 394 more' ]);
+	equal(entries[3].notes, [ 'same address as host h0, h1, h2, h4, h5 and 394 more' ]);
+	equal(importer.preview(ctx, slice(same, 0, 6), interfaces).entries[0].notes, [ 'same address as host h1, h2, h3, h4, h5' ]);
+});
+
+test('an import that failed at its second file says which one is written', () => {
+	reset();
+
+	// Kea takes both files at first, and refuses the DHCPv6 one when it is saved.
+	let looks = {};
+	let picky = config.context({ root, clock: ctx.clock, validator: (name, file) => {
+		looks[name] = (looks[name] ?? 0) + 1;
+
+		return name == 'dhcp6' && looks[name] > 1 ? { valid: false, output: 'no more' } : { valid: true, output: '' };
+	} });
+	let ready = map(filter(importer.preview(picky, hosts, interfaces).entries, entry => entry.status == 'ready'), entry => entry.key);
+	let reply = importer.commit(picky, hosts, interfaces, ready);
+
+	equal([ reply.result, reply.changed, reply.validation, reply.written, keys(reply.backups) ], [ false, true, 'no more', [ 'dhcp4' ], [ 'dhcp4' ] ]);
+	ok(fs.readfile(file4) != rich4 && fs.readfile(file6) == rich6);
+	reset();
+});
+
+test('of more entries than an answer takes those that can be imported are told first', () => {
+	let states = [ 'present', 'blocked', 'review', 'update', 'ready' ];
+	let long = sprintf('%1000s', '');
+	let entries = n => map(split(sprintf('%' + n + 's', ''), ''), (all, i) => ({ key: `${i}`, status: states[i % 5], name: long }));
+	let count = (list, status) => length(filter(list, entry => entry.status == status));
+
+	let short = importer.shortened({ mode: 'dry-run', entries: entries(500) });
+
+	equal([ short.mode, length(short.entries), short.more ], [ 'dry-run', 500, 0 ]);
+
+	let cut = importer.shortened({ entries: entries(2000) });
+
+	equal([ count(cut.entries, 'ready'), count(cut.entries, 'update'), count(cut.entries, 'present') ], [ 400, 400, 0 ]);
+	ok(count(cut.entries, 'review') > 50 && count(cut.entries, 'review') < 200 && count(cut.entries, 'blocked') == 0);
+	equal(length(cut.entries) + cut.more, 2000);
+	equal(map(slice(cut.entries, 0, 4), entry => entry.key), [ '2', '3', '4', '7' ], 'in the order of before');
 });
 
 rm_rf(root);

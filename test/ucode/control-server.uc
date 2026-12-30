@@ -14,7 +14,8 @@ import * as fs from 'fs';
 const path = ARGV[0];
 const server = socket.create(socket.AF_UNIX, socket.SOCK_STREAM);
 
-if (!server || !server.bind({ path }) || !server.listen())
+// It gets its name when it can be connected to.
+if (!server || !server.bind({ path: path + '.new' }) || !server.listen() || !fs.rename(path + '.new', path))
 	exit(1);
 
 socket.poll(5000, server);

@@ -31,6 +31,7 @@
 
 import * as fs from 'fs';
 import { connect } from 'ubus';
+import * as changes from 'luci.kea.changes';
 import * as config from 'luci.kea.config';
 import * as service from 'luci.kea.service';
 import * as setup from 'luci.kea.setup';
@@ -94,6 +95,9 @@ else {
 }
 
 let ctx = config.context();
+
+// The pages tell what was written and not applied.
+changes.watch(ctx);
 let reply = setup.run(ctx, service.setup_input(ctx, cluster), { dry_run });
 
 printf('%J\n', reply);

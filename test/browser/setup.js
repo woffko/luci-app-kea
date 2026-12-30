@@ -52,7 +52,8 @@ main(async (page) => {
 		ok("the Setup page shows the subnet dnsmasq serves, checked by Kea");
 
 		await page.locator("#view button.kea-setup-write").click();
-		await expectNotification(page, "The DHCPv4 configuration is written");
+		await expectNotification(page, "The DHCPv4 configuration is written. Next: import the static leases");
+		assert.equal(await page.locator('#indicators [data-indicator="kea-changes"]').count(), 0, "Kea does not run");
 
 		const written = JSON.parse(await readRawConfig(page, "dhcp4"));
 

@@ -28,7 +28,7 @@ set -eu
 
 ROOT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
 WORK=/tmp/luci-app-kea-test
-BROWSER_TESTS="${BROWSER_TESTS:-smoke editor ha pair leases overview-leases warnings import setup}"
+BROWSER_TESTS="${BROWSER_TESTS:-smoke editor waiting ha pair leases overview-leases warnings import setup}"
 
 export BASE_URL="${BASE_URL:-http://127.0.0.1:8080}"
 
@@ -86,7 +86,6 @@ target "
 	cp /etc/config/dhcp $WORK/dhcp.before
 	{ echo; cat $WORK/test/fixtures/dhcp-static-leases.uci; } >> /etc/config/dhcp
 	sh $WORK/test/make-lease-fixture.sh
-	logger -t kea-dhcp4 'INFO  [kea-dhcp4.test.2] LUCI_APP_KEA_MARKUP <i id=\"kea-markup\">a tag in a log line</i>'
 "
 
 if [ -n "${OUT_DIR:-}" ]; then
@@ -95,6 +94,9 @@ fi
 
 for name in $BROWSER_TESTS; do
 	echo "== Browser test: $name"
+	# Right before it is looked for: the page shows the last lines only.
+	[ "$name" != leases ] || target "
+		logger -t kea-dhcp4 'INFO  [kea-dhcp4.test.2] LUCI_APP_KEA_MARKUP <i id=\"kea-markup\">a tag in a log line</i>'"
 	node "$ROOT_DIR/test/browser/$name.js"
 done
 

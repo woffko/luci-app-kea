@@ -9,6 +9,148 @@ Released versions are tagged `vX.Y.Z` and have their package on the
 [Releases page](https://github.com/woffko/luci-app-kea/releases). All
 versions are alpha.
 
+## 0.17.5-r1 (unreleased)
+
+### Added
+
+- What is saved and not applied yet is shown at the top of every LuCI page, as
+  **Unsaved Changes: Kea**, as LuCI does for its own changes. A click shows the
+  changed lines, and applies them or takes them back. The same goes for a
+  daemon that was switched on or off. After the update, log in to LuCI again, or
+  open it in a new tab, to see it on every page: LuCI looks for such additions
+  once per login.
+
+### Fixed
+
+- **Save & Apply** did nothing when the change had been saved before: it said
+  that there were no changes to save, and Kea went on with the former
+  configuration until somebody reloaded it. It applies such a change now, on
+  the DHCPv4, DHCPv6, Configuration and Services pages.
+- **Save & Apply** for one daemon could stop another one, whose saved file has a
+  setting that Kea does not start with, and the page told only that the first
+  one was applied. It asks before now, as do **Reload** and **Restart** on the
+  Services page. They ask as well when Kea refuses the file of a daemon that runs,
+  such as one that was changed by hand, and find such a setting also in a file with
+  an include directive.
+- A double click on **Save & Apply** told that nothing was saved, next to the
+  message that the change was saved and applied.
+- What was typed on a page while **Save & Apply** was still at work was gone when
+  the page showed the saved file. The page takes no input until it is done.
+- In a pair, a change that was applied, changed once more within a few seconds
+  and then put back could stay "not applied", and did not get to the partner.
+  After a second click on Apply the later change could even be applied on both
+  nodes, though nobody had asked for that.
+- When the router did not send the configuration in time, the DHCPv4 and DHCPv6
+  pages showed the form of an empty file, and **Save** replaced the whole
+  configuration by what stood in it. The page says now that the file did not
+  arrive, and shows no form.
+- **Save & Apply** said that the configuration was applied, and Kea went on with
+  another one, when somebody had given it that by hand and the file was then
+  the one it had been started with. Kea is started again now. On a router of a
+  pair whose partner cannot stand in the page asks first, and says that the
+  change waits when the answer is no. The service of the pair could have Kea read
+  its file without a question then, and the only server gave no addresses for a
+  minute. It does not any more.
+- **Start** on the Services page started a DHCP server again that was running,
+  when a change of its file was saved and not applied. It asks now what **Reload**
+  asks: when the partner of the pair cannot stand in, and when Kea does not start
+  with the file.
+- A file of more than about 47 KB, or some 400 reservations, cannot be saved from
+  the pages, because the web server takes 64 KB at once. The page said nothing
+  about it, and says now what the reason is.
+- In a pair, a change of the control agent or the DDNS daemon stayed "not
+  applied" when Apply was pressed twice at once.
+- When the router took more than 20 seconds to save or to reload, the page said
+  nothing at all, and when it did not tell in time what runs, the page said that
+  the service was stopped. It says now that no answer came, and that the router
+  may have done it all the same.
+- A user who may only read could see a part of a password or a key in what Kea says
+  of a file with an error, such as the piece behind a colon. Such a user gets only
+  the place of the error now when the file has a password or a secret. A password
+  in a URL was also shown when a line broke inside of it, and in the name of a
+  lease database.
+- A user who may only read could see a former password in a comment when a
+  colon followed it, as in `// was "...": changed in May`. Such a user sees no
+  comment at all now in a file that has a password or a secret, and nothing of
+  such a file while it is not in order. Such a user could also see the secret
+  of a file that Kea includes from another directory, when Kea refused it, the
+  end of a password with an `@` in a URL, a password with a quote or a slash in
+  a URL, a value behind a name with `\u0000` in it, and one with an include
+  directive between the name and the value. The same goes for the key in the
+  `secret-file` of `kea-dhcp-ddns` when it is not valid, for a secret that is
+  all there is in an included file of more than 4 KB when Kea refused it, and for
+  the comments of a file when only one that it includes has a password in a URL.
+- A user who may change the configuration could have the first word of any file
+  of the router shown, by naming it as `secret-file`. Only a file in `/etc/kea`
+  can be named from the pages now, or one that the configuration names already,
+  and the one with Kea's API password cannot.
+- The value of every member with "password" or "secret" anywhere in its name is
+  masked for such a user, unless the name ends in `-file`. It was only for names
+  that end in one of the two words.
+- On OpenWrt 25.12.7 such a user could see a password with a line break in a URL,
+  and a list or an object of passwords with `true`, `false` or `null` alone in
+  one of its lines: the ucode of that version reads regular expressions line by
+  line.
+- The page said that an address was not reserved, or that a file could not be
+  saved, when it only got no answer in time, and told a user without the
+  permission for something that the router gave no answer.
+- When the router met an error on its way, or could not send its answer, the page said
+  that saving, reloading, importing or moving leases had failed, although it was done or
+  partly done. It tells now what was carried out, what may be, and what was surely not.
+  When a file was saved and could not be applied, it says both.
+- After a save without an answer in time the next one was refused as if somebody else
+  had changed the file, when it was the page itself. And an edit that was undone after
+  such a save was told as no change, while the file had it.
+- An import of thousands of entries at once is more than the web server takes. The page
+  says so now, and sends nothing. When the DHCPv6 file could not be written after the
+  DHCPv4 one, it names the one that was.
+- A user who may only read could see the password in a URL that stands for a name or an
+  identifier in the Kea files: in the preview of the import, in the list of leases, in the state
+  of a pair and in the name of a file to be included.
+- Without an answer in time the Overview page said "No" to everything, Services
+  "Missing" and "Stopped", Leases that there are none, and the forms that packages
+  are not installed. They say now that no answer came.
+- A configuration file of more than about 1 MB, or thousands of leases, subnets or
+  static leases, ended `rpcd`, and with it every login to LuCI. Such a file is not
+  shown now, and the page says why. A list that is too long is cut, and the page
+  says so. Of the leases those in use and given out last stay.
+- With a few thousand leases the pages that show them held up the router for many
+  seconds. It takes about a tenth of the time now.
+- A lease in a shared network was not marked as reserved, and **Reserve IP** said
+  that its address is in no subnet.
+- The log on the Overview page was unreadable or empty when a password was very
+  short or a common word, such as `kea`.
+- A Kea that somebody stopped while the page asked a question was started again
+  by the answer yes.
+- Services said "completed" after a start, a reload or a restart although a daemon
+  had ended right after it because of its configuration. It names that daemon now.
+- Switches on the Services page that were set back to what Kea runs with restarted
+  it all the same.
+- The raw editor said "Loading..." for ever when its first file could not be read.
+  It starts with the first file that exists now, and tells the reason.
+- The Overview page said that the user may not read the log when the router gave no
+  answer, and the raw editor that there are no backups.
+- When the raw editor could not load a file again after a save, the next save was
+  refused as if somebody else had changed the file. Its list could also name
+  another file than the one in the editor.
+- A file with a row of eight stars in a comment could not be saved when the
+  word "password" stood in quotes above it.
+- A node of a pair could refuse to go back to its own former file for the same
+  reason, when Kea did not come up with a version of the partner, and stayed
+  without a DHCP server.
+- In a pair, a change that was only saved could count as applied, and get to the
+  partner, when the clock of the router was set for a moment and set back while
+  it was saved.
+- Of two changes made while the routers did not reach each other, the earlier
+  one could count when a clock had been ahead twice before.
+- Taking the application off a router of a pair could go unnoticed on the other
+  one, and leave the shared file with the configuration behind, when the two
+  passed files to each other at that very moment, or when the other one changed its
+  file just then. It takes a second longer now.
+- Showing or saving a file with thousands of reservations and a secret takes as
+  long as with 0.17.3 again, about half of the time 0.17.4 needed. The Overview
+  page needs a fifth of it.
+
 ## 0.17.4-r1 (2026-12-28)
 
 A third round of the independent reviews, on 0.17.3.
@@ -58,8 +200,8 @@ A third round of the independent reviews, on 0.17.3.
   password in a line that is commented out, whatever comments and signs are
   around it. What is in quotes in a comment next to a secret or below it, or
   behind the word "password", is hidden as well, since it is often the
-  password of before. A long file with a value without quotes, or with a very
-  long line, took very long to be shown.
+  password of before. A file with a very long line took very long
+  to be shown.
 - A node whose address is in none of the peer URLs, as when the servers meet
   over a tunnel, could take its own earlier message for one of its partner.
   It then kept a configuration with which its server did not find the

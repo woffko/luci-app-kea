@@ -169,9 +169,9 @@ function replyKey(call) {
 /*
  * Keep the page from acting on the services of the target: the calls that
  * would do so are answered here, as failed, and noted in state.blocked.
- * While state.running is set, the page is also told that kea-dhcp4 is
- * running, so that what it does with a running daemon can be seen without
- * one.
+ * While state.running is set, the page is also told that kea-dhcp4 is switched on
+ * and running, and every other daemon that is switched on or in state.on, so
+ * that what it does with a running daemon can be seen without one.
  *
  * state.replies may hold answers for read calls that the target cannot
  * give, by method: { getDaemonState: {...} }. Each is the whole reply of
@@ -183,6 +183,9 @@ function replyKey(call) {
  * with instead of a failure, by method: { setInitAction: {...} }, or a
  * function that makes the answer from the arguments. The call still does
  * not reach the target.
+ *
+ * state.lost may name methods that get no answer, as from a router that needs
+ * longer than LuCI waits, and state.denied those the user may not call.
  */
 async function interceptServiceCalls(page, state) {
 	await page.route(/\/ubus\/?(\?.*)?$/, async (route) => {
@@ -197,6 +200,15 @@ async function interceptServiceCalls(page, state) {
 
 		const calls = Array.isArray(sent) ? sent : sent ? [ sent ] : [];
 		const reply = (list) => JSON.stringify(Array.isArray(sent) ? list : list[0]);
+
+		if (calls.some((call) => (state.lost || []).includes(keaMethod(call))))
+			return route.abort();
+
+		if (calls.some((call) => (state.denied || []).includes(keaMethod(call))))
+			return route.fulfill({
+				contentType: "application/json",
+				body: reply(calls.map((call) => ({ jsonrpc: "2.0", id: call.id, error: { code: -32002, message: "Access denied" } })))
+			});
 
 		if (calls.some((call) => SERVICE_ACTIONS.includes(keaMethod(call)))) {
 			calls.forEach((call) => state.blocked.push(keaMethod(call)));
@@ -237,7 +249,10 @@ async function interceptServiceCalls(page, state) {
 				}
 				else if (answer.result && answer.result[1] && answer.result[1].services &&
 				         answer.result[1].services.dhcp4) {
-					answer.result[1].services.dhcp4.running = true;
+					Object.entries(answer.result[1].services).forEach(([ name, service ]) => {
+						service.enabled = service.enabled || name === "dhcp4" || (state.on || []).includes(name);
+						service.running = service.running || service.enabled;
+					});
 				}
 			});
 

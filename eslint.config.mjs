@@ -37,6 +37,7 @@ export default [
 				view: 'readonly',
 				/* modules of this application */
 				backend: 'readonly',
+				changes: 'readonly',
 				dialogs: 'readonly',
 				editor: 'readonly',
 				ha: 'readonly',

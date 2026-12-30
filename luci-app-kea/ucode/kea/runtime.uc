@@ -4,6 +4,8 @@
 
 import * as fs from 'fs';
 import * as config from 'luci.kea.config';
+import { size } from 'luci.kea.answer';
+import { match_line } from 'luci.kea.expr';
 import * as jsonc from 'luci.kea.jsonc';
 import * as net from 'luci.kea.net';
 
@@ -30,8 +32,14 @@ const LEASE_TYPES = { '0': 'address', '1': 'temporary', '2': 'prefix' };
 // A lease file larger than this is not read: it would block rpcd.
 const MAX_FILE_SIZE = 8 * 1024 * 1024;
 
-// At most this many leases are returned per protocol.
+// At most this many leases are returned per protocol, and at most so many bytes of both:
+// rpcd ends when an answer is larger than the 1 MB that ubus takes, and with it every
+// session.
 const MAX_LEASES = 2000;
+const MAX_LEASE_BYTES = 960 * 1024;
+
+// What the mark takes that mark_reserved() adds to a lease
+const RESERVED = 20;
 
 // A line of the system log written by one of the Kea daemons.
 const LOG_LINE = /kea-(dhcp4|dhcp6|dhcp-ddns|ctrl-agent|lfc)/;
@@ -83,7 +91,7 @@ export function version(ctx) {
 
 		let output = trim(pipe.read('all') ?? '');
 
-		if (pipe.close() == 0 && match(output, /^[0-9][0-9A-Za-z.+~-]*$/))
+		if (pipe.close() == 0 && match_line(output, /^[0-9][0-9A-Za-z.+~-]*$/))
 			return output;
 	}
 
@@ -180,17 +188,21 @@ export function log(ctx, count) {
 		if (text == null)
 			return { result: false, error: 'failed to read the system log', lines: [], outputs: {} };
 
-		// Kea logs what it could not read in its configuration, also a password.
-		text = config.mask_known(ctx, text);
 		lines = filter(split(text, '\n'), line => line != '' && match(line, LOG_LINE));
 
 		if (length(lines) >= count)
 			break;
 	}
 
+	lines = map(slice(lines, max(0, length(lines) - count)), parse_log_line);
+
+	// Kea logs what it could not read in its configuration, also a password. Only what it
+	// says is looked at: a password may be a word that is in each line, such as "kea-dhcp4".
+	let said = config.mask_known(ctx, map(lines, line => line.text));
+
 	return {
 		result: true,
-		lines: map(slice(lines, max(0, length(lines) - count)), parse_log_line),
+		lines: map(lines, (line, i) => ({ ...line, text: said[i] })),
 		outputs: log_outputs(ctx)
 	};
 };
@@ -198,18 +210,19 @@ export function log(ctx, count) {
 // ---- control socket ---------------------------------------------------------
 
 // Send one command to a daemon over the control socket named in its
-// configuration: a name, or { command, arguments }. Returns the reply of
-// the daemon, an object with "result",
+// configuration: a name, or { command, arguments }. That is its file, unless it is
+// known to run with another text ("ran"). Returns the reply of the daemon, an object
+// with "result",
 // or { error } with "no-socket-module", "no-control-socket",
 // "connect-failed" or "no-reply".
-export function control(ctx, name, command) {
+export function control(ctx, name, command, ran) {
 	if (ctx.control)
-		return ctx.control(name, command);
+		return ctx.control(name, command, ran);
 
 	if (!socket)
 		return { error: 'no-socket-module' };
 
-	let path = config.control_socket(ctx, name, fs.readfile(config.path(ctx, name)));
+	let path = config.control_socket(ctx, name, ran ?? fs.readfile(config.path(ctx, name)));
 
 	if (!path)
 		return { error: 'no-control-socket' };
@@ -386,21 +399,13 @@ function lease6(row, state) {
 	};
 }
 
-function address_order(family, a, b) {
-	if (a.subnet_id != b.subnet_id)
-		return a.subnet_id - b.subnet_id;
+// What a lease is sorted by: its subnet, then its address. As one text, since to take the
+// addresses apart in each comparison takes seconds with a few thousand of them.
+function address_key(family, lease) {
+	let address = family == 'dhcp4' ? sprintf('%010d', net.ipv4_to_int(lease.address) ?? 0) :
+		join('', map(net.ipv6_bytes(lease.address) ?? [], byte => sprintf('%02x', byte)));
 
-	if (family == 'dhcp4')
-		return (net.ipv4_to_int(a.address) ?? 0) - (net.ipv4_to_int(b.address) ?? 0);
-
-	let x = net.ipv6_bytes(a.address) ?? [];
-	let y = net.ipv6_bytes(b.address) ?? [];
-
-	for (let i = 0; i < 16; i++)
-		if (x[i] != y[i])
-			return (x[i] ?? 0) - (y[i] ?? 0);
-
-	return 0;
+	return sprintf('%010d', lease.subnet_id) + address;
 }
 
 // The leases in use at the time "at", from the texts of the lease files in
@@ -425,7 +430,9 @@ export function collect(family, texts, at) {
 		push(leases, family == 'dhcp4' ? lease4(row, state) : lease6(row, state));
 	}
 
-	return sort(leases, (a, b) => address_order(family, a, b));
+	let keyed = map(leases, lease => [ address_key(family, lease), lease ]);
+
+	return map(sort(keyed, (a, b) => a[0] < b[0] ? -1 : +(a[0] > b[0])), one => one[1]);
 };
 
 // The top-level object of the daemon's configuration, or null.
@@ -445,7 +452,8 @@ function lease_database(root) {
 
 // The subnets of the configuration by their id: { "<id>": { subnet,
 // interface } }, also those of a shared network, which may name the
-// interface for all of its subnets. A lease names its subnet by the id.
+// interface for all of its subnets. A lease names its subnet by the id. In a file
+// that Kea refuses anything may stand there, and only a string is told.
 export function subnet_index(family, root) {
 	let key = family == 'dhcp4' ? 'subnet4' : 'subnet6';
 	let index = {};
@@ -453,8 +461,8 @@ export function subnet_index(family, root) {
 		for (let subnet in (type(subnets) == 'array' ? subnets : []))
 			if (type(subnet) == 'object' && subnet.id != null)
 				index[`${subnet.id}`] = {
-					subnet: `${subnet.subnet ?? ''}`,
-					interface: `${subnet.interface ?? network?.interface ?? ''}`
+					subnet: word(subnet.subnet),
+					interface: word(subnet.interface) || word(network?.interface)
 				};
 	};
 
@@ -499,9 +507,12 @@ function family_leases(ctx, family) {
 	let file = index(name, '/') == 0 ? ctx.root + name : ctx.lease_dir + '/' + name;
 	// "note" is set when there is nothing to read: "no-memfile",
 	// "no-persist" or "too-large".
-	let reply = { file, exists: false, count: 0, truncated: false, items: [], subnets: subnet_index(family, root) };
+	let reply = { file, exists: false, count: 0, active: 0, truncated: false, items: [],
+		subnets: subnet_index(family, root) };
 
+	// What another database has for a name is no file, and may be an address with a password.
 	if (dbtype != 'memfile') {
+		reply.file = null;
 		reply.note = 'no-memfile';
 		return reply;
 	}
@@ -525,19 +536,64 @@ function family_leases(ctx, family) {
 		push(texts, fs.readfile(path) ?? '');
 	}
 
-	let leases = collect(family, texts, now(ctx));
-
-	reply.count = length(leases);
-	reply.truncated = reply.count > MAX_LEASES;
-	reply.items = reply.truncated ? slice(leases, 0, MAX_LEASES) : leases;
+	reply.items = collect(family, texts, now(ctx));
+	reply.count = length(reply.items);
+	reply.active = length(filter(reply.items, lease => lease.state == 'active'));
 
 	return reply;
 }
 
+// Which leases of a reply go into an answer first: those in use, then the declined and
+// registered ones, each those given out last. [ { at, bytes } ], "at" being the place in
+// the list and "bytes" what the answer takes up to this one, with their subnets.
+function by_weight(reply) {
+	// A time is far below 2^40.
+	let weight = map(reply.items, lease => lease.expires - lease.valid_lifetime + (lease.state == 'active' ? 1099511627776 : 0));
+	let order = sort(map(reply.items, (lease, at) => at), (a, b) => weight[b] - weight[a] || a - b);
+	let bytes = 0, seen = {};
+
+	return map(slice(order, 0, MAX_LEASES), at => {
+		let id = `${reply.items[at].subnet_id}`;
+
+		bytes += size(reply.items[at]) + RESERVED;
+
+		if (reply.subnets[id] && !seen[id]) {
+			bytes += size(reply.subnets[id], length(id));
+			seen[id] = true;
+		}
+
+		return { at, bytes };
+	});
+}
+
+// The leases of both protocols, with the subnets they are in. When they are too many for
+// an answer, the first ones by_weight() stay, in the order of their addresses, and
+// "truncated" says so. "count" and "active" are about all.
 export function leases(ctx) {
-	return {
-		time: now(ctx),
-		dhcp4: family_leases(ctx, 'dhcp4'),
-		dhcp6: family_leases(ctx, 'dhcp6')
+	let reply = { time: now(ctx), dhcp4: family_leases(ctx, 'dhcp4'), dhcp6: family_leases(ctx, 'dhcp6') };
+	let order = { dhcp4: by_weight(reply.dhcp4), dhcp6: by_weight(reply.dhcp6) };
+	let all = family => length(order[family]) ? order[family][length(order[family]) - 1].bytes : 0;
+
+	// Half of it for each protocol, and what one leaves is for the other
+	let room = {
+		dhcp4: max(MAX_LEASE_BYTES / 2, MAX_LEASE_BYTES - all('dhcp6')),
+		dhcp6: max(MAX_LEASE_BYTES / 2, MAX_LEASE_BYTES - all('dhcp4'))
 	};
+
+	for (let family, list in order) {
+		let part = reply[family];
+		let places = sort(map(filter(list, one => one.bytes <= room[family]), one => one.at), (a, b) => a - b);
+		let subnets = {};
+
+		part.items = map(places, at => part.items[at]);
+
+		for (let lease in part.items)
+			if (part.subnets[`${lease.subnet_id}`])
+				subnets[`${lease.subnet_id}`] = part.subnets[`${lease.subnet_id}`];
+
+		part.subnets = subnets;
+		part.truncated = length(part.items) < part.count;
+	}
+
+	return reply;
 };

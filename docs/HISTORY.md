@@ -7,6 +7,243 @@ Section dates are the days the work was done, taken from those notes. Work was
 often committed later; the [commit table](#commits) shows where each part
 landed.
 
+## 2026-12-28: Saved and not applied, told on every page (`0.17.5-r1`)
+
+- The owner deleted a reservation on a live router, and Kea went on with it
+  for eight minutes, until it was reloaded by hand. The log and the code gave
+  the reason: the change had been saved with **Save**, and **Save & Apply** after
+  that found no further change, said so, and applied nothing. It applies what
+  waits now, on all four pages with that button.
+- The owner missed the note LuCI shows at the top of its pages for changes of
+  its own. Kea's files are no UCI files, so LuCI cannot know. There is one for
+  Kea beside it now, with the changed lines, Save & Apply and Revert.
+- The search for secrets in comments is gone. Three releases had made its rules
+  longer, up to some 700 lines, and the logs of the last audit had three forms
+  it showed. Nobody can tell which word of a remark is a password. A user who
+  may only read sees no comment of a file with a secret, and nothing of such a
+  file while it has an error. That is stricter and much shorter. For a file
+  with 5000 reservations it takes a reader 2.7 seconds of processor time to get
+  the masked text, against 3.2 in `0.17.3` and 5.8 in `0.17.4`. The masking
+  alone takes 2.4 seconds, 1.7 in `0.17.3` and 3.1 in `0.17.4`.
+- A node goes back to its former file whatever is in it. The check for masked
+  secrets, which is for the pages, had refused that in a rare case.
+- The number of a version can have several times of an edit in it, for a clock
+  that was ahead more than once. In 19,000 random cases of edits made apart the
+  later one won each time; with `0.17.4` the earlier one did in 8 of 100, with
+  clocks that are wrong far more often than real ones.
+- Four agents reviewed the changes, one part each, and four others tried to
+  refute what they found. 25 of 26 findings held, and are fixed. The worst
+  ones were new in this version, before its release: `\u0000` in front of a
+  password switched off the search for secrets, a daemon that was switched off
+  on a node of a pair could not be applied, and Revert on one node undid what
+  the partner had changed meanwhile. In 5700 random files and 45 chosen ones, judged by the real Kea
+  3.0.4, a reader sees no value that the file calls a secret, and gets each
+  valid file but one with lists more than 30 deep.
+
+- The audit before the release did not pass, and rightly so: two ways in which
+  a user who may only read got to see a secret, five faults in what waits and in
+  Revert, and two smaller ones. The reviewer proposed fixes with tests. Not all
+  of them closed the cause, so the causes were fixed instead:
+  - The search for secrets and the check of the text did not go by the same
+    signs: one passed over include directives, the other one did not. Both go by
+    one list now. While the masking was tried against the real Kea again, one
+    more form came up that nobody had named: an included file that closes one
+    list and begins another one.
+  - Revert was offered for a text Kea never ran with, in four ways. The rule is
+    the other way round now: a text counts as the one Kea has only when
+    something proves it.
+  - Of a version that has the time of its edit behind another time, Revert took
+    the wrong one of the two. In a simulation of the reviewer that undid what the
+    partner had changed 17 and 19 times in 600 steps, and not once since.
+  - The pages took a question without an answer for the answer "nothing runs".
+  - Six changes of the code went by without a test noticing. There are tests for
+    them now, and for the pages, which had none that run without a router.
+- Nine agents reviewed those fixes, before anybody else saw them, and others
+  tried to refute what they found. That brought up 40 more points. The worst:
+  - A node could refuse every version of the partner for ever, after a change
+    had been taken back at the wrong moment. That was new in this version.
+  - Revert on one node undid a change on both that the partner had made as well
+    and applied.
+  - What Kea runs with was guessed from times in four more cases. Two measured
+    facts of Kea 3.0.4 replaced the guesses: it writes the file with its
+    process number before it reads its configuration, and it opens its control
+    socket at the end of the first reading, and not again.
+  - 66 changes of the code went by without a test noticing.
+- The browser tests failed on both versions of OpenWrt when they ran one after
+  the other, and passed alone. The test was right: a click on **Save** while
+  **Save & Apply** was finishing was taken for a second click on the same button,
+  and the new change stayed unsaved without a word. That was new in this
+  version. What was typed on the DHCP pages in that time was gone in `0.17.4`
+  as well. The page takes no input meanwhile now.
+- The owner's routers had OpenWrt 25.12.7 by then, whose ucode reads `^`, `$`
+  and `.` line by line. A list of passwords with `null` in a line of its own was
+  shown to a reader there. The code does not depend on it any more, and the
+  tests in CI run on both versions.
+- A random simulation of two nodes, 600 runs with ten steps each, found two more
+  ways to leave a change "not applied" for ever, and one in which the service
+  had Kea read a change that nobody had applied. All three came from a slow Kea
+  or from Apply pressed twice, and `0.17.4` has them. In the 400 runs with a
+  slow Kea the service did the last one 28 times with `0.17.4`, and twice since;
+  a change stayed "not applied" for ever 61 times, and not once since.
+
+- The fixes got a review of their own by five agents, and others tried to refute
+  what they found: 22 faults, 9 of them new in this version, and 9 gaps in the
+  tests. The worst of the new ones:
+  - A change that was taken back on a node of a pair came into force after all
+    when the partner had refused it or lacked the daemon. That such a partner
+    had nothing against it looked like that it had applied it. A node says of
+    itself now that it made and applied a change.
+  - After one more reload the next change was told as one of which nobody knows
+    what Kea ran with before, and could not be taken back.
+  - A file from which somebody had deleted a line by hand counted as the one
+    that Kea has.
+- The older ones are in `0.17.4` as well. The worst: a page that did not get the
+  file showed an empty form, and a save of that replaced the configuration. And
+  Kea could stay with another configuration while the page said "applied",
+  because procd leaves a daemon alone whose file is the one it was started with.
+  The backend looks for that now.
+- 374 faults were put into the code on purpose. 40 of them that matter went by
+  without a test noticing, and do not any more.
+- An extended simulation, with switches, a missing daemon, crashes and lost
+  commands, found two more after that: a change that was taken back came into
+  force in one more way, and a node could forget over a restart of its service
+  that Kea has its file.
+- One more review of the last fixes, by three agents and three that tried to
+  refute them, found 17 faults, 10 of them new in this version. The worst: the
+  first save on a router without a file was refused, and the `config-reload`
+  that the backend had begun to send left a pair without a DHCP server for 70
+  seconds when the partner was away, without a question. The command is out
+  again, and the signal for daemons that do not answer with it. The page starts
+  Kea again instead, which asks. That closed six of the 17 at once, among them one
+  in which the signal could reach every service of the router.
+- One case of the pair suite failed, once in 19 runs: a change that was only
+  saved got to the partner. The clock had been set and set back within the two
+  seconds between two looks of the service. `0.17.4` has that as well. In a
+  simulation of just this course it came 18 times in 300 runs of 15 steps, and
+  not once in 700 since.
+- Those fixes were looked at once more in the same way, which brought up nine
+  points, seven of them minor. The two others: after a no to the restart the service of the pair
+  sent `config-reload` on its own, so the only server paused for a minute all the
+  same; and a node that saved something else and came back to its own applied
+  change did not call it its own any more, so a Revert on the partner undid it
+  without a word. Of some 3000 courses of four steps after the same change on
+  both nodes the latter came in 40, and in none since. The rest were messages, a
+  gap between two looks that were a minute apart, and nine faults put into the
+  code that no test noticed.
+- And once more, by three agents and three that tried to refute them: ten
+  points, eight of them new. The worst: a node that waits for a partner it lost
+  by a changed port refused the very version that brings them together, since the
+  question whether the partner can stand in was asked a second time. **Start**,
+  which `0.17.4` has as well, started a server again whose change the user had
+  put off, without the question that **Reload** asks. Most of the rest were
+  notes on replaced changes: two missing, one too many, and one with the wrong
+  backup. A node says now whether it had another text in force before (`anew`), and
+  there are two notes when two changes go. Of 36 faults put into that code the
+  tests notice all but two, which change nothing that anybody could see.
+- The next audit did not pass either: nine findings, four of them once more ways to
+  a secret in the messages of Kea or in a large file. They were fixed one by one,
+  and then six agents were to find what is left, and others to refute it. All of the
+  37 points held. Most were of one kind: a part of a secret that Kea quotes and the
+  code did not expect. That was the fourth round of the same, so the guessing went,
+  as it had with the comments: a reader sees what Kea says only of a file without
+  any secret, and the place of the error otherwise.
+- The same round showed that an answer of more than 1 MB ends `rpcd`, and with it
+  all sessions. Every answer has a limit now. The first draft of that limit broke
+  Revert for a large change: the text to go back to was taken from the shortened
+  list. The new test on the router noticed it.
+- The pages took a missing answer for "no" in more places than the audit before
+  had named, and a question that LuCI replaced by another dialog locked the page.
+- A second look at these corrections found 17 more points, and again some of them
+  came with the corrections: the forms took a file that is too large to be shown
+  for an empty one, and "given out last" was no longer true of a list that is cut.
+- A third look found no way to a secret any more, but two more methods whose answer
+  could end `rpcd`. So every answer is measured now before it is sent, whatever
+  it is made of. The list of leases turned out to take seconds in every version
+  so far: the sort took each address apart again at every comparison.
+- One more look at the pages found that a reload could end a running daemon whose
+  file somebody had broken by hand, and that the DHCPv4 page, which had asked
+  before, did not ask any more. The question comes before every reload now, for
+  every daemon that runs. Its first draft undid a **Stop** that came while the files
+  were checked.
+- The last part of the pair suite failed once, when the application was taken off a
+  node: the partner did not say so, and the shared file was still there. The
+  nodes hold a session every 30 seconds, and one had come in the half second
+  between the deletion of the file and the end of the `owsync` that had it in its
+  list. `0.17.4` has that as well. The removal waits for that end now. The test
+  has the session take place at just that moment, and fails with the former code.
+- Two agents looked at these last corrections, and two at what they had found. Ten
+  points, five of them new in this version. **Stop** while the last file was checked
+  was undone all the same, since `procd` says of a daemon that is ending that it runs:
+  a stand-in that took more than 3 ms to end was started again. The settings Kea does
+  not start with took three seconds and 120 MB to find with 5000 reservations in an
+  included file, and could be wrong when a piece of them stood in a large one. The
+  included files are put in their places now before the text is read: 0.6 seconds and
+  10 MB, and the same answer as for the plain text in 14,000 random ones.
+- One more agent looked at that, and **Stop** was undone still, when it was pressed while
+  the page asked what waits. Three corrections had made the gap smaller from the side of
+  the page, which cannot close it. The command itself says now that it is for a Kea that
+  runs, and the backend looks right before it acts. On real Kea, with a **Stop** put
+  right before the command, **Reload**, **Restart** and **Start** had all started it
+  again, and none does now. The next agent put a **Stop** before each call that a page
+  makes, in 749 places, and found nothing but the two exceptions that are meant so.
+- The next audit did not pass: three findings, and each was one case of something
+  wider. So three agents first made a map of each kind.
+  - A page said that an import had failed which the router had done. Its answer was too
+    large to be sent, and LuCI gives the page an empty one then, unless the call says
+    `reject`. Eleven calls did not. All do now, and each kind of failure is told as what
+    it is: done, maybe done, done in part, or not begun.
+  - A user who may only read saw the password in a URL that stood for the identifier of a
+    reservation. Of 92 places in a file 27 got into some answer. The masking had been
+    added place by place. It is the last step of every answer for readers now, and a test
+    runs the plugin of `rpcd` as it is, with marked passwords in every place.
+  - The last word of a node that the application is taken off got lost when the partner
+    wrote its own file during the session. `owsync` tells only the partner that. The node
+    asks for the partner's file now with the oldest of dates on its own, which shows
+    whether both are the same.
+- Four agents looked at the first draft of that, and four others at what they had found.
+  Twelve of 18 points held, four of them important, and three of those four were in the
+  corrections. A switch that was saved was told as "Nothing was changed" when the restart
+  after it failed. A page that went on from its own save without an answer could write over
+  a text that somebody had put back since, and in four other courses it still blamed
+  somebody else for its own save. And the name of an included file was not masked when it was
+  written with escapes. A second look at those corrections found none of them wrong, and
+  three old and small things. Two switches saved at once that fail in different ways are
+  each told by what became of them now, and not both by the first.
+- Random sequences of saves on the pages as they are, with answers that get lost or come
+  late, found five in 6000 where a page blamed somebody else for its own save: one
+  that is carried out after the page has looked, or after it has loaded the file again. It
+  remembers now which revision each was made from. 12,000 more sequences had none.
+- One case of the pair suite failed once: a node that had refused the file of its partner
+  did not serve at that moment. It was not seen again in 15 runs of the same part, nor in 64
+  rounds that aimed at it, so the cause is not shown. The likely one is Kea itself: it needs
+  3.1 seconds to get back to its partner after a restart, and 9.5 when the partner starts
+  again meanwhile (measured), and the test had both read their files shortly before. It
+  waits for that now, and looks that the node did not start Kea again.
+
+## 2026-12-28: Release `v0.17.4`
+
+- The fifth audit of the branch passed. The reviewer ran the 108 cases on two
+  machines, upgrades of a running pair from `0.17.0` and `0.17.3`, 33 more
+  changes on a real Kea and 20 mutations of their own, and left three minor
+  remarks.
+- The report was held against its logs, but that ended only after the merge
+  and the upgrade of the routers. The logs have three texts the report does
+  not name: a former password in a comment, with a colon behind it, passes for
+  the name of a member and is shown to a user who may only read. `0.17.3`
+  shows these three as well; two more forms were hidden there and are shown
+  now. By the rules of the audit that is a finding that stops a release. The
+  files on the owner's routers have no such comment, and no login there may
+  only read, so `0.17.4` stays, and the next version has to close it.
+- One remark reaches further than the report says. A comment with the name of
+  a secret in quotes and a heading of exactly eight stars below it passes for
+  a masked text. The pages refuse to save such a file, and a node refuses to
+  go back to it as well when Kea does not come up with a version of the
+  partner. `0.17.3` went back. Found with the simulation, and left for the
+  next version: no file on the owner's routers has such a line.
+- Merged, released and installed on the owner's word, the standby first. Kea
+  kept its process on both routers, the pair was called identical in every
+  look, and the servers stayed in touch.
+
 ## 2026-12-26: A third round, and changes that were only saved (`0.17.4-r1`)
 
 - Two reviewers looked at `0.17.3`. The first one gave seven findings and a
@@ -171,9 +408,10 @@ landed.
   without it, but for two that only save time, and those for which none could
   be found were taken out.
 - What a change brought is compared by the place it is in, and what a real
-  Kea makes of each of 273 kinds of change is judged right, read and not
-  read, but for a few that leave Kea as it was. With 10,000 reservations that takes two seconds on the
-  computer it was written on, where the first version took twelve.
+  Kea makes of 273 changes, some 150 kinds for each server, is judged right,
+  read and not read, but for a few that leave Kea as it was. With 10,000
+  reservations that takes two seconds on the computer it was written on,
+  where the first version took twelve.
 - A dozen mutations of that comparison were not caught at first. While tests
   for them were written, random configurations showed one more fault: a default
   that was written into a subnet passed for read, since Kea says of every

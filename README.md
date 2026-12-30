@@ -4,7 +4,7 @@
 
 LuCI application for managing the ISC Kea DHCP server on OpenWrt.
 
-> **Status: alpha (0.17.4).** Usable for testing on a lab router. Not ready to
+> **Status: alpha (0.17.5).** Usable for testing on a lab router. Not ready to
 > replace a production dnsmasq/odhcpd setup yet: see
 > [Known limitations](#known-limitations).
 
@@ -86,6 +86,11 @@ replaced, for the DHCP daemons with their hook libraries loaded
 (`kea-dhcp4 -T`), and the previous file is kept in
 `/etc/kea/backups/` (the ten newest per file). **Save & Apply** also reloads
 a running Kea daemon and tells you whether it is still running afterwards.
+
+What was saved and not applied is told at the top of every LuCI page, as
+**Unsaved Changes: Kea**. A click shows the changed lines, and applies them or
+takes them back. After an update from `0.17.4` or older, log in to LuCI again to
+see it.
 
 The check of Kea does not see everything. A lease file or a log file in a
 directory Kea 3 does not allow passes it, and the daemon then does not
@@ -184,6 +189,9 @@ All pages are shown in [docs/SCREENSHOTS.md](docs/SCREENSHOTS.md).
   DHCPv6 pages preserve them, and edit the subnets inside shared networks.
 - Saving from the DHCPv4 and DHCPv6 pages removes comments from the file. The
   page tells you when the file has any.
+- A file of more than about 47 KB, which is some 400 reservations, cannot be
+  saved from the pages: the web server of OpenWrt takes 64 KB at once. The page
+  says so, and the file has to be changed on the router.
 - The value of a DHCP option is checked by Kea, not by the form: a mistake
   there is reported when you save.
 - The import cannot convert a static lease with several MAC addresses, and
@@ -211,7 +219,7 @@ The full list is in [docs/STATUS.md](docs/STATUS.md).
 because the configuration files shipped with Kea enable lease file cleanup,
 and the DHCP daemons do not start without it.
 
-Tested on OpenWrt 25.12.6 and 25.12.5 x86-64 with Kea 3.0.4 (December 2026).
+Tested on OpenWrt 25.12.7 and 25.12.6 x86-64 with Kea 3.0.4 (December 2026).
 Earlier versions were tested on OpenWrt 25.12.3 with Kea 3.0.2.
 
 ## Installation

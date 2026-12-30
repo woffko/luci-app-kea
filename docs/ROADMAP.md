@@ -221,7 +221,8 @@ are no longer in use.
       `v0.11.0`, `v0.12.0`, `v0.13.0`, `v0.14.0` and `v0.15.0` on
       2026-11-22, `v0.15.1` on 2026-11-23, `v0.15.2` on 2026-11-27,
       `v0.15.3` on 2026-12-21, `v0.16.0` and `v0.17.0` on 2026-12-23,
-      `v0.17.1`, `v0.17.2` and `v0.17.3` on 2026-12-25.
+      `v0.17.1`, `v0.17.2` and `v0.17.3` on 2026-12-25, `v0.17.4` on
+      2026-12-28.
 - [x] Document installation of the package that CI builds.
 - [x] Run the on-target and browser tests in CI against an OpenWrt root
       filesystem or virtual machine. Done with the official image under
@@ -427,8 +428,24 @@ so a difference between the nodes is a fault, not an option. In `0.17.0`.
 - [x] Show on both nodes whether the pair is identical, and why not.
 - [x] Refuse a save made from a page that is out of date.
 - [x] Run it on the owner's pair of routers, since `v0.17.0`.
-- [x] Close the findings of two independent reviews (`0.17.1`), and of their
-      second round (`0.17.2`).
+- [x] Close the findings of two independent reviews (`0.17.1`), of their
+      second round (`0.17.2`), and of the third one, with four audits of the
+      fixes that did not pass and a fifth one that did (`0.17.4`).
+- [x] Hide every comment of a file with a secret from a user who may only read,
+      instead of telling which word of it is one (`0.17.5`).
+- [x] Close the minor remarks of that audit: a heading of eight stars in a
+      comment, and two edits after a clock was ahead twice (`0.17.5`).
+- [x] Let a node go back to its former file whatever is in it (`0.17.5`).
+- [x] Tell on every page of LuCI what is saved and not applied, and apply it
+      with Save & Apply (`0.17.5`).
+- [ ] Save a file that is larger than what the web server takes in one call,
+      in pieces. The pages refuse it since `0.17.5`, and say why.
+- [ ] Look the reservations up by their identifiers in the preview of the import. A
+      thousand static leases take some seconds on a PC, and more on a router than a
+      page waits for.
+- [ ] Hold the page during a **Reset**, and do not go on with the former text when the file
+      cannot be loaded after a **Restore** on the Configuration page, or a **Restore** without an
+      answer is carried out later. The next save is refused then, until a **Reset**.
 - [ ] Agree with `ha-cluster` on who lists the shared file in its sync
       groups; the application adds it itself for now.
 

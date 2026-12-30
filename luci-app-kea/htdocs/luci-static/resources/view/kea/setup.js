@@ -2,6 +2,7 @@
 "require view";
 "require ui";
 "require kea.backend as backend";
+"require kea.changes as changes";
 "require kea.dialogs as dialogs";
 "require kea.pairbox as pairbox";
 
@@ -60,7 +61,13 @@ return view.extend({
 		var self = this;
 
 		return backend.getStatus().then(function(status) {
-			var installed = !!(status && status.ha_cluster);
+			var installed;
+
+			/* Nobody knows of a cluster then, and without one this would be a file for one node. */
+			if (!status)
+				return [ null, null, {}, false ];
+
+			installed = !!status.ha_cluster;
 
 			return self.nodes(installed).then(function(cluster) {
 				return Promise.all([
@@ -90,7 +97,7 @@ return view.extend({
 
 		return backend.setupFromDnsmasq(false, this.cluster, replace === true).then(function(reply) {
 			if (!reply || !reply.result) {
-				backend.notifyFailure(reply ? { error: reply.reason, validation: reply.validation } : null,
+				backend.notifyFailure(reply ? { error: reply.reason || reply.error, validation: reply.validation } : null,
 					_("The configuration was not written."));
 				return;
 			}
@@ -102,20 +109,32 @@ return view.extend({
 				return;
 			}
 
-			ui.addNotification(null, E("p", {}, [ _("The DHCPv4 configuration is written. Next: import the static leases, switch the DHCP of dnsmasq off for these interfaces, and start kea-dhcp4 on the Services page.") ]), "info");
+			/* A kea-dhcp4 that runs goes on with the former file. */
+			return Promise.all([ changes.refresh(), self.reload() ]).then(function(data) {
+				/* Without an answer it is told as one that waits. */
+				var waits = data[0] ? data[0].some(function(item) {
+					return item.name === "dhcp4";
+				}) : self.running;
 
-			return self.reload();
+				ui.addNotification(null, E("p", {}, [ waits ?
+					_("The DHCPv4 configuration is written, not applied yet. Import the static leases and switch the DHCP of dnsmasq off for these interfaces, then apply it with Unsaved Changes at the top of the page.") :
+					self.running ?
+						_("The DHCPv4 configuration is written, and kea-dhcp4 runs with it already.") :
+						_("The DHCPv4 configuration is written. Next: import the static leases, switch the DHCP of dnsmasq off for these interfaces, and start kea-dhcp4 on the Services page.") ]), "info");
+			});
 		});
 	},
 
 	handleMoveLeases: function() {
 		return backend.moveDnsmasqLeases().then(function(reply) {
 			var skipped = (reply && reply.skipped) || [];
+			var why = (reply && reply.reason) || _("no answer");
 
 			if (!reply || !reply.result) {
-				ui.addNotification(null, E("p", {}, [ reply && reply.reason === "kea-not-running" ?
-					_("kea-dhcp4 does not answer: start it first.") :
-					_("The leases were not moved: %s").format((reply && reply.reason) || _("no answer")) ]), "danger");
+				ui.addNotification(null, E("p", {}, [ reply && reply.unanswered ? reply.error : why === "kea-not-running" ?
+					_("kea-dhcp4 does not answer: start it first.") : reply && reply.added ?
+						_("%d leases of dnsmasq are now leases of Kea, and the others were not moved: %s").format(reply.added, why) :
+						_("The leases were not moved: %s").format(why) ]), "danger");
 				return;
 			}
 
@@ -123,7 +142,7 @@ return view.extend({
 				E("p", {}, [ _("%d leases of dnsmasq are now leases of Kea.").format(reply.added) ]),
 				skipped.length ? E("ul", {}, skipped.map(function(item) {
 					return E("li", {}, [ item.address + ": " + item.reason ]);
-				})) : ""
+				}).concat(reply.more ? E("li", {}, [ _("%d more are not listed.").format(reply.more) ]) : [])) : ""
 			]), "info");
 		});
 	},
@@ -139,8 +158,8 @@ return view.extend({
 	render: function(data) {
 		var self = this;
 		var reply = data[0] || {};
-		var services = data[1] || {};
-		var running = !!((services.dhcp4 || {}).running);
+		/* Without an answer it is what it was. */
+		var running = data[1] ? !!((data[1].dhcp4 || {}).running) : !!this.running;
 		var subnets = reply.subnets || [];
 		var left = reply.left || [];
 		var check = reply.check || {};
@@ -150,6 +169,7 @@ return view.extend({
 		var body;
 
 		this.cluster = data[2] || {};
+		this.running = running;
 
 		if (reply.reason === "nothing-to-set-up")
 			body = E("p", {}, [ _("dnsmasq serves DHCPv4 on no interface that has a static IPv4 address, so there is nothing to make a configuration from.") ]);
@@ -166,7 +186,8 @@ return view.extend({
 				].concat(subnets.map(function(subnet) {
 					return cells([ subnet.interface, subnet.device, subnet.subnet, subnet.pool || _("static leases only") ]);
 				}))),
-				E("p", {}, [ reply.ha ?
+				/* Without its answer nobody knows, and that is said above. */
+				silent ? "" : E("p", {}, [ reply.ha ?
 					_("High availability: hot standby, this server %s, peers %s.").format(reply.ha.this, reply.ha.peers.join(", ")) :
 					_("High availability: none; ha-cluster names no pair.") ]),
 				left.length ? E("div", { "class": "kea-setup-left" }, [
@@ -215,7 +236,7 @@ return view.extend({
 					"disabled": running ? null : "",
 					"click": ui.createHandlerFn(self, "handleMoveLeases")
 				}, [ _("Move the leases of dnsmasq to Kea") ])),
-				running ? "" : E("p", { "class": "right" }, E("small", {}, [ _("kea-dhcp4 is not running.") ]))
+				running || !data[1] ? "" : E("p", { "class": "right" }, E("small", {}, [ _("kea-dhcp4 is not running.") ]))
 			])
 		]);
 

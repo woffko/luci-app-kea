@@ -24,8 +24,9 @@
 // Writes one JSON object to standard output: see run() in
 // /usr/share/ucode/luci/kea/importer.uc. Exit status:
 //   0  done, or nothing to do
-//   1  nothing written: Kea refused the result, a file could not be
-//      written, or there is no Kea DHCP configuration
+//   1  Kea refused the result, a file could not be written, or there is no
+//      Kea DHCP configuration. Nothing was written, unless "changed" is true:
+//      "written" names the file that was, before the other one failed
 //   2  an unknown argument
 //
 // It needs neither rpcd nor LuCI to run. It does not reload Kea: after a
@@ -35,6 +36,7 @@
 'use strict';
 
 import { cursor } from 'uci';
+import * as changes from 'luci.kea.changes';
 import * as config from 'luci.kea.config';
 import * as service from 'luci.kea.service';
 import * as importer from 'luci.kea.importer';
@@ -55,6 +57,9 @@ if (options.help) {
 }
 
 let ctx = config.context();
+
+// The pages tell what was written and not applied.
+changes.watch(ctx);
 
 if (options.leases) {
 	if (options.dry_run || options.include_review) {

@@ -3,6 +3,7 @@
 "require view";
 "require ui";
 "require kea.backend as backend";
+"require kea.changes as changes";
 "require kea.dialogs as dialogs";
 "require kea.pairbox as pairbox";
 
@@ -17,14 +18,16 @@
 var callPreview = rpc.declare({
 	object: "luci.kea",
 	method: "importDnsmasqDryRun",
-	expect: { "import": {} }
+	expect: { "import": {} },
+	reject: true
 });
 
 var callCommit = rpc.declare({
 	object: "luci.kea",
 	method: "importDnsmasqCommit",
 	params: [ "entries" ],
-	expect: { "": {} }
+	expect: { "": {} },
+	reject: true
 });
 
 var STATUS = {
@@ -58,15 +61,19 @@ return view.extend({
 	handleSaveApply: null,
 	handleReset: null,
 
+	/* The preview, or null without an answer */
 	load: function() {
-		return L.resolveDefault(callPreview(), {});
+		return L.resolveDefault(callPreview(), null);
 	},
 
 	setPreview: function(preview) {
 		var self = this;
 
-		this.files = preview.files || {};
-		this.entries = preview.entries || [];
+		this.unanswered = !preview;
+		this.files = (preview || {}).files || {};
+		this.entries = (preview || {}).entries || [];
+		/* How many are not in the list, because it would be too long */
+		this.more = (preview || {}).more || 0;
 		this.selected = {};
 
 		this.entries.forEach(function(entry) {
@@ -78,7 +85,7 @@ return view.extend({
 	refresh: function() {
 		var self = this;
 
-		return L.resolveDefault(callPreview(), {}).then(function(preview) {
+		return this.load().then(function(preview) {
 			self.setPreview(preview);
 			self.redraw();
 		});
@@ -103,13 +110,16 @@ return view.extend({
 		if (!keys.length)
 			return;
 
+		if (!backend.fits(keys))
+			return backend.notify(_("Nothing was imported: these are more entries than this page can send at once, since the web server of the router takes 64 KB. Select fewer of them."), "danger");
+
 		dialogs.confirm(_("Import static leases"),
 			_("Write the selected static leases to the Kea configuration as reservations? The current files are backed up first. Kea is not reloaded."),
 			_("Import"),
 			function() {
-				return callCommit(keys).then(function(result) {
-					self.report(result);
-
+				return callCommit(keys).catch(backend.unanswered).then(function(result) {
+					return self.report(result);
+				}).then(function() {
 					return self.refresh();
 				});
 			},
@@ -121,6 +131,16 @@ return view.extend({
 
 		if (!result || !result.result) {
 			backend.notifyFailure(result, _("The import failed."));
+
+			/* There is a file for each family, and one is written after the other. */
+			if (result && (result.written || []).length) {
+				backend.notify(_("The static leases for %s were imported before that.").format(result.written.map(function(name) {
+					return backend.daemonName(name);
+				}).join(", ")), "danger");
+
+				return changes.refresh();
+			}
+
 			return;
 		}
 
@@ -134,10 +154,22 @@ return view.extend({
 			lines.push(entry.key + ": " + entry.reason);
 		});
 
-		if (result.changed)
-			lines.push("", _("Reload or restart Kea on the Services page to apply the new reservations."));
+		if (result.more)
+			lines.push(_("%d more are not listed.").format(result.more));
 
-		ui.addNotification(null, E("pre", { "style": "white-space: pre-wrap" }, [ lines.join("\n") ]), "info");
+		return changes.refresh().then(function(waiting) {
+			/* Another file may wait, and the entries went into one of a daemon that does not run. */
+			var waits = !waiting || waiting.some(function(item) {
+				return item.kind === "file" && (result.written || []).indexOf(item.name) >= 0;
+			});
+
+			if (result.changed)
+				lines.push("", waits ?
+					_("The new reservations are not applied yet. Apply them with Unsaved Changes at the top of the page.") :
+					_("Kea reads the new reservations when it is started, on the Services page."));
+
+			ui.addNotification(null, E("pre", { "style": "white-space: pre-wrap" }, [ lines.join("\n") ]), "info");
+		});
 	},
 
 	/* ---- rendering ---- */
@@ -201,6 +233,12 @@ return view.extend({
 
 	renderTable: function() {
 		var self = this;
+
+		if (this.unanswered) {
+			this.tableNode.replaceChildren(backend.noAnswer());
+			return;
+		}
+
 		var titles = [ "", _("Host"), _("Protocol"), _("Identifier"), _("Address"),
 			_("Kea subnet"), _("Status"), _("Notes") ];
 		var rows = this.entries.map(function(entry) {
@@ -218,7 +256,12 @@ return view.extend({
 				return E("th", { "class": "th left" }, title);
 			}))),
 			E("tbody", {}, rows)
-		]));
+		]), this.more ? E("p", { "class": "alert-message info kea-import-more" }, [
+			/* The router puts them so: without one above there is none among the others. */
+			this.entries.some(function(entry) { return entry.selectable; }) ?
+				_("%d more entries are not listed. Those that can be imported are listed first.").format(this.more) :
+				_("%d more entries are not listed. None of them can be imported.").format(this.more)
+		]) : "");
 	},
 
 	renderActions: function() {
@@ -259,7 +302,7 @@ return view.extend({
 		this.pairNode = E("div", {});
 		pairbox.mount(this.pairNode);
 
-		this.setPreview(preview || {});
+		this.setPreview(preview);
 		this.redraw();
 
 		return E("div", {}, [

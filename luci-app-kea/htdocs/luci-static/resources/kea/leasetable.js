@@ -22,6 +22,13 @@ function activeLeases(reply, family) {
 	});
 }
 
+/* How many of them there are. The list has only those given out last when it is too long. */
+function countActive(reply, family) {
+	var count = reply && reply[family] ? reply[family].active : null;
+
+	return typeof count === "number" ? count : activeLeases(reply, family).length;
+}
+
 /* Whether the daemon has leases to show at all: a lease file, or a reason why not. */
 function inUse(reply, family) {
 	var leases = reply && reply[family];
@@ -148,7 +155,7 @@ function newestFirst(a, b) {
 }
 
 return baseclass.extend({
-	activeLeases: activeLeases,
+	countActive: countActive,
 
 	/*
 	 * The tables of the daemons that keep leases, or null when neither
@@ -162,6 +169,7 @@ return baseclass.extend({
 
 		FAMILIES.forEach(function(family) {
 			var leases = activeLeases(reply, family);
+			var count = countActive(reply, family);
 			var shown = leases;
 
 			if (!inUse(reply, family))
@@ -173,9 +181,10 @@ return baseclass.extend({
 			nodes.push(E("h3", {}, family === "dhcp4" ? _("Active DHCPv4 Leases") : _("Active DHCPv6 Leases")));
 			nodes.push(table(reply, family, shown, hints, options.refresh));
 
-			if (shown.length < leases.length)
+			/* Because of the limit, or because the router did not send all. */
+			if (shown.length < count)
 				nodes.push(E("p", { "class": "kea-leases-more" },
-					[ _("The %d leases given out last of %d.").format(shown.length, leases.length) ]));
+					[ _("The %d leases given out last of %d.").format(shown.length, count) ]));
 		});
 
 		return nodes.length ? E("div", { "class": "kea-lease-tables" }, nodes) : null;

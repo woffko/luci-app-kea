@@ -3,6 +3,8 @@
 'use strict';
 
 import * as fs from 'fs';
+import { size } from 'luci.kea.answer';
+import { match_line } from 'luci.kea.expr';
 import { parse, stringify, has_comments } from 'luci.kea.jsonc';
 import * as config from 'luci.kea.config';
 import * as net from 'luci.kea.net';
@@ -69,7 +71,7 @@ function uci_bool(value, fallback) {
 }
 
 function valid_mac(value) {
-	return match(value, /^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$/) != null;
+	return match_line(value, /^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$/) != null;
 }
 
 // OpenWrt writes a DUID as a hex string, optionally followed by "%" and an
@@ -80,7 +82,7 @@ export function parse_duid(value) {
 	let parts = split(text(value), '%');
 	let digits = replace(parts[0], ':', '');
 
-	if (length(parts) > 2 || !match(digits, /^[0-9a-fA-F]+$/) || length(digits) % 2)
+	if (length(parts) > 2 || !match_line(digits, /^[0-9a-fA-F]+$/) || length(digits) % 2)
 		return null;
 
 	if (length(digits) < 6 || length(digits) > 260)
@@ -94,8 +96,12 @@ export function parse_duid(value) {
 	return { duid: join(':', octets), iaid: parts[1] ?? '' };
 };
 
+function plain_duid(duid) {
+	return lc(replace(text(duid), ':', ''));
+}
+
 function same_duid(a, b) {
-	return lc(replace(text(a), ':', '')) == lc(replace(text(b), ':', ''));
+	return plain_duid(a) == plain_duid(b);
 }
 
 function subnets_of(conf, family) {
@@ -103,6 +109,23 @@ function subnets_of(conf, family) {
 	let subnets = type(root) == 'object' ? root[FAMILIES[family].subnets] : null;
 
 	return filter(type(subnets) == 'array' ? subnets : [], subnet => type(subnet) == 'object');
+}
+
+// Those in the shared networks. The import does not write into them.
+function network_subnets_of(conf, family) {
+	let networks = conf?.[FAMILIES[family].root]?.['shared-networks'];
+	let found = [];
+
+	for (let network in (type(networks) == 'array' ? networks : []))
+		push(found, ...filter(type(network?.[FAMILIES[family].subnets]) == 'array' ? network[FAMILIES[family].subnets] : [],
+			subnet => type(subnet) == 'object'));
+
+	return found;
+}
+
+// Why an address of a subnet there is blocked
+function in_network(subnet) {
+	return `the subnet ${subnet.subnet} is in a shared network, where nothing is imported`;
 }
 
 function reservations_of(subnet) {
@@ -134,11 +157,12 @@ function holds_address(family, reservation, address) {
 	return false;
 }
 
-// How a reservation is identified, for messages.
+// How a reservation is identified, for messages. Whatever else than a string stands there
+// in a file that Kea refuses is not told: it may be an object with a password in it.
 function identifier_of(reservation) {
 	for (let key in [ 'hw-address', 'duid', 'client-id', 'circuit-id', 'flex-id' ])
-		if (reservation[key] != null)
-			return text(reservation[key]);
+		if (type(reservation[key]) == 'string')
+			return reservation[key];
 
 	return 'another client';
 }
@@ -160,7 +184,7 @@ function interface_of(interfaces, address) {
 // reservation.
 export function valid_hostname(name) {
 	return type(name) == 'string' && length(name) <= 253 &&
-		match(name, /^[A-Za-z0-9_-]{1,63}(\.[A-Za-z0-9_-]{1,63})*\.?$/) != null;
+		match_line(name, /^[A-Za-z0-9_-]{1,63}(\.[A-Za-z0-9_-]{1,63})*\.?$/) != null;
 };
 
 function new_entry(host, family) {
@@ -200,11 +224,13 @@ function compare_existing(entry) {
 
 		entry.existing = reservation;
 
+		let reserved = reservation['ip-address'];
+
 		if (!holds_address(entry.family, reservation, entry.address)) {
 			entry.state = 'update';
-			entry.change = entry.family == 'dhcp4' ?
-				'Kea reserves ' + text(reservation['ip-address']) + ' for this client; the import changes it to ' + entry.address :
-				'Kea has a reservation for this client without this address; the import adds it';
+			entry.change = entry.family == 'dhcp6' ? 'Kea has a reservation for this client without this address; the import adds it' :
+				reserved == null ? 'Kea has a reservation for this client without an address; the import adds it' :
+				'Kea reserves ' + (type(reserved) == 'string' ? reserved : 'another address') + ' for this client; the import changes it to ' + entry.address;
 		}
 		else if (entry.name != '' && text(reservation.hostname) != entry.name) {
 			entry.state = 'update';
@@ -288,6 +314,12 @@ function classify4(host, env) {
 
 	if (!entry.target) {
 		let iface = interface_of(env.interfaces, ip);
+		let shared = filter(network_subnets_of(env.dhcp4, 'dhcp4'), subnet => net.ip_in_subnet(ip, subnet.subnet))[0];
+
+		if (shared) {
+			push(entry.blocked, in_network(shared));
+			return entry;
+		}
 
 		push(entry.blocked, 'the address is outside every Kea DHCPv4 subnet' + (iface ?
 			'; create the subnet for interface ' + iface.name + ' on the DHCPv4 page first' : ''));
@@ -357,7 +389,7 @@ function classify6(host, env) {
 
 	if (!explicit && hostid == '')
 		push(entry.blocked, 'no IPv6 token (hostid) or address');
-	else if (!explicit && !match(hostid, /^[0-9a-fA-F]{1,16}$/))
+	else if (!explicit && !match_line(hostid, /^[0-9a-fA-F]{1,16}$/))
 		push(entry.blocked, 'invalid IPv6 token');
 
 	if (!explicit)
@@ -381,8 +413,11 @@ function classify6(host, env) {
 			}
 		}
 
-		if (!entry.target)
-			push(entry.blocked, 'the address is outside every Kea DHCPv6 subnet');
+		if (!entry.target) {
+			let shared = filter(network_subnets_of(env.dhcp6, 'dhcp6'), subnet => net.ip6_in_subnet(explicit, subnet.subnet))[0];
+
+			push(entry.blocked, shared ? in_network(shared) : 'the address is outside every Kea DHCPv6 subnet');
+		}
 	}
 	else {
 		entry.target = token_subnet(host, env, entry);
@@ -402,6 +437,17 @@ function classify6(host, env) {
 
 function other_name(entry) {
 	return entry.name != '' ? entry.name : entry.source;
+}
+
+// The names of the other hosts, and how many there are beside the first ones: each of
+// them has such a note, and with all names in it the answer would grow with their square.
+const MAX_NAMED = 5;
+
+function other_names(group, entry) {
+	let others = filter(group, other => other != entry);
+	let named = join(', ', map(slice(others, 0, MAX_NAMED), other_name));
+
+	return length(others) > MAX_NAMED ? `${named} and ${length(others) - MAX_NAMED} more` : named;
 }
 
 // Two hosts cannot share an identifier or an address. Block both: nothing
@@ -424,13 +470,10 @@ function block_duplicates(entries) {
 			if (length(group) < 2)
 				continue;
 
-			for (let entry in group) {
-				let others = map(filter(group, other => other != entry), other_name);
-
+			for (let entry in group)
 				push(entry.blocked, (field == 'address' ? 'same address as host ' :
 					entry.family == 'dhcp4' ? 'same MAC address as host ' : 'same DUID as host ') +
-					join(', ', others));
-			}
+					other_names(group, entry));
 		}
 	}
 }
@@ -522,8 +565,9 @@ export function to_public(entry) {
 	return result;
 };
 
-// Read and parse one Kea configuration file for the import.
-function load(ctx, name) {
+// Read and parse one Kea configuration file for the import. Whether it has comments takes
+// most of the time of it, and is only told when "comments" asks for it.
+function load(ctx, name, comments) {
 	let file = config.path(ctx, name);
 	let state = { path: file, exists: config.is_file(file), parsed: false, has_comments: false, error: null };
 
@@ -539,14 +583,14 @@ function load(ctx, name) {
 	}
 
 	state.parsed = true;
-	state.has_comments = has_comments(content);
+	state.has_comments = comments ? has_comments(content) : false;
 	state.config = parsed.config;
 
 	return state;
 }
 
-function environment(ctx, interfaces) {
-	let files = { dhcp4: load(ctx, 'dhcp4'), dhcp6: load(ctx, 'dhcp6') };
+function environment(ctx, interfaces, comments) {
+	let files = { dhcp4: load(ctx, 'dhcp4', comments), dhcp6: load(ctx, 'dhcp6', comments) };
 
 	return {
 		files,
@@ -573,13 +617,48 @@ function file_states(files) {
 
 // What the import would do, without writing anything.
 export function preview(ctx, hosts, interfaces) {
-	let env = environment(ctx, interfaces);
+	let env = environment(ctx, interfaces, true);
 
 	return {
 		mode: 'dry-run',
 		files: file_states(env.files),
 		entries: map(classify_all(hosts, env), to_public)
 	};
+};
+
+// The most of an answer that the entries of the import may take
+const MAX_ENTRY_BYTES = 960 * 1024;
+
+// What preview() gave, as much of it as goes into an answer. The entries that can be
+// imported go first, and those that Kea has already last: once the first ones are imported
+// there is room for others. "more" is how many are left out.
+export function shortened(reply) {
+	let ranks = { ready: 0, update: 1, review: 2, blocked: 3, present: 4 };
+	let rank = map(reply.entries, entry => ranks[entry.status]);
+	let bytes = 0;
+	let places = filter(sort(map(reply.entries, (entry, at) => at), (a, b) => rank[a] - rank[b] || a - b),
+		at => (bytes += size(reply.entries[at])) <= MAX_ENTRY_BYTES);
+
+	return {
+		...reply,
+		entries: map(sort(places, (a, b) => a - b), at => reply.entries[at]),
+		more: length(reply.entries) - length(places)
+	};
+};
+
+// How many of those that were not taken an answer to a page lists. With all of them it
+// could be too large to be sent, and the page would not know of what was done.
+const MAX_SKIPPED = 200;
+
+// The answer of commit() or move_leases() for a page: "more" counts those that are not listed.
+export function with_first_skipped(reply) {
+	for (let name in [ 'skipped', 'skipped_entries' ])
+		if (type(reply[name]) == 'array' && length(reply[name]) > MAX_SKIPPED) {
+			reply = { ...reply, more: length(reply[name]) - MAX_SKIPPED };
+			reply[name] = slice(reply[name], 0, MAX_SKIPPED);
+		}
+
+	return reply;
 };
 
 function reservation_for(entry) {
@@ -696,12 +775,14 @@ function commit_unlocked(ctx, hosts, interfaces, keys) {
 	}
 
 	let backups = {};
+	let written = () => filter([ 'dhcp4', 'dhcp6' ], name => name in backups);
 
 	for (let name, content in contents) {
 		let saved = config.save(ctx, name, content);
 
+		// The other file may be written by then.
 		if (!saved.result)
-			return saved;
+			return { ...saved, changed: length(backups) > 0, written: written(), backups };
 
 		backups[name] = saved.backup;
 	}
@@ -713,6 +794,7 @@ function commit_unlocked(ctx, hosts, interfaces, keys) {
 		updated,
 		skipped: length(skipped_entries),
 		skipped_entries,
+		written: written(),
 		backups
 	};
 }
@@ -801,7 +883,8 @@ function left_over(entries, chosen) {
 // keys imported, or that would be), "files", "counts" (entries by status)
 // and "left" (the entries not imported and not already in Kea). "counts"
 // and "left" describe the files as they are after the run. A commit adds
-// what commit() returns. With "result" false nothing was written.
+// what commit() returns. With "result" false nothing was written, unless "written" names
+// a file: the other one could not be saved after that.
 export function run(ctx, hosts, interfaces, options) {
 	let mode = options?.dry_run ? 'dry-run' : 'commit';
 	let wanted = options?.include_review ? [ 'ready', 'review' ] : [ 'ready' ];
@@ -832,7 +915,7 @@ export function run(ctx, hosts, interfaces, options) {
 	// commit() takes an empty selection for "everything ready".
 	let reply = length(selected) ?
 		commit(ctx, hosts, interfaces, selected) :
-		{ result: true, changed: false, imported: 0, updated: 0, skipped: 0, skipped_entries: [], backups: {} };
+		{ result: true, changed: false, imported: 0, updated: 0, skipped: 0, skipped_entries: [], written: [], backups: {} };
 	let after = preview(ctx, hosts, interfaces);
 
 	return {
@@ -854,18 +937,24 @@ export function mark_reserved(ctx, leases) {
 	let env = environment(ctx, []);
 
 	for (let family in [ 'dhcp4', 'dhcp6' ]) {
-		let reservations = [];
+		// Looked up, since there may be thousands of both
+		let identifiers = {}, addresses = {};
+		let v4 = family == 'dhcp4';
 
-		for (let subnet in subnets_of(env[family], family))
-			push(reservations, ...reservations_of(subnet), ...disabled_of(subnet));
+		for (let subnet in [ ...subnets_of(env[family], family), ...network_subnets_of(env[family], family) ])
+			for (let reservation in [ ...reservations_of(subnet), ...disabled_of(subnet) ]) {
+				identifiers[v4 ? lc(text(reservation['hw-address'])) : plain_duid(reservation.duid)] = true;
+
+				for (let address in (v4 ? [ text(reservation['ip-address']) ] :
+				    type(reservation['ip-addresses']) == 'array' ? map(reservation['ip-addresses'], net.ipv6_canonical) : []))
+					addresses[address ?? ''] = true;
+			}
 
 		for (let lease in (leases?.[family]?.items ?? [])) {
-			let identifier = family == 'dhcp4' ? lc(text(lease.hwaddr)) : text(lease.duid);
-			let address = family == 'dhcp4' ? lease.address : net.ipv6_canonical(text(lease.address));
+			let identifier = v4 ? lc(text(lease.hwaddr)) : plain_duid(lease.duid);
+			let address = v4 ? text(lease.address) : net.ipv6_canonical(text(lease.address)) ?? '';
 
-			lease.reserved = length(filter(reservations, reservation =>
-				(identifier != '' && same_identifier(family, reservation, identifier)) ||
-				(address != null && holds_address(family, reservation, address)))) > 0;
+			lease.reserved = (identifier != '' && !!identifiers[identifier]) || (address != '' && !!addresses[address]);
 		}
 	}
 
@@ -978,13 +1067,8 @@ export function move_leases(ctx, content, now) {
 	if (status.error || status.result != 0)
 		return { result: false, reason: 'kea-not-running', added: 0, skipped: [] };
 
-	let root = parse(fs.readfile(config.path(ctx, 'dhcp4')) ?? '').config?.Dhcp4;
-	let subnets = [ ...subnets_of({ Dhcp4: root }, 'dhcp4') ];
-
-	for (let network in (type(root?.['shared-networks']) == 'array' ? root['shared-networks'] : []))
-		for (let subnet in (type(network?.subnet4) == 'array' ? network.subnet4 : []))
-			if (type(subnet) == 'object')
-				push(subnets, subnet);
+	let conf = parse(fs.readfile(config.path(ctx, 'dhcp4')) ?? '').config;
+	let subnets = [ ...subnets_of(conf, 'dhcp4'), ...network_subnets_of(conf, 'dhcp4') ];
 
 	let reply = { result: true, added: 0, skipped: [] };
 

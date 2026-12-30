@@ -40,7 +40,7 @@ const { loadModule } = require("../js/luci-loader.js");
 const model = loadModule("kea.model");
 
 const PICTURES = [
-	"overview", "services", "dhcp4", "changes", "global",
+	"overview", "services", "dhcp4", "changes", "waiting", "global",
 	"ha", "ha-load-balancing", "ha-checks", "ha-changes",
 	"ha-fill", "pair", "pair-start", "pair-refused", "pair-question", "warnings", "reload", "runtime",
 	"dhcp6", "leases", "status-leases", "configuration", "import"
@@ -435,6 +435,26 @@ main(async (page) => {
 			/* luci-app-attendedsysupgrade asks once whether to look for upgrades; leave that unanswered. */
 			await page.evaluate(() => L.ui.hideModal());
 			await capture(page, "status-leases", true, section);
+		}
+
+		/* The note at the top of a page, and its dialog: a reservation was deleted. */
+		if (wanted("waiting")) {
+			const now = model.parseConfig(FIXTURES.dhcp4).config;
+			const was = JSON.stringify(now, null, 2);
+			const item = { name: "dhcp4", kind: "file" };
+
+			now.Dhcp4.subnet4[0].reservations.pop();
+			state.replies = {
+				getWaiting: { waiting: [ item ] },
+				getWaitingRaw: { waiting: [ { ...item, path: "/etc/kea/kea-dhcp4.conf", was, now: JSON.stringify(now, null, 2), revision: "1", warnings: [] } ] }
+			};
+
+			await openPage(page, "dhcp4", "Kea DHCPv4");
+			await page.locator('#indicators [data-indicator="kea-changes"]').click();
+			await page.locator(".modal .kea-waiting").waitFor();
+			await waitForModal(page);
+			await capture(page, "waiting", true);
+			state.replies = {};
 		}
 
 		if (wanted("configuration")) {

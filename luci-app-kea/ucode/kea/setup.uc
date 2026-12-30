@@ -3,6 +3,7 @@
 'use strict';
 
 import * as fs from 'fs';
+import { match_line } from 'luci.kea.expr';
 import * as net from 'luci.kea.net';
 import * as config from 'luci.kea.config';
 import { stringify, parse } from 'luci.kea.jsonc';
@@ -58,7 +59,7 @@ const PACKAGE_FILE = 'etc/kea/kea-dhcp4.conf';
 // "12h" -> 43200. dnsmasq takes seconds, or m, h, d and w. null for
 // anything else, "infinite" included.
 export function lease_seconds(value) {
-	let m = match(text(value) || DEFAULT_LEASETIME, /^([0-9]+)([smhdw]?)$/);
+	let m = match_line(text(value) || DEFAULT_LEASETIME, /^([0-9]+)([smhdw]?)$/);
 
 	if (!m || +m[1] <= 0)
 		return null;
@@ -75,7 +76,7 @@ function interface_ipv4(section) {
 	for (let cidr in split(net.interface_addresses(section.ipaddr, section.netmask), ' ')) {
 		let parts = split(cidr, '/');
 
-		if (length(parts) != 2 || net.ipv4_to_int(parts[0]) == null || !match(parts[1], /^[0-9]+$/) ||
+		if (length(parts) != 2 || net.ipv4_to_int(parts[0]) == null || !match_line(parts[1], /^[0-9]+$/) ||
 		    +parts[1] < 8 || +parts[1] > 30)
 			continue;
 
@@ -98,7 +99,7 @@ function pool_of(section, ipv4) {
 	let start = text(section.start) != '' ? text(section.start) : `${DEFAULT_START}`;
 	let limit = text(section.limit) != '' ? text(section.limit) : `${DEFAULT_LIMIT}`;
 
-	if (!match(start, /^[0-9]+$/) || !match(limit, /^[0-9]+$/) || +limit < 1)
+	if (!match_line(start, /^[0-9]+$/) || !match_line(limit, /^[0-9]+$/) || +limit < 1)
 		return { why: 'start or limit of the pool is not a number' };
 
 	let first = ipv4.range.first + +start;
@@ -119,7 +120,7 @@ function translate_options(list, own, label, left) {
 		let fields = map(split(text(entry), ','), field => trim(field));
 		let key = fields[0];
 
-		if (match(key, /^(tag|encap|vendor|vi-encap|net|tag-if):/)) {
+		if (match_line(key, /^(tag|encap|vendor|vi-encap|net|tag-if):/)) {
 			push(left, { what: label + ': ' + entry, why: 'a tagged or vendor option of dnsmasq is not carried over' });
 			continue;
 		}
