@@ -1,6 +1,6 @@
 # Project Status
 
-Status date: 2026-12-31. Package version `0.17.5-r1`, alpha.
+Status date: 2026-12-31. Package version `0.17.6-r1`, alpha.
 
 This is a code-level inventory of what exists and what is missing. The work
 needed to close the gaps is ordered in [ROADMAP.md](ROADMAP.md). Packaging
@@ -263,6 +263,13 @@ the router and six browser tests. By hand on that machine:
   after each start, reload, stop and restart of Kea from the application,
   and not after "enable". The call of the application returned in 0.01
   seconds each time.
+
+`0.17.6-r1` passed the 590 backend tests and ten browser tests on OpenWrt
+25.12.6 and on 25.12.7, under QEMU with Kea 3.0.4. The cases for a pair were not
+run again: the backend is that of `0.17.5`. With `luci-rs` 0.1.0-r23 on 25.12.7 none of
+31 pages had a call blocked. Save, Save & Apply, the dialog of what waits and
+Revert worked there, and a user who may only read saw the files. That was tried
+by hand; no test in this repository runs `luci-rs`.
 
 `0.17.5-r1` passed the 590 backend tests and ten browser tests on OpenWrt
 25.12.6 and on 25.12.7, under QEMU with Kea 3.0.4, and the 126 cases of
@@ -1156,6 +1163,10 @@ Kea, on OpenWrt.
   the same text reaches the user as an invalid character.
 - A file that was changed by hand or by a script and not applied is not told
   at the top of the pages, except as a problem of a pair.
+- With `luci-rs` the note of a change that is saved and not applied is on the pages
+  of Kea only. **Reserve IP** does not work on its start page, where a card may only
+  read; it does on the pages of Kea. After an update that adds a call,
+  `luci-rs` refuses that call until its broker is reloaded.
 - The plugin runs inside `rpcd`, so a call blocks other LuCI requests for
   the second or two that the Kea binary or an init action takes. `luci-base`
   runs init actions the same way.

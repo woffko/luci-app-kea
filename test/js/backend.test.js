@@ -76,7 +76,8 @@ function harness(handlers) {
 			showModal: (title, nodes) => events.push(textOf(nodes))
 		},
 		changes: {
-			isDenied: (err) => /-32002/.test((err && err.message) || err),
+			isDenied: (err) => /-32002|ubus code 6\b/.test((err && err.message) || err),
+			ask: () => ("getWaiting" in handlers ? reply("getWaiting", []) : Promise.resolve([])),
 			refresh: () => ("refresh" in handlers ? reply("refresh", []) : Promise.resolve([]))
 		},
 		dialogs: {
@@ -268,7 +269,7 @@ test("Kea is not told to read its files when nobody knows whether it would stop"
 test("who may not see the files is told what waits all the same", async () => {
 	const page = harness({
 		getWaitingRaw: () => Promise.reject(new Error("failed with error -32002: Access denied")),
-		refresh: [ { name: "dhcp4", kind: "file" } ]
+		getWaiting: [ { name: "dhcp4", kind: "file" } ]
 	});
 
 	assert.deepEqual(await page.backend.getWaiting(), { items: [ { name: "dhcp4", kind: "file" } ], full: false });
@@ -571,7 +572,7 @@ test("a call that failed is told as what it is", async () => {
 		for (const [ reply, expected ] of [
 			[ ubus(5), done ], [ ubus(9), partly ], [ ubus(7), maybe ], [ ubus(10), maybe ], [ TIMEOUT, maybe ], [ HTTP(-32003, "Timeout"), maybe ],
 			[ ubus(1), none ], [ ubus(2), none ], [ ubus(3), none ], [ ubus(4), none ], [ ubus(6), none ], [ ubus(8), none ],
-			[ HTTP(-32000, "Object not found"), none ], [ HTTP(-32601, "Method not found"), none ], [ HTTP(-32700, "Parse error"), none ],
+			[ HTTP(-32000, "Object not found"), none ], [ HTTP(-32000, "ubus call timed out"), maybe ], [ HTTP(-32601, "Method not found"), none ], [ HTTP(-32700, "Parse error"), none ],
 			[ DENIED, /(Nothing was changed|not applied): this user has no permission for it\./ ],
 			[ () => Promise.reject(expired), /(Nothing was changed|not applied): the login has expired\./ ]
 		]) {
@@ -599,11 +600,16 @@ test("every call of a page fails when ubus says that it did", () => {
 });
 
 test("what was saved stays told as saved when it could not be applied", async () => {
+	/* As luci-rs does it, for a call its list does not have yet. */
+	const REFUSED = () => Promise.reject(new Error("RPC call to luci.kea/getWaiting failed with ubus code 6: Permission denied"));
 	const DENY = /^kea-dhcp4: configuration saved, but not applied: this user has no permission for it\.$/;
 
 	for (const [ handlers, expected ] of [
 		[ { setInitAction: DENIED }, DENY ],
 		[ { getServices: DENIED }, DENY ],
+		[ { getWaitingRaw: DENIED, getWaiting: DENIED }, DENY ],
+		[ { getWaitingRaw: ubus(6), getWaiting: REFUSED }, /^kea-dhcp4: configuration saved, but not applied: the router did not take the request \(.* ubus code 6: .*\)\.$/ ],
+		[ { getWaitingRaw: ubus(6), getWaiting: TIMEOUT }, /^kea-dhcp4: configuration saved\. The router gave no answer in time .*, so nothing was applied\./ ],
 		[ { setInitAction: TIMEOUT }, /^kea-dhcp4: configuration saved\. The router gave no answer in time.*may still carry this out/ ],
 		[ { setInitAction: { result: false } }, /^kea-dhcp4: configuration saved, but the reload failed\.$/ ]
 	]) {
@@ -932,7 +938,7 @@ test("what was taken back is not told as nothing", async () => {
 });
 
 test("who may only read is told when nobody says what waits", async () => {
-	const page = harness({ getWaitingRaw: DENIED, refresh: null });
+	const page = harness({ getWaitingRaw: DENIED, getWaiting: TIMEOUT });
 
 	await loadPage("kea.waiting", page.env).open();
 	assert.match(page.last(), /gave no answer in time/);
@@ -2824,5 +2830,99 @@ test("Overview does not say that there are no results when the check was not tol
 		await turns(3);
 		assert.equal(NO_ANSWER.test(textOf(view.validationNode)), silent);
 		assert.equal(/No validation results are available/.test(textOf(view.validationNode)), !silent);
+	}
+});
+
+/* The note of what waits, on a page with and without the header of LuCI. */
+function notePage({ header, path, waiting }) {
+	const page = { asked: 0, header: [], above: [] };
+	const view = { parentNode: { insertBefore: (node, before) => { assert.equal(before, view); page.above.push(node); node.remove = () => { page.above.splice(page.above.indexOf(node), 1); }; } } };
+	const env = {
+		rpc: { declare: () => () => { page.asked++; return Promise.resolve(waiting()); } },
+		ui: { showIndicator: (id, label, open) => { page.header = [ label ]; page.open = open; }, hideIndicator: () => { page.header = []; } },
+		L: { env: { sessionid: "x", requestpath: path }, require: (name) => Promise.resolve({ open: () => { page.opened = name; } }) },
+		E: live,
+		document: { querySelector: (selector) => ({ "#indicators": header ? {} : null, "#view": view, "#kea-note": page.above[0] || null })[selector] }
+	};
+	const changes = loadPage("kea.changes", env);
+
+	page.changes = changes;
+	page.preload = loadPage("preload.kea-changes", { changes });
+
+	return page;
+}
+
+const KEA_PAGE = [ "admin", "services", "kea", "dhcp4" ];
+const OTHER_PAGE = [ "admin", "system", "system" ];
+
+test("a page asks what waits only when it can show the note", async () => {
+	for (const [ header, path, expected ] of [
+		[ true, KEA_PAGE, 1 ], [ true, OTHER_PAGE, 1 ], [ true, undefined, 1 ],
+		[ false, KEA_PAGE, 1 ], [ false, [ "admin", "services", "kea" ], 1 ],
+		[ false, OTHER_PAGE, 0 ], [ false, [ "admin", "services", "kea2" ], 0 ], [ false, [ "admin", "services" ], 0 ], [ false, undefined, 0 ]
+	]) {
+		const page = notePage({ header, path, waiting: () => [] });
+
+		page.preload.__init__();
+		await turns(3);
+		assert.equal(page.asked, expected, JSON.stringify([ header, path ]));
+	}
+});
+
+test("without the header of LuCI a page of Kea has the note above its content", async () => {
+	let waits = [ { name: "dhcp4", kind: "file" } ];
+
+	for (const header of [ true, false ]) {
+		const page = notePage({ header, path: KEA_PAGE, waiting: () => waits });
+
+		waits = [ { name: "dhcp4", kind: "file" } ];
+		assert.equal((await page.changes.refresh()).length, 1);
+		await page.changes.refresh();
+		assert.equal(page.header.length, header ? 1 : 0);
+		assert.equal(page.above.length, header ? 0 : 1);
+
+		const button = header ? null : page.above[0].children[0];
+
+		assert.equal(String(header ? page.header[0] : button.children[0]), "Unsaved Changes: Kea");
+		await (header ? page.open() : button.attributes.click());
+		assert.equal(page.opened, "kea.waiting");
+
+		waits = [];
+		await page.changes.refresh();
+		assert.deepEqual([ page.header, page.above ], [ [], [] ]);
+	}
+});
+
+test("a page of another application gets no note either when something on it asks", async () => {
+	const page = notePage({ header: false, path: [ "admin", "status", "overview" ], waiting: () => [ { name: "dhcp4", kind: "file" } ] });
+
+	assert.equal((await page.changes.refresh()).length, 1);
+	assert.deepEqual([ page.header, page.above ], [ [], [] ]);
+});
+
+test("a refused call is known by what LuCI and luci-rs say, and no other failure is one", () => {
+	const { changes } = notePage({ header: true, path: KEA_PAGE, waiting: () => [] });
+	const call = "RPC call to luci.kea/getWaitingRaw failed with ";
+
+	for (const [ message, expected ] of [
+		[ call + "error -32002: Access denied", true ], [ call + "ubus code 6: Permission denied", true ],
+		[ call + "ubus code 7: Request timed out", false ], [ call + "ubus code 61: x", false ], [ call + "error -32000: Object not found", false ],
+		[ "XHR request timed out", false ]
+	])
+		assert.equal(changes.isDenied(new Error(message)), expected, message);
+
+	assert.equal(changes.isDenied(undefined), false);
+});
+
+test("a refused question for what waits is no word that nothing does", async () => {
+	for (const failed of [ "error -32002: Access denied", "ubus code 6: Permission denied", "ubus code 7: Request timed out" ]) {
+		let answer = () => [ { name: "dhcp4", kind: "file" } ];
+		const page = notePage({ header: false, path: KEA_PAGE, waiting: () => answer() });
+
+		await page.changes.refresh();
+		answer = () => Promise.reject(new Error("RPC call to luci.kea/getWaiting failed with " + failed));
+		assert.equal(await page.changes.refresh(), null, failed);
+		await assert.rejects(page.changes.ask(), { message: "RPC call to luci.kea/getWaiting failed with " + failed });
+		assert.equal(page.above.length, 1);
 	}
 });

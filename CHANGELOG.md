@@ -9,6 +9,28 @@ Released versions are tagged `vX.Y.Z` and have their package on the
 [Releases page](https://github.com/woffko/luci-app-kea/releases). All
 versions are alpha.
 
+## 0.17.6-r1 (2026-12-31)
+
+### Fixed
+
+- With [luci-rs](https://github.com/woffko/luci-rs) in place of LuCI's own web
+  interface, almost every page said that a call was blocked. Every page asked
+  whether a change of Kea waits, also those of other applications, which may not
+  ask that there. They do not ask any more. The pages of Kea have the note
+  **Unsaved Changes: Kea** above their content there, where it was missing
+  though the messages of the pages point to it. In LuCI nothing changes.
+- With luci-rs a user who may only read sees the configuration files, as in LuCI.
+  The pages said that the router gave no answer: a refused call has another
+  number there, and they did not know it.
+- With luci-rs a call that takes longer than luci-rs waits, 15 seconds, is told as one
+  that may still be carried out, and not as "Nothing was changed".
+
+### Upgrade notes
+
+- With luci-rs, after an update from `0.17.4` or older, run
+  `/etc/init.d/luci-rs-broker reload` once, or restart the router. luci-rs does not
+  notice by itself that the list of calls the pages may make has grown.
+
 ## 0.17.5-r1 (2026-12-31)
 
 ### Added

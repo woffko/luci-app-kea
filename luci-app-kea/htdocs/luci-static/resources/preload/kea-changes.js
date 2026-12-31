@@ -8,6 +8,7 @@
  */
 return baseclass.extend({
 	__init__: function() {
-		changes.refresh();
+		if (changes.canShow())
+			changes.refresh();
 	}
 });

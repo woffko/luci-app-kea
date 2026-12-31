@@ -347,7 +347,12 @@ beside that, "Unsaved Changes: Kea", with the same three buttons:
 - LuCI loads what is in `htdocs/luci-static/resources/preload/` on every page.
   The file there asks `getWaiting`, one call, and shows the note. The dialog is
   loaded when somebody opens it. LuCI remembers the list of these files for
-  the session, so the note is seen after the next login.
+  the session, so the note is seen after the next login. All themes of LuCI
+  have the element `#indicators` for such notes, and the pages of `luci-rs` do not:
+  each runs in a frame of its own there, may call only what the access list of its
+  own application names, and a call beyond that is reported to the user as blocked.
+  Without the element the pages of Kea have the note above their content, since
+  their messages point to it, and other pages ask nothing.
 - Before the backend replaces a file whose daemon runs, it keeps the text the
   daemon runs with, and the time since the start of the system, in
   `/var/run/luci-app-kea/waiting/`, for root only. Of several changes the first
@@ -531,7 +536,7 @@ a call that changes something the page says what became of it:
 
 | What comes back | What the page says |
 |-----------------|--------------------|
-| no answer in 20 seconds, a lost connection, an error of the web server, ubus 7 and 10 | The router may still carry it out. |
+| no answer in 20 seconds, a lost connection, an error of the web server or of `luci-rs`, ubus 7 and 10 | The router may still carry it out. |
 | ubus 5: the method was done, and its answer is missing or too large | It is carried out. |
 | ubus 9: an error in the method | A part of it may be done; look in the log. |
 | no permission, an expired login, or a call the router did not take (ubus 1 to 4, 6 and 8, and the codes of `uhttpd` for a bad request) | Nothing was changed. |
