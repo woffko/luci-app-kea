@@ -1,6 +1,6 @@
 # Project Status
 
-Status date: 2026-12-28. Package version `0.17.5-r1`, alpha.
+Status date: 2026-12-31. Package version `0.17.5-r1`, alpha.
 
 This is a code-level inventory of what exists and what is missing. The work
 needed to close the gaps is ordered in [ROADMAP.md](ROADMAP.md). Packaging
@@ -328,6 +328,10 @@ and `owsync` 1.3.0-r9, in five parts on machines of their own. By hand:
   taken back, the answer was right as well, but for a few after which Kea
   gives the same hash as before. With 10,000 reservations that answer has
   2 MB; it is asked for only when Kea has read again without a new start.
+
+The package file of `v0.17.5` was built by the release workflow from the
+tagged commit, passed the same tests in that run, and holds the same files
+as the package that passed the 126 cases and the audit.
 
 The package file of `v0.17.4` was built by the release workflow from the
 tagged commit, passed the same tests in that run, and holds the same files
@@ -854,6 +858,11 @@ Kea, on OpenWrt.
 
 ### All pages that save a file
 
+- A browser can send a save a second time on its own when the connection ends before
+  the headers of the answer have come. The page then says that nothing was saved,
+  though the first one was, and shows the change as waiting after the next page load.
+  The web server of OpenWrt sends the headers before the save begins, so this
+  needs a proxy that holds them back. `0.17.4` does the same.
 - `uhttpd` takes at most 64 KB in one call, so a file of more than about 47 KB,
   or some 400 reservations, cannot be saved from the pages. The page says so
   before it sends anything.
@@ -1133,6 +1142,13 @@ Kea, on OpenWrt.
   libraries.
 - A user who may only read sees no comment of a file that has a password or a
   secret in it, and nothing of such a file when it is not in order.
+  One exception is known: in a file that Kea refuses, with a string that goes on
+  over the end of its line and a password in single quotes in the same string,
+  the lease list, the preview of the import and the names of a pair show that
+  string. It takes several mistakes at once in a file written by hand. `0.17.4`
+  shows it as well, and in the configuration too.
+- A password in a URL is masked for such a user, but an escape such as `\u00e9` in
+  the same text reaches the user as an invalid character.
 - A file that was changed by hand or by a script and not applied is not told
   at the top of the pages, except as a problem of a pair.
 - The plugin runs inside `rpcd`, so a call blocks other LuCI requests for
