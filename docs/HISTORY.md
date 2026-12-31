@@ -220,6 +220,31 @@ landed.
   again meanwhile (measured), and the test had both read their files shortly before. It
   waits for that now, and looks that the node did not start Kea again.
 
+## 2026-12-31: Release `v0.17.5`
+
+- The fourth audit of the branch passed, on the commit that was released. The
+  reviewer ran all tests on one machine with each OpenWrt version and the 126 cases of a
+  pair on 25.12.7, upgraded a running pair three times, put a proxy that loses answers
+  between the browser and the router, had 1200 random files judged by the real
+  Kea, and made 30 mutations, all of them noticed. Two minor findings are left, both in
+  `docs/ROADMAP.md`.
+- This time the report was held against its logs before the merge. The numbers agree.
+  What the report leaves out is about its own runs: two of its scripts ended with an
+  error, one because of a wrong name in it, and one because the partner is not told of a
+  removal when the clocks are years apart, as with `0.17.4`. It read the level of the
+  pair after an upgrade only when nothing was waiting. With a file and a switch waiting it
+  was looked at in the simulation, with the code of both versions, and was right.
+- That check found one more place where a user who may only read can see a password: a
+  file that is broken in several places at once, with the password in single quotes.
+  Of 44,000 files with one mistake none showed a password that the file still calls one.
+  It is in `docs/STATUS.md`.
+- In the simulations of a pair with a slow Kea, a message that nothing takes away is far
+  rarer than with `0.17.4`: none in 80 runs against 42, and one in 800 rounds with a
+  service that looks more often against five.
+- Merged, released and installed on the owner's word, the standby first. The package of the
+  release holds the same files as the one that was audited. Kea kept its process on both
+  routers, the pair was called identical in every look, and the servers stayed in touch.
+
 ## 2026-12-28: Release `v0.17.4`
 
 - The fifth audit of the branch passed. The reviewer ran the 108 cases on two

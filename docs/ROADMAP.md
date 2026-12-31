@@ -222,7 +222,7 @@ are no longer in use.
       2026-11-22, `v0.15.1` on 2026-11-23, `v0.15.2` on 2026-11-27,
       `v0.15.3` on 2026-12-21, `v0.16.0` and `v0.17.0` on 2026-12-23,
       `v0.17.1`, `v0.17.2` and `v0.17.3` on 2026-12-25, `v0.17.4` on
-      2026-12-28.
+      2026-12-28, `v0.17.5` on 2026-12-31.
 - [x] Document installation of the package that CI builds.
 - [x] Run the on-target and browser tests in CI against an OpenWrt root
       filesystem or virtual machine. Done with the official image under
@@ -446,6 +446,13 @@ so a difference between the nodes is a fault, not an option. In `0.17.0`.
 - [ ] Hold the page during a **Reset**, and do not go on with the former text when the file
       cannot be loaded after a **Restore** on the Configuration page, or a **Restore** without an
       answer is carried out later. The next save is refused then, until a **Reset**.
+- [ ] Take a save as done when it is refused because the file has changed, and the
+      file has exactly the text the page wanted to write. A browser behind a proxy
+      can send a save twice on its own.
+- [ ] Leave escapes above ASCII and of control characters as they are when a password
+      in a URL is masked. A reader gets invalid UTF-8 for them, without a secret in it.
+- [ ] Hide a piece of a file with a line break or a single quote in it from a user who
+      may only read, as one with a double quote is hidden.
 - [ ] Agree with `ha-cluster` on who lists the shared file in its sync
       groups; the application adds it itself for now.
 
