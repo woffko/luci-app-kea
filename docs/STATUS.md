@@ -336,6 +336,12 @@ and `owsync` 1.3.0-r9, in five parts on machines of their own. By hand:
   gives the same hash as before. With 10,000 reservations that answer has
   2 MB; it is asked for only when Kea has read again without a new start.
 
+The package file of `v0.17.6` was built by the release workflow from the
+tagged commit, passed the same tests in that run, and holds the same files as
+the package that was tried with `luci-rs`. With the owner's go it was installed
+on both routers of the owner's high availability pair, the standby first. Kea
+kept its process and its files on both, and the servers stayed in touch.
+
 The package file of `v0.17.5` was built by the release workflow from the
 tagged commit, passed the same tests in that run, and holds the same files
 as the package that passed the 126 cases and the audit. With the owner's go

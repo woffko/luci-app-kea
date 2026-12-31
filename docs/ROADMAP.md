@@ -222,7 +222,7 @@ are no longer in use.
       2026-11-22, `v0.15.1` on 2026-11-23, `v0.15.2` on 2026-11-27,
       `v0.15.3` on 2026-12-21, `v0.16.0` and `v0.17.0` on 2026-12-23,
       `v0.17.1`, `v0.17.2` and `v0.17.3` on 2026-12-25, `v0.17.4` on
-      2026-12-28, `v0.17.5` on 2026-12-31.
+      2026-12-28, `v0.17.5` and `v0.17.6` on 2026-12-31.
 - [x] Document installation of the package that CI builds.
 - [x] Run the on-target and browser tests in CI against an OpenWrt root
       filesystem or virtual machine. Done with the official image under
