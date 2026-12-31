@@ -16,13 +16,57 @@ var callWaiting = rpc.declare({
 	reject: true
 });
 
-/* The error of a call that this user may not do; LuCI has the code only in the text. */
+/*
+ * The error of a call that this user may not do; LuCI has the code only in the
+ * text. It is -32002 of the web server of LuCI, and "permission denied" of ubus
+ * with luci-rs.
+ */
 function isDenied(err) {
-	return /-32002/.test((err && err.message) || err);
+	return /-32002|ubus code 6\b/.test((err && err.message) || err);
+}
+
+/* The place in the header where the themes of LuCI show such notes. */
+function headerPlace() {
+	return document.querySelector("#indicators");
+}
+
+function isKeaPage() {
+	return (L.env.requestpath || []).slice(0, 3).join("/") === "admin/services/kea";
+}
+
+function showNote(open) {
+	var label = _("Unsaved Changes") + ": Kea";
+	var view = document.querySelector("#view");
+
+	if (headerPlace())
+		ui.showIndicator("kea-changes", label, open);
+	else if (view && isKeaPage() && !document.querySelector("#kea-note"))
+		view.parentNode.insertBefore(E("p", { "id": "kea-note" }, [
+			E("button", { "class": "btn cbi-button cbi-button-action", "click": open }, [ label ])
+		]), view);
+}
+
+function hideNote() {
+	var note = document.querySelector("#kea-note");
+
+	ui.hideIndicator("kea-changes");
+
+	if (note)
+		note.remove();
 }
 
 return baseclass.extend({
 	isDenied: isDenied,
+
+	/*
+	 * Whether this page can show the note. The pages of luci-rs have no header of
+	 * LuCI: each runs in a frame, and a call that its own application has not
+	 * declared is reported to the user as blocked. So those of Kea have the note
+	 * above their content there, and the others neither have it nor ask.
+	 */
+	canShow: function() {
+		return headerPlace() != null || isKeaPage();
+	},
 
 	/*
 	 * Ask what waits, and show it. Resolves to the list, or to null when no
@@ -42,11 +86,11 @@ return baseclass.extend({
 				return null;
 
 			if (waiting.length)
-				ui.showIndicator("kea-changes", _("Unsaved Changes") + ": Kea", function() {
+				showNote(function() {
 					return self.open();
 				});
 			else
-				ui.hideIndicator("kea-changes");
+				hideNote();
 
 			return waiting;
 		});

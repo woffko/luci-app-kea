@@ -432,7 +432,7 @@ function notApplied(state) {
  * The codes of uhttpd and of ubus for a call that was not begun: the router has no such
  * object or method now, or takes the request for none.
  */
-var NOT_BEGUN = [ "-32000", "-32600", "-32601", "-32602", "-32700", "1", "2", "3", "4", "6", "8" ];
+var NOT_BEGUN = [ "-32000", "-32600", "-32601", "-32602", "-32700", "1", "2", "3", "4", "8" ];
 
 /* Why a call failed. LuCI adds where in its own code that was noticed, line by line. */
 function reasonOf(err) {

@@ -98,6 +98,49 @@ main(async (page) => {
 		await screenshot(page, "waiting-other-page", true);
 		ok("and on a page that has nothing to do with Kea");
 
+		/*
+		 * As in luci-rs, whose pages have no header of LuCI: a page of another
+		 * application must not ask, and one of Kea has the note above its content.
+		 */
+		const openWithout = async (route) => {
+			const url = BASE_URL + "/cgi-bin/luci/admin/" + route;
+			const strip = async (one) => {
+				const response = await one.fetch();
+				const html = await response.text();
+
+				assert.match(html, /id="indicators"/);
+				await one.fulfill({ response, body: html.replace(/id="indicators"/g, "") });
+			};
+
+			await page.route(url, strip);
+			await page.goto(url, { waitUntil: "domcontentloaded" });
+			await page.unroute(url, strip);
+		};
+		const ownNote = page.locator("#kea-note button");
+		let asked = 0;
+		const count = (request) => { asked += (request.postData() || "").split('"getWaiting"').length - 1; };
+
+		page.on("request", count);
+		await openWithout("system/system");
+		await page.locator("#view .cbi-map").waitFor();
+		await page.waitForTimeout(1500);
+		assert.equal(asked, 0);
+		assert.equal(await note.count() + await ownNote.count(), 0);
+		await openWithout("services/kea/leases");
+		await ownNote.waitFor();
+		assert.ok(asked > 0);
+		page.off("request", count);
+		assert.equal(await note.count(), 0);
+		assert.equal(await ownNote.textContent(), "Unsaved Changes: Kea");
+		await ownNote.click();
+		await page.locator(".modal .kea-waiting").waitFor();
+		await waitForModal(page);
+		await page.locator(".modal button", { hasText: /^Close$/ }).click();
+		await page.goto(BASE_URL + "/cgi-bin/luci/admin/system/system", { waitUntil: "domcontentloaded" });
+		await note.waitFor();
+		assert.equal(await ownNote.count(), 0);
+		ok("without the header of LuCI only the pages of Kea ask, and have the note above their content");
+
 		await openNote();
 		assert.match(await page.locator(".modal .kea-changes").textContent(), /-\s*"valid-lifetime": 1000,?\+\s*"valid-lifetime": 2000/);
 		await screenshot(page, "waiting-dialog", true);

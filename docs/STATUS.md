@@ -1,6 +1,6 @@
 # Project Status
 
-Status date: 2026-12-31. Package version `0.17.5-r1`, alpha.
+Status date: 2026-12-31. Package version `0.17.6-r1`, alpha.
 
 This is a code-level inventory of what exists and what is missing. The work
 needed to close the gaps is ordered in [ROADMAP.md](ROADMAP.md). Packaging
@@ -1156,6 +1156,8 @@ Kea, on OpenWrt.
   the same text reaches the user as an invalid character.
 - A file that was changed by hand or by a script and not applied is not told
   at the top of the pages, except as a problem of a pair.
+- With `luci-rs` the note of a change that is saved and not applied is on the pages
+  of Kea only.
 - The plugin runs inside `rpcd`, so a call blocks other LuCI requests for
   the second or two that the Kea binary or an init action takes. `luci-base`
   runs init actions the same way.

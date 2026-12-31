@@ -347,7 +347,12 @@ beside that, "Unsaved Changes: Kea", with the same three buttons:
 - LuCI loads what is in `htdocs/luci-static/resources/preload/` on every page.
   The file there asks `getWaiting`, one call, and shows the note. The dialog is
   loaded when somebody opens it. LuCI remembers the list of these files for
-  the session, so the note is seen after the next login.
+  the session, so the note is seen after the next login. All themes of LuCI
+  have the element `#indicators` for such notes, and the pages of `luci-rs` do not:
+  each runs in a frame of its own there, may call only what the access list of its
+  own application names, and a call beyond that is reported to the user as blocked.
+  Without the element the pages of Kea have the note above their content, since
+  their messages point to it, and other pages ask nothing.
 - Before the backend replaces a file whose daemon runs, it keeps the text the
   daemon runs with, and the time since the start of the system, in
   `/var/run/luci-app-kea/waiting/`, for root only. Of several changes the first

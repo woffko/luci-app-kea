@@ -2346,7 +2346,7 @@ msgstr ""
 msgid "Unavailable"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/changes.js:45
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/changes.js:38
 #: applications/luci-app-kea/htdocs/luci-static/resources/kea/waiting.js:67
 msgid "Unsaved Changes"
 msgstr ""
