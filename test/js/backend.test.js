@@ -570,10 +570,9 @@ test("a call that failed is told as what it is", async () => {
 	for (const [ method, press, more ] of WRITES)
 		for (const [ reply, expected ] of [
 			[ ubus(5), done ], [ ubus(9), partly ], [ ubus(7), maybe ], [ ubus(10), maybe ], [ TIMEOUT, maybe ], [ HTTP(-32003, "Timeout"), maybe ],
-			[ ubus(1), none ], [ ubus(2), none ], [ ubus(3), none ], [ ubus(4), none ], [ ubus(8), none ],
-			[ HTTP(-32000, "Object not found"), none ], [ HTTP(-32601, "Method not found"), none ], [ HTTP(-32700, "Parse error"), none ],
+			[ ubus(1), none ], [ ubus(2), none ], [ ubus(3), none ], [ ubus(4), none ], [ ubus(6), none ], [ ubus(8), none ],
+			[ HTTP(-32000, "Object not found"), none ], [ HTTP(-32000, "ubus call timed out"), maybe ], [ HTTP(-32601, "Method not found"), none ], [ HTTP(-32700, "Parse error"), none ],
 			[ DENIED, /(Nothing was changed|not applied): this user has no permission for it\./ ],
-			[ ubus(6), /(Nothing was changed|not applied): this user has no permission for it\./ ],
 			[ () => Promise.reject(expired), /(Nothing was changed|not applied): the login has expired\./ ]
 		]) {
 			const page = servicesPage({ getServices: { dhcp4: ON }, getWaitingRaw: [], ...more, [method]: reply }, { dhcp4: ON });
@@ -936,7 +935,7 @@ test("who may only read is told when nobody says what waits", async () => {
 	const page = harness({ getWaitingRaw: DENIED, refresh: null });
 
 	await loadPage("kea.waiting", page.env).open();
-	assert.match(page.last(), /gave no answer in time/);
+	assert.match(page.last(), /did not say what waits/);
 });
 
 test("who may not see the details of a pair gets what everybody may see", async () => {
@@ -2907,4 +2906,16 @@ test("a refused call is known by what LuCI and luci-rs say, and no other failure
 		assert.equal(changes.isDenied(new Error(message)), expected, message);
 
 	assert.equal(changes.isDenied(undefined), false);
+});
+
+test("a refused question for what waits is no word that nothing does", async () => {
+	for (const failed of [ "error -32002: Access denied", "ubus code 6: Permission denied", "ubus code 7: Request timed out" ]) {
+		let answer = () => [ { name: "dhcp4", kind: "file" } ];
+		const page = notePage({ header: false, path: KEA_PAGE, waiting: () => answer() });
+
+		await page.changes.refresh();
+		answer = () => Promise.reject(new Error("RPC call to luci.kea/getWaiting failed with " + failed));
+		assert.equal(await page.changes.refresh(), null, failed);
+		assert.equal(page.above.length, 1);
+	}
 });

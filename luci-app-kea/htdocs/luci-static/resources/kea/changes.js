@@ -70,7 +70,8 @@ return baseclass.extend({
 
 	/*
 	 * Ask what waits, and show it. Resolves to the list, or to null when no
-	 * answer came: what was shown before stays then.
+	 * answer came: what was shown before stays then. A refusal is none either:
+	 * luci-rs refuses what is new in the access list until it is started again.
 	 */
 	refresh: function() {
 		var self = this;
@@ -79,8 +80,8 @@ return baseclass.extend({
 		if (!L.env.sessionid)
 			return Promise.resolve([]);
 
-		return callWaiting().catch(function(err) {
-			return isDenied(err) ? [] : null;
+		return callWaiting().catch(function() {
+			return null;
 		}).then(function(waiting) {
 			if (!waiting)
 				return null;

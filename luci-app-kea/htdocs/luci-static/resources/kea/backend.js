@@ -430,9 +430,10 @@ function notApplied(state) {
 
 /*
  * The codes of uhttpd and of ubus for a call that was not begun: the router has no such
- * object or method now, or takes the request for none.
+ * object or method now, or takes the request for none. With 6 it refuses the call, in
+ * luci-rs also when the page may not do it and the user may.
  */
-var NOT_BEGUN = [ "-32000", "-32600", "-32601", "-32602", "-32700", "1", "2", "3", "4", "8" ];
+var NOT_BEGUN = [ "-32600", "-32601", "-32602", "-32700", "1", "2", "3", "4", "6", "8" ];
 
 /* Why a call failed. LuCI adds where in its own code that was noticed, line by line. */
 function reasonOf(err) {
@@ -443,14 +444,19 @@ function codeOf(err) {
 	return (/ failed with (?:error|ubus code) (-?[0-9]+):/.exec(reasonOf(err)) || [])[1];
 }
 
+/* In luci-rs -32000 is any other failure too, such as a call that takes longer than it waits. */
+function isNotBegun(err) {
+	return NOT_BEGUN.indexOf(codeOf(err)) >= 0 || / failed with error -32000: Object not found/.test(reasonOf(err));
+}
+
 /*
  * What stands in for the reply of a call that was surely not carried out, or null when
  * nobody knows. "why" is for a sentence about what was to follow something else.
  */
 function notBegun(err) {
-	var why = changes.isDenied(err) ? _("this user has no permission for it") :
-		err && err.name === "SessionError" ? _("the login has expired") :
-			NOT_BEGUN.indexOf(codeOf(err)) >= 0 ? _("the router did not take the request (%s)").format(reasonOf(err)) : null;
+	var why = isNotBegun(err) ? _("the router did not take the request (%s)").format(reasonOf(err)) :
+		changes.isDenied(err) ? _("this user has no permission for it") :
+			err && err.name === "SessionError" ? _("the login has expired") : null;
 
 	return why ? { result: false, unanswered: true, refused: true, why: why, error: _("Nothing was changed: %s.").format(why) } : null;
 }
@@ -1230,7 +1236,7 @@ return baseclass.extend({
 				return Object.assign({ items: items || [], full: false }, items ? null : {
 					unanswered: true,
 					untold: true,
-					error: _("The router gave no answer in time. Load the page again in a moment.")
+					error: _("The router did not say what waits. Load the page again in a moment.")
 				});
 			});
 		});

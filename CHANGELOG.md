@@ -22,6 +22,14 @@ versions are alpha.
 - With luci-rs a user who may only read sees the configuration files, as in LuCI.
   The pages said that the router gave no answer: a refused call has another
   number there, and they did not know it.
+- With luci-rs a call that takes longer than luci-rs waits, 15 seconds, is told as one
+  that may still be carried out, and not as "Nothing was changed".
+
+### Upgrade notes
+
+- With luci-rs, after an update from `0.17.4` or older, run
+  `/etc/init.d/luci-rs-broker reload` once, or restart the router. luci-rs does not
+  notice by itself that the list of calls the pages may make has grown.
 
 ## 0.17.5-r1 (2026-12-31)
 

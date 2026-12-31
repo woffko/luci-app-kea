@@ -1164,7 +1164,9 @@ Kea, on OpenWrt.
 - A file that was changed by hand or by a script and not applied is not told
   at the top of the pages, except as a problem of a pair.
 - With `luci-rs` the note of a change that is saved and not applied is on the pages
-  of Kea only.
+  of Kea only. **Reserve IP** does not work on its start page, where a card may only
+  read; it does on the pages of Kea. After an update that adds a call,
+  `luci-rs` refuses that call until its broker is reloaded.
 - The plugin runs inside `rpcd`, so a call blocks other LuCI requests for
   the second or two that the Kea binary or an init action takes. `luci-base`
   runs init actions the same way.

@@ -21,6 +21,11 @@ landed.
   `-32002` in LuCI. The pages knew the second one only. So a user who may only read
   did not get the files on the DHCP pages and on the Configuration page, and
   was told that the router gives no answer.
+- A second look, at the finished change, found that a refused question for what
+  waits was taken for "nothing waits". `luci-rs` reads the access lists when it
+  starts, so after an update from `0.17.4` it would refuse that question, and a
+  saved file would have been told as one Kea runs with. It also found that
+  `luci-rs` uses the code of a missing object for a call that takes too long.
 
 ## 2026-12-28: Saved and not applied, told on every page (`0.17.5-r1`)
 

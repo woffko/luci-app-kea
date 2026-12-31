@@ -536,7 +536,7 @@ a call that changes something the page says what became of it:
 
 | What comes back | What the page says |
 |-----------------|--------------------|
-| no answer in 20 seconds, a lost connection, an error of the web server, ubus 7 and 10 | The router may still carry it out. |
+| no answer in 20 seconds, a lost connection, an error of the web server or of `luci-rs`, ubus 7 and 10 | The router may still carry it out. |
 | ubus 5: the method was done, and its answer is missing or too large | It is carried out. |
 | ubus 9: an error in the method | A part of it may be done; look in the log. |
 | no permission, an expired login, or a call the router did not take (ubus 1 to 4, 6 and 8, and the codes of `uhttpd` for a bad request) | Nothing was changed. |
