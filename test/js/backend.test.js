@@ -77,6 +77,7 @@ function harness(handlers) {
 		},
 		changes: {
 			isDenied: (err) => /-32002|ubus code 6\b/.test((err && err.message) || err),
+			ask: () => ("getWaiting" in handlers ? reply("getWaiting", []) : Promise.resolve([])),
 			refresh: () => ("refresh" in handlers ? reply("refresh", []) : Promise.resolve([]))
 		},
 		dialogs: {
@@ -268,7 +269,7 @@ test("Kea is not told to read its files when nobody knows whether it would stop"
 test("who may not see the files is told what waits all the same", async () => {
 	const page = harness({
 		getWaitingRaw: () => Promise.reject(new Error("failed with error -32002: Access denied")),
-		refresh: [ { name: "dhcp4", kind: "file" } ]
+		getWaiting: [ { name: "dhcp4", kind: "file" } ]
 	});
 
 	assert.deepEqual(await page.backend.getWaiting(), { items: [ { name: "dhcp4", kind: "file" } ], full: false });
@@ -599,11 +600,16 @@ test("every call of a page fails when ubus says that it did", () => {
 });
 
 test("what was saved stays told as saved when it could not be applied", async () => {
+	/* As luci-rs does it, for a call its list does not have yet. */
+	const REFUSED = () => Promise.reject(new Error("RPC call to luci.kea/getWaiting failed with ubus code 6: Permission denied"));
 	const DENY = /^kea-dhcp4: configuration saved, but not applied: this user has no permission for it\.$/;
 
 	for (const [ handlers, expected ] of [
 		[ { setInitAction: DENIED }, DENY ],
 		[ { getServices: DENIED }, DENY ],
+		[ { getWaitingRaw: DENIED, getWaiting: DENIED }, DENY ],
+		[ { getWaitingRaw: ubus(6), getWaiting: REFUSED }, /^kea-dhcp4: configuration saved, but not applied: the router did not take the request \(.* ubus code 6: .*\)\.$/ ],
+		[ { getWaitingRaw: ubus(6), getWaiting: TIMEOUT }, /^kea-dhcp4: configuration saved\. The router gave no answer in time .*, so nothing was applied\./ ],
 		[ { setInitAction: TIMEOUT }, /^kea-dhcp4: configuration saved\. The router gave no answer in time.*may still carry this out/ ],
 		[ { setInitAction: { result: false } }, /^kea-dhcp4: configuration saved, but the reload failed\.$/ ]
 	]) {
@@ -932,10 +938,10 @@ test("what was taken back is not told as nothing", async () => {
 });
 
 test("who may only read is told when nobody says what waits", async () => {
-	const page = harness({ getWaitingRaw: DENIED, refresh: null });
+	const page = harness({ getWaitingRaw: DENIED, getWaiting: TIMEOUT });
 
 	await loadPage("kea.waiting", page.env).open();
-	assert.match(page.last(), /did not say what waits/);
+	assert.match(page.last(), /gave no answer in time/);
 });
 
 test("who may not see the details of a pair gets what everybody may see", async () => {
@@ -2916,6 +2922,7 @@ test("a refused question for what waits is no word that nothing does", async () 
 		await page.changes.refresh();
 		answer = () => Promise.reject(new Error("RPC call to luci.kea/getWaiting failed with " + failed));
 		assert.equal(await page.changes.refresh(), null, failed);
+		await assert.rejects(page.changes.ask(), { message: "RPC call to luci.kea/getWaiting failed with " + failed });
 		assert.equal(page.above.length, 1);
 	}
 });

@@ -68,24 +68,11 @@ return baseclass.extend({
 		return headerPlace() != null || isKeaPage();
 	},
 
-	/*
-	 * Ask what waits, and show it. Resolves to the list, or to null when no
-	 * answer came: what was shown before stays then. A refusal is none either:
-	 * luci-rs refuses what is new in the access list until it is started again.
-	 */
-	refresh: function() {
+	/* Ask what waits, and show it. Resolves to the list, and fails when the call does. */
+	ask: function() {
 		var self = this;
 
-		/* Nobody is logged in: this is the login page. */
-		if (!L.env.sessionid)
-			return Promise.resolve([]);
-
-		return callWaiting().catch(function() {
-			return null;
-		}).then(function(waiting) {
-			if (!waiting)
-				return null;
-
+		return callWaiting().then(function(waiting) {
 			if (waiting.length)
 				showNote(function() {
 					return self.open();
@@ -94,6 +81,21 @@ return baseclass.extend({
 				hideNote();
 
 			return waiting;
+		});
+	},
+
+	/*
+	 * The same, but with null when no answer came: what was shown before stays
+	 * then. A refusal is none either: luci-rs refuses what is new in the access
+	 * list until it is started again.
+	 */
+	refresh: function() {
+		/* Nobody is logged in: this is the login page. */
+		if (!L.env.sessionid)
+			return Promise.resolve([]);
+
+		return this.ask().catch(function() {
+			return null;
 		});
 	},
 

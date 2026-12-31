@@ -592,7 +592,7 @@ msgstr ""
 msgid "Failed to save the Kea configuration."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:1346
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:1344
 msgid "Failed to take the changes back."
 msgstr ""
 
@@ -952,7 +952,7 @@ msgstr ""
 msgid "Kea service settings saved, but not applied: %s."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:1505
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:1503
 msgid "Kea service settings saved, but the reload failed."
 msgstr ""
 
@@ -960,7 +960,7 @@ msgstr ""
 msgid "Kea service settings saved, but the restart failed."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:1409
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:1407
 #: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:345
 msgid ""
 "Kea service settings saved, not applied yet. Apply them with Save & Apply, "
@@ -981,7 +981,7 @@ msgstr ""
 msgid "Kea service settings saved. Kea runs with them already."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:1496
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:1494
 #: applications/luci-app-kea/htdocs/luci-static/resources/view/kea/services.js:352
 msgid "Kea service settings saved. Start Kea manually when ready."
 msgstr ""
@@ -1228,7 +1228,7 @@ msgstr ""
 msgid "Not configured"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:1343
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:1341
 msgid ""
 "Not everything was taken back: what waits has changed meanwhile. Look at the "
 "changes again."
@@ -1250,7 +1250,7 @@ msgstr ""
 msgid "Nothing"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:1303
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:1301
 msgid ""
 "Nothing was applied: what waits has changed meanwhile. Look at the changes "
 "again."
@@ -1272,7 +1272,7 @@ msgid ""
 "router did not tell what is in it (%s). Save again in a moment."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:1344
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:1342
 msgid ""
 "Nothing was taken back: what waits has changed meanwhile. Look at the "
 "changes again."
@@ -1754,7 +1754,7 @@ msgstr ""
 msgid "System log"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:1349
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:1347
 msgid "Taken back before that: %s. Load the page again to see it."
 msgstr ""
 
@@ -2060,10 +2060,6 @@ msgstr ""
 msgid "The reservation here keeps the address it had."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:1239
-msgid "The router did not say what waits. Load the page again in a moment."
-msgstr ""
-
 #: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:495
 msgid ""
 "The router gave no answer in time (%s), so nothing was applied. Try it again "
@@ -2183,13 +2179,13 @@ msgstr ""
 msgid "The texts are too large to compare line by line."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:1319
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:1317
 msgid ""
 "There are no changes to apply to a running service. %s is switched on and "
 "does not run; start it from the Services page."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:1320
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:1318
 msgid "There are no changes to save or to apply."
 msgstr ""
 
@@ -2475,12 +2471,12 @@ msgstr ""
 
 #: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:503
 #: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:1021
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:1435
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:1433
 msgid "configuration saved"
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:1431
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:1543
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:1429
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:1541
 msgid "configuration saved and applied."
 msgstr ""
 
@@ -2488,22 +2484,22 @@ msgstr ""
 msgid "configuration saved, but not applied: %s."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:1505
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:1503
 msgid "configuration saved, but the reload failed."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:1406
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:1404
 msgid ""
 "configuration saved, not applied. The daemon runs with its previous "
 "configuration."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:1528
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:1526
 msgid ""
 "configuration saved. The daemon is switched off and does not run any more."
 msgstr ""
 
-#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:1414
+#: applications/luci-app-kea/htdocs/luci-static/resources/kea/backend.js:1412
 msgid ""
 "configuration saved. The service is not running; start it from the Services "
 "page."

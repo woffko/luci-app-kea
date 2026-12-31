@@ -1230,15 +1230,13 @@ return baseclass.extend({
 			return { items: items, full: true };
 		}).catch(function(err) {
 			if (!changes.isDenied(err))
-				return Object.assign({ items: [], full: false }, untold(err));
+				throw err;
 
-			return changes.refresh().then(function(items) {
-				return Object.assign({ items: items || [], full: false }, items ? null : {
-					unanswered: true,
-					untold: true,
-					error: _("The router did not say what waits. Load the page again in a moment.")
-				});
+			return changes.ask().then(function(items) {
+				return { items: items, full: false };
 			});
+		}).catch(function(err) {
+			return Object.assign({ items: [], full: false }, untold(err));
 		});
 	},
 
