@@ -331,7 +331,12 @@ and `owsync` 1.3.0-r9, in five parts on machines of their own. By hand:
 
 The package file of `v0.17.5` was built by the release workflow from the
 tagged commit, passed the same tests in that run, and holds the same files
-as the package that passed the 126 cases and the audit.
+as the package that passed the 126 cases and the audit. With the owner's go
+it was installed on both routers of the owner's high availability pair, the
+standby first. Kea kept its process on both, its files stayed as they were,
+both nodes said in every look that the pair is identical, and the servers
+stayed in hot standby, in touch with each other. Each node wrote the shared
+file once, with the two fields `0.17.5` adds to what a node says of itself.
 
 The package file of `v0.17.4` was built by the release workflow from the
 tagged commit, passed the same tests in that run, and holds the same files

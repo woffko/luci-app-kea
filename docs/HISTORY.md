@@ -241,8 +241,9 @@ landed.
 - In the simulations of a pair with a slow Kea, a message that nothing takes away is far
   rarer than with `0.17.4`: none in 80 runs against 42, and one in 800 rounds with a
   service that looks more often against five.
-- Merged and released on the owner's word. The package of the release holds the same files
-  as the one that was audited.
+- Merged, released and installed on the owner's word, the standby first. The package of the
+  release holds the same files as the one that was audited. Kea kept its process on both
+  routers, the pair was called identical in every look, and the servers stayed in touch.
 
 ## 2026-12-28: Release `v0.17.4`
 
