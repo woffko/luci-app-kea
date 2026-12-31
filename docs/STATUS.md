@@ -264,6 +264,13 @@ the router and six browser tests. By hand on that machine:
   and not after "enable". The call of the application returned in 0.01
   seconds each time.
 
+`0.17.6-r1` passed the 590 backend tests and ten browser tests on OpenWrt
+25.12.6 and on 25.12.7, under QEMU with Kea 3.0.4. The cases for a pair were not
+run again: the backend is that of `0.17.5`. With `luci-rs` 0.1.0-r23 on 25.12.7 none of
+31 pages had a call blocked. Save, Save & Apply, the dialog of what waits and
+Revert worked there, and a user who may only read saw the files. That was tried
+by hand; no test in this repository runs `luci-rs`.
+
 `0.17.5-r1` passed the 590 backend tests and ten browser tests on OpenWrt
 25.12.6 and on 25.12.7, under QEMU with Kea 3.0.4, and the 126 cases of
 `test/run-pair-tests.sh` on two machines with 25.12.6, `ha-cluster` 2.0.0-r34 and

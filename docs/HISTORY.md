@@ -7,6 +7,21 @@ Section dates are the days the work was done, taken from those notes. Work was
 often committed later; the [commit table](#commits) shows where each part
 landed.
 
+## 2026-12-31: No blocked calls with luci-rs (`0.17.6-r1`)
+
+- With `0.17.5` nearly every page of `luci-rs` said that a call was blocked, 20 of the
+  22 in its menu on a test machine. LuCI loads the script that asks what waits on
+  every page, and `luci-rs` lets a page call only what the access list of its own
+  application names.
+- The pages of `luci-rs` have no header of LuCI, so the note could not be seen there
+  at all, also not on the pages of Kea. A page without the place for it asks nothing
+  now, and those of Kea have the note above their content. There is no test for
+  `luci-rs` by name in the code.
+- A look at the change found that a refused call is code 6 of ubus there and
+  `-32002` in LuCI. The pages knew the second one only. So a user who may only read
+  did not get the files on the DHCP pages and on the Configuration page, and
+  was told that the router gives no answer.
+
 ## 2026-12-28: Saved and not applied, told on every page (`0.17.5-r1`)
 
 - The owner deleted a reservation on a live router, and Kea went on with it

@@ -438,6 +438,8 @@ so a difference between the nodes is a fault, not an option. In `0.17.0`.
 - [x] Let a node go back to its former file whatever is in it (`0.17.5`).
 - [x] Tell on every page of LuCI what is saved and not applied, and apply it
       with Save & Apply (`0.17.5`).
+- [x] Work with `luci-rs` without calls that it blocks, and show there what waits on
+      the pages of Kea (`0.17.6`).
 - [ ] Save a file that is larger than what the web server takes in one call,
       in pieces. The pages refuse it since `0.17.5`, and say why.
 - [ ] Look the reservations up by their identifiers in the preview of the import. A
