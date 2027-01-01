@@ -7,6 +7,16 @@ Section dates are the days the work was done, taken from those notes. Work was
 often committed later; the [commit table](#commits) shows where each part
 landed.
 
+## 2026-12-31: Release `v0.17.6`
+
+- Released without an independent audit, on the owner's word: only the pages changed. Three
+  looks at the change by agents came before it. The findings that counted were
+  about a router with `luci-rs` right after an update from `0.17.4`, and were tried
+  there, before and after the corrections.
+- Installed on both routers of the owner's pair, the standby first. Kea kept its process
+  on both, the pair was called identical in every look, and the servers stayed in
+  touch.
+
 ## 2026-12-31: No blocked calls with luci-rs (`0.17.6-r1`)
 
 - With `0.17.5` nearly every page of `luci-rs` said that a call was blocked, 20 of the
