@@ -77,7 +77,7 @@ its parameters.
 
 ![Lines that switching high availability on adds to the file](images/ha-changes.png)
 
-With the `ha-cluster` package installed, the name of this server and the
+With [`ha-cluster` from the woffko fork](https://github.com/woffko/openwrt-ha-feed) installed, the name of this server and the
 peers can be taken from the nodes of the cluster. The picture shows the
 form after **Fill in from ha-cluster**; nothing is saved yet.
 
@@ -168,7 +168,7 @@ a client refused because it found it taken.
 ## Client names in DNS
 
 The end of the Global settings tab of the DHCPv4 page on a router that has
-`kea-hook-run-script` and `kea-dnsmasq-hosts`: the switch that gives the
+`kea-hook-run-script` and [`kea-dnsmasq-hosts`](https://github.com/woffko/openwrt-ha-feed/blob/master/kea-dnsmasq-hosts/README.md): the switch that gives the
 names of the clients to dnsmasq.
 
 ![Global settings with the switch for client names in DNS](images/dns-names.png)

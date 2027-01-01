@@ -264,7 +264,7 @@ With multi-threading, the default, the DHCP daemon itself listens on the URL
 of this server; the control agent is not involved. `kea-dhcp4 -T` works
 while a daemon with the same configuration is running.
 
-Optional integration with `ha-cluster` (detect it, read peers and node names,
+Optional integration with [`ha-cluster` from the woffko fork](https://github.com/woffko/openwrt-ha-feed) (detect it, read peers and node names,
 offer a fill-in) stays open. The OpenWrt 25.12 repositories have no such
 package; the owner's own feed has one, with a read-only call for exactly
 this data. The intended split: `ha-cluster` offers the data, this
@@ -669,7 +669,7 @@ that.
 
 ### Peers from a cluster
 
-`ha-cluster`, a package outside the OpenWrt repositories, runs VRRP and
+[`ha-cluster` from the woffko fork](https://github.com/woffko/openwrt-ha-feed), a package outside the OpenWrt repositories, runs VRRP and
 knows the nodes of a cluster. Its call `ubus call ha-cluster nodes` returns
 this node and its peers, each with a name that is the same on every node,
 the address the partner reaches, and a role suggested for hot standby. A
@@ -1173,11 +1173,13 @@ The backend calls it when all of this holds:
   and the exit status 0, so an older `ha-cluster` would look as if it had
   done it;
 - `enabled` is set in the section `config` of `/etc/config/ha-cluster`;
-- `dhcp_backend` is `kea` there, without which `ha-cluster` has no rule
-  for these ports.
+- `dhcp_backend` is explicitly set to `kea`.
 
-The command would do nothing in the last two cases by itself. They are
-checked here so that the pages do not report something that did not happen.
+These checks govern the app's direct call to `ha-cluster firewall`.
+With the default `auto`, the app skips that call. A running cluster
+still updates the rules when Kea serves DHCP. Its `kea.service` trigger
+runs `/etc/init.d/ha-cluster kea_changed`, which reloads the cluster.
+The trigger leaves a stopped cluster alone.
 
 The backend waits for the command, 15 seconds at most. Two calls at the
 same time would write the firewall config together, and rpcd runs one call
@@ -1453,7 +1455,7 @@ dnsmasq answers for the names of the clients it serves, from its own
 leases. Under Kea that is gone: dnsmasq takes no DDNS, and OpenWrt has no
 package that gives the leases of Kea to it. The `ha-cluster` project made
 two packages for it: `kea-hook-run-script`, the run_script hook of Kea,
-which runs a script for every lease event, and `kea-dnsmasq-hosts`, whose
+which runs a script for every lease event, and [`kea-dnsmasq-hosts`](https://github.com/woffko/openwrt-ha-feed/blob/master/kea-dnsmasq-hosts/README.md), whose
 script only notes that something changed and whose service then writes a
 hosts file for dnsmasq from the lease files of Kea, and has dnsmasq read
 it. In a pair of Kea servers the leases are on both nodes, so each node
@@ -1553,7 +1555,7 @@ After the application runs `/etc/init.d/kea` with `start`, `restart`,
 `reload` or `stop`, it sends the procd event `kea.service`, with the action
 as `data.action`. A package that wants to know registers a trigger, as
 `ha-cluster` does with
-`procd_add_raw_trigger "kea.service" 1000 /etc/init.d/ha-cluster dhcp-backend`.
+`procd_add_raw_trigger "kea.service" 1000 /etc/init.d/ha-cluster kea_changed`.
 procd runs that command on its own, after the delay, so nothing of it
 happens inside the call of the application, which returns at once. The
 event is sent whether the script succeeded or not: it says that something
