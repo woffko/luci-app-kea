@@ -82,11 +82,14 @@ nothing. Before enabling a daemon on **Services**, check the items below.
    running for DNS.** The app never stops dnsmasq or odhcpd for you.
 3. Keep leases in `/var/lib/kea` and logs in `/var/log/kea`. Other paths
    can pass validation but stop Kea 3.0 from starting. The app warns you.
-   Set **Log Output** to the system log under **Global settings** for
-   Overview. OpenWrt lacks the default log directory, so messages can be lost.
-4. Set **Socket Retries** and **Socket Retry Wait** there, for example
-   60 and 2000. The forms supply them for new listeners. Without them
-   Kea may start before its interface and never listen.
+   To see Kea's messages on **Overview**, set **Log Output** to the system
+   log on the **Global settings** tab of the DHCPv4 and DHCPv6 pages. Kea's
+   default log file is in `/var/log/kea`, which OpenWrt does not have, so
+   messages written there are lost.
+4. On the same **Global settings** tab, set **Socket Retries** and
+   **Socket Retry Wait**, for example 60 and 2000. The forms supply them
+   for new listeners. Without them Kea may start before its interface
+   and never listen.
 5. For DHCPv6, Kea loses its server ID on reboot because `/var/lib/kea`
    is in memory. Clients renew later but keep their addresses. To avoid
    this, set `server-id` manually in **Configuration**.
@@ -226,7 +229,7 @@ See [command options and event consumers](docs/COMMANDS.md).
   reads a new configuration. Comments stay on the local node.
 - The Leases page is read only: it cannot remove a lease, and it does not
   show leases that ran out.
-- English only. The package includes a translation template.
+- English only. The source repository has a template for translations.
 
 The full list is in [docs/STATUS.md](docs/STATUS.md).
 
