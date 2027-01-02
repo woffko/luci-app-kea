@@ -1570,7 +1570,7 @@ the same as those of the release.
   matching Kea subnet.
 - Views were renamed several times to defeat browser caching while files were
   copied to the test target by hand. This left the unused copies listed in
-  [PACKAGING.md](PACKAGING.md#unused-view-files).
+  [PACKAGING.md](PACKAGING.md#view-files-item-11).
 
 ## 2026-05-12: Raw configuration editor
 
